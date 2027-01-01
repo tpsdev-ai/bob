@@ -691,6 +691,7 @@ export function positionDiff(input: {
   hostRoot?: string;
   positionsRoot?: string;
 }): PositionDiff {
+  if (!AGENT_NAME.test(input.name)) refuse(`invalid agent name ${JSON.stringify(input.name)}.`);
   const hostRoot = input.hostRoot ?? defaultHostRoot();
   const grant = readGrant(hostRoot, input.name);
   if (!grant) refuse(`${input.name} is not bound to a position (nothing to diff).`);

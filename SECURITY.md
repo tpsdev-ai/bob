@@ -11,7 +11,7 @@ We aim to respond within 48 hours.
 Bob is a moldable office-agent shell. Security-sensitive surfaces include:
 
 - **Identity** — Ed25519 keypair generation (`src/shell/flair-pair.ts`) and Flair registration. Compromise of an agent's private key compromises that agent's signed dispatches.
-- **Filesystem** — `bob onboard` writes the agent's directory tree under `~/agents/<name>/`. The regex `[a-z0-9-]+` guards prevent path-traversal via agent or role name.
+- **Filesystem** — `bob onboard` writes the agent's directory tree under `~/agents/<name>/`. An agent's name must match `^[a-z0-9-]{1,64}$` and a role's name `^[a-z0-9-]+$`, so neither can name a path outside its folder.
 - **Tokens** — Discord bot tokens, GitHub PATs, LLM provider API keys live in OS-level secret files (`~/.tps/secrets/`, `~/.flair/admin-pass`, etc.). Bob reads them on demand at session-start time; bob never logs token values.
 - **Launcher** — the generated `bin/<name>` shell script uses `/bin/sh` (not `/bin/zsh`) to avoid re-sourcing user shell rc files that clobber env-prefix invocations.
 - **Mail consumer** — single-instance lockfile with PID-based stale-lock recovery. Cross-instance contention is detected.
