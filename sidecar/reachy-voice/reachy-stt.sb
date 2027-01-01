@@ -1,0 +1,25 @@
+;; reachy-stt.sb — the deny-default seatbelt profile for the speech-to-text
+;; program stt.c (bob#356 V2b). Everything not allowed below is denied.
+;;
+;; Parameters (sandbox-exec -D NAME=value; pass real paths):
+;;   STT_PROGRAM  the built program (exec)
+;;   STT_MODEL    the model file (read)
+;;
+;; The sound and the text go through stdin and stdout, which are open before
+;; the program starts and need no rule. test/capabilities/reachy/
+;; voice-stt-356.test.ts runs the program, and a probe, under this profile.
+
+(version 1)
+(deny default)
+
+;; The dynamic loader's own needs (Apple's support profile).
+(import "dyld-support.sb")
+
+(allow process-exec (literal (param "STT_PROGRAM")))
+(allow file-read* (literal (param "STT_MODEL")))
+
+;; The number of cores and the CPU's features.
+(allow sysctl-read)
+
+;; The program sends its stderr there.
+(allow file-write-data (literal "/dev/null"))
