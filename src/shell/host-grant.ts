@@ -292,7 +292,16 @@ export function readBaseline(hostRoot: string, agent: string): RatifiedSnapshot 
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
     throw err;
   }
-  return JSON.parse(raw) as RatifiedSnapshot;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // The parser's message can quote the file, so it is left out.
+    throw new Error(
+      `bob: the baseline record for "${agent}" at ${p} is not valid JSON. Restore a valid baseline record with the operator.`,
+    );
+  }
+  return parsed as RatifiedSnapshot;
 }
 
 export function writeBaseline(hostRoot: string, agent: string, snap: RatifiedSnapshot): string {

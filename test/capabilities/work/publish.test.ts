@@ -20,12 +20,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   applyPatch,
+  candidateRecordPath,
   type GitInvocation,
   type GitResult,
 } from "../../../src/capabilities/work/apply-patch.js";
+import { publishResultText } from "../../../src/capabilities/work/capability.js";
 import {
   type CheckReport,
   type CheckRunner,
@@ -1233,6 +1236,46 @@ describe("publish — storage and authority", () => {
     expect(out.message).toContain("does not authorize PR creation");
     expect(existsSync(fx.stateRoot)).toBe(false);
   });
+
+  it.each([
+    ["candidate record", candidateRecordPath, "candidate_id", "could not be read"],
+    ["publication journal", publishJournalPath, "publication_id", "is not readable"],
+  ] as const)(
+    "names a %s that is not valid JSON, and no text of it, under Bun and Node",
+    async (what, pathOf, id, how) => {
+      const { fx, b, built } = candidate();
+      const before = remoteOid(fx);
+      const file = pathOf(fx.stateRoot, { ...b, ...built }[id]);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, '{ "a": CANARY40 }\n', { mode: 0o600 });
+      const input = { binding: b, params: params(fx, built), stateRoot: fx.stateRoot };
+      const module = join(import.meta.dir, "../../../dist/capabilities/work/publish.js");
+      const underNode = spawnSync(
+        "node",
+        [
+          "--input-type=module",
+          "-e",
+          `const { publish } = await import(process.argv[1]); console.log(JSON.stringify(await publish(JSON.parse(process.argv[2]))));`,
+          pathToFileURL(module).href,
+          JSON.stringify(input),
+        ],
+        { env: gitEnv(), encoding: "utf8", timeout: 10_000 },
+      );
+      const message = `publish refused: the ${what} ${file} ${how} (it is not valid JSON).`;
+      expect(underNode.stderr).toBe("");
+      for (const out of [
+        await publish({ ...input, deps: { git: realGit, runCheck: okCheck } }),
+        JSON.parse(underNode.stdout),
+      ]) {
+        expect(out).toMatchObject({ status: "refused", reason: "storage_failed", message });
+        expect(JSON.stringify(out)).not.toContain("CANARY40");
+        expect(publishResultText(out).split("\n")[0]).toBe(
+          `publish: REFUSED ${b.publication_id} — ${message}`,
+        );
+      }
+      expect(remoteOid(fx)).toBe(before);
+    },
+  );
 
   it("syncs journal bytes before rename and the directory after rename", () => {
     const root = join(scratch, "state");

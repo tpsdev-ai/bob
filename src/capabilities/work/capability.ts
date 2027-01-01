@@ -128,7 +128,8 @@ const PUBLISH_DESCRIPTION =
   "Required checks run on a materialized candidate through the run executor. " +
   "When pr is requested, publish may create the authorized PR after a successful push.";
 
-function publishResultText(r: PublishResult): string {
+/** The text of a publish result that the model gets. */
+export function publishResultText(r: PublishResult): string {
   const head =
     r.status === "published"
       ? `publish: PUBLISHED ${r.publication_id} — commit ${r.commit_oid} is on the remote.`
