@@ -4,13 +4,13 @@
 // The shipped sidecar sends no transcripts (V2b adds that producer); V2a's
 // transcripts come from tests. bob keeps a text heuristic as a backstop:
 //
-//   * PLAYBACK INTERLOCK: a transcript that arrives while a recorded line plays
-//     is dropped. The line plays from the send for as long as its text is
-//     estimated to take (`estimatedPlaybackMs`, with no upper cap). On a
-//     capture-on link the sidecar's reports count as well: the capability drops
-//     every transcript until the line's terminal (`ended`, `failed`,
-//     `cancelled`), and the line's end is then the later of the terminal and
-//     `started` plus the estimate, and `PLAYBACK_TAIL_MS` after that.
+//   * PLAYBACK INTERLOCK: under the `voice` profile a transcript that arrives
+//     while a recorded line plays is dropped. The line plays from the send for
+//     as long as its text is estimated to take (`estimatedPlaybackMs`, with no
+//     upper cap). On a capture-on link the sidecar's reports count as well: the
+//     capability drops those transcripts until the line's terminal (`ended`,
+//     `failed`, `cancelled`), and the line's end is `PLAYBACK_TAIL_MS` after
+//     the later of the terminal and `started` plus the estimate.
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
 //     for `windowMs` after that end.
@@ -36,12 +36,12 @@
 
 /** The say-match window after a recorded line's playback end. */
 export const ECHO_WINDOW_MS = 10_000;
-/** bob#356 V2b: the tail after a terminal `playback` phase before the line's
- *  playback ends. */
+/** bob#356 V2b: the tail after the later of a line's terminal `playback` phase
+ *  and its estimate (see `playsUntil`). */
 export const PLAYBACK_TAIL_MS = 500;
 /** bob#356 V2b: how long a sent `say` may take to reach `started`, before
- *  `PLAYBACK_MARGIN_MS` is added. A default the qualification on the device
- *  replaces; `opts.synthesisAllowanceMs` is the test seam. */
+ *  `PLAYBACK_MARGIN_MS` is added. The planned device qualification is to
+ *  replace this value; `opts.synthesisAllowanceMs` is the test seam. */
 export const SYNTHESIS_ALLOWANCE_MS = 10_000;
 /** bob#356 V2b: what bob adds to each of its two waits, the one for `started`
  *  and the one for the terminal phase (the estimate of the line); past either
