@@ -5,7 +5,7 @@
 // connection) is exercised through the real capability; the echo guard's part
 // rules through `EchoGuard` itself. `HeardText.contains`, the search behind one
 // of them, is compared with a plain search over every substring.
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import {
   type OrgEventStore,
   orgEventRecordId,
@@ -26,6 +26,7 @@ import {
   normalizeSpeech,
   PLAYBACK_TAIL_MS,
 } from "../../../src/capabilities/reachy/echo.js";
+import * as policy from "../../../src/capabilities/reachy/policy.js";
 import {
   admitAction,
   type OrgEvent,
@@ -73,6 +74,7 @@ function world(
   const logs: string[] = [];
   const submitted: string[] = [];
   const said: unknown[] = [];
+  let memoryCalls = 0;
   const clock = testClock();
   let playbackId: unknown;
   let origin: TurnOrigin = { kind: "run" };
@@ -97,6 +99,7 @@ function world(
     },
     memory: {
       async writePrivate() {
+        memoryCalls++;
         throw new Error("no memory write is expected under the voice profile");
       },
     },
@@ -138,10 +141,13 @@ function world(
     /** The gate refuses this transcript: one fixed log line and nothing else. */
     refuses: async (text: string, reason: string) => {
       const [lines, turns, kept] = [logs.length, submitted.length, wired.lastTranscript()];
+      const audits = structuredClone(store.all);
       expect(await transcript(text)).toEqual({ kind: "drop" });
       expect(logs.slice(lines)).toEqual([dropLine(reason)]);
       expect(wired.lastTranscript()).toEqual(kept);
       expect(submitted).toHaveLength(turns);
+      expect(store.all).toEqual(audits);
+      expect(memoryCalls).toBe(0);
     },
     health,
     report,
@@ -291,6 +297,23 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(guard.check("the doer cade", after)).toBeNull();
   });
 
+  it("one character of the line matches; the allowance is that of the transcript; one without a letter or digit matches nothing", () => {
+    const line = "see abcdefghij here 7";
+    const guard = new EchoGuard();
+    guard.record(line, 0);
+    const after = estimatedPlaybackMs(line) + 1;
+    for (const same of ["a", "7", "abcdefghiX"]) expect(guard.check(same, after)).toBe("say-match");
+    // Nine characters allow no edit, and ten allow one.
+    for (const other of ["...", "abcdefghX"]) expect(guard.check(other, after)).toBeNull();
+  });
+
+  it("the guard's check does not ask for the wait after a new connection", () => {
+    const guard = new EchoGuard();
+    guard.connected(1_000);
+    expect(guard.quietActive(1_001)).toBe(true);
+    expect(guard.check("jarvis", 1_001)).toBeNull();
+  });
+
   it("the whole line with as many edits as its own length allows is the line", () => {
     const guard = new EchoGuard();
     guard.record("abcdefghijklmnopqrstuvwxyz0123", 0);
@@ -301,7 +324,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(guard.matchesRecentSay("abcdefghiéklénpqrstévwxyz0123", 1)).toBe(false);
   });
 
-  it("a letter that takes two UTF-16 units is one character: in a part, in the whole line, in similarity and distance", () => {
+  it("a letter that takes two UTF-16 units is one character: in a part, in the whole line and in similarity; the distance for the wake name counts two", () => {
     // Each letter and digit becomes one Deseret letter.
     const wide = (text: string) =>
       Array.from(text, (character) =>
@@ -317,7 +340,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(whole.matchesRecentSay(wide("abcdefghiéklmnpqrstévwxyz0123"), 1)).toBe(true);
     expect(whole.matchesRecentSay(wide("abcdefghiéklénpqrstévwxyz0123"), 1)).toBe(false);
     expect(editSimilarity(wide("abcdefghij"), wide("abcdefghié"))).toBeCloseTo(0.9, 12);
-    expect(editDistance(wide("ab"), wide("a"))).toBe(1);
+    expect(editDistance(wide("ab"), wide("a"))).toBe(2);
   });
 
   it("an addressed question with words of its own is admitted", async () => {
@@ -346,8 +369,8 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
   };
 
   // Each refused transcript has words of its own, so that a log line with any
-  // of them would show. Its one line comes before the echo guard's: bob's own
-  // line is playing, or has just been played, and the last transcript repeats it.
+  // of them would show. The later ones also overlap bob's own line: two come
+  // while it plays, and two repeat it afterwards. The gate's line is the only one.
   it.each([
     ["capture off, as the sidecar reports it too", "CAPTURE_OFF", { capture: false }, OFF],
     ["capture off on bob's side alone", "CAPTURE_OFF", { capture: false }, {}],
@@ -364,15 +387,41 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
     const line = "the printed agenda is on the desk";
     expect(await w.speak(line)).toMatchObject({ kind: "admitted" });
     await w.refuses("jarvis, a word during the playback", reason);
+    await w.refuses("pistachio during the playback", reason);
     w.clock.advance(estimatedPlaybackMs(line) + 1);
     await w.refuses(`jarvis, ${line}`, reason);
+    await w.refuses(line, reason);
+  });
+
+  it("the echo guard and the wake name's check run only after the gate let a transcript through", async () => {
+    const check = spyOn(EchoGuard.prototype, "check");
+    const named = spyOn(policy, "afterName");
+    try {
+      const w = world();
+      await w.connect(ears("off"));
+      await w.refuses("jarvis, xylophone on monday", "EARS_NOT_LISTENING");
+      expect(check).toHaveBeenCalledTimes(0);
+      expect(named).toHaveBeenCalledTimes(0);
+      await w.wired.handleLine(w.health());
+      expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
+        kind: "admitted",
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(named).toHaveBeenCalledTimes(1);
+    } finally {
+      check.mockRestore();
+      named.mockRestore();
+    }
   });
 
   it("after a new connection, one millisecond before the wait ends drops and at its end admits", async () => {
     const w = world();
     await w.connect({}, false);
+    await w.refuses("jarvis, xylophone on monday", "CONNECT_GUARD");
+    await w.refuses("marzipan without the name", "CONNECT_GUARD");
     await w.speak("the printed agenda is on the desk");
     await w.refuses("jarvis, a word during the playback", "CONNECT_GUARD");
+    await w.refuses("pistachio during the playback", "CONNECT_GUARD");
     await w.report("started");
     await w.report("ended");
     w.clock.advance(AFTER_CONNECT_MS - 1);
@@ -587,6 +636,22 @@ describe("bob#356 V2b — the part search agrees with a plain search", () => {
     // Both answers came up often enough to mean something.
     expect(answers.same).toBeGreaterThan(50);
     expect(answers.other).toBeGreaterThan(50);
+  });
+
+  it("the search stops at the first match and reads each character at most once", () => {
+    const heard = new HeardText(characters("abcdefg"));
+    const inside = heard as unknown as { codes: Int32Array };
+    const read: number[] = [];
+    inside.codes = new Proxy(inside.codes, {
+      get(codes, key) {
+        if (typeof key === "string" && /^\d+$/.test(key)) read.push(Number(key));
+        return Reflect.get(codes, key, codes);
+      },
+    });
+    expect(heard.contains(characters("bc"), 0)).toBe(true);
+    expect(read.splice(0)).toEqual([0, 1, 2]);
+    expect(heard.contains(characters("bx"), 0)).toBe(false);
+    expect(read).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
   it("a part of 31 characters or fewer that is no longer than the limit is in every text", () => {

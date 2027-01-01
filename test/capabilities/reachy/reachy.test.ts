@@ -174,6 +174,17 @@ describe("reachy S3 policy (bob#180 §3.3/§4)", () => {
     expect(h.store.all.length).toBe(0);
   });
 
+  it("bob#356: a letter of two UTF-16 units is two edits from the wake name's letter", async () => {
+    const h = await harness({ "spk-1": "member-1" });
+    // Three edits from "jarvis": two for `𐐀`, one for `x`. Two are allowed.
+    const line = transcriptLine({ text: "jarv𐐀x, remember the fire drill is Tuesday" });
+    expect(await h.wired.handleLine(line)).toEqual({ kind: "none" });
+    expect(h.memory.writes).toHaveLength(0);
+    expect(h.store.all).toHaveLength(0);
+    expect(await h.wired.handleLine(transcriptLine())).toMatchObject({ kind: "memory" });
+    expect(h.memory.writes).toHaveLength(1);
+  });
+
   it("(d) egress: EVERY memory jarvis wrote is private", async () => {
     const h = await harness({ "spk-1": "member-1", "spk-2": "member-2" });
     await h.wired.handleLine(transcriptLine({ text: "jarvis, note A", speakerId: "spk-1" }));

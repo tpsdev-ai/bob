@@ -665,18 +665,20 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
 
   it("an id that is not pending, and a second started, are malformed and move nothing", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
-    await w.deliver({
-      type: "playback",
-      playbackId: "play_44444444-4444-4444-8444-444444444444",
-      phase: "started",
-    });
-    expect(w.wired.link().phase).toBe("ready");
-    expect(w.logs).toContain(
-      "reachy: dropped malformed input: a playback line for an id that is not pending",
-    );
+    const another = async (phase: string) => {
+      const playbackId = "play_44444444-4444-4444-8444-444444444444";
+      expect(await w.deliver({ type: "playback", playbackId, phase })).toEqual({
+        kind: "malformed",
+        reason: "a playback line for an id that is not pending",
+      });
+      expect(w.wired.link().phase).toBe("ready");
+    };
+    await another("started"); // while no line is pending
     const id = await w.say("the meeting is at noon");
+    await another("ended"); // before this line's started
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     w.clock.advance(500);
+    await another("ended"); // and after it
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     expect(w.logs).toContain("reachy: dropped malformed input: a second started for a pending say");
     // Lines that fail the schema: an id of another form, a fifth phase, a field too many.
