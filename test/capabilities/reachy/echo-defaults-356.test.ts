@@ -24,6 +24,7 @@ describe("bob#356 V2a — EchoGuard with its production defaults", () => {
     const playback = estimatedPlaybackMs(text);
     expect(playback).toBe(Math.max(1_000, 600 + 60 * text.length));
     expect(estimatedPlaybackMs("x".repeat(500))).toBe(30_600);
+    expect(estimatedPlaybackMs("x".repeat(1_000))).toBe(60_600);
     const at = 1_000;
     guard.record(text, at);
     expect(guard.playbackActive(at + playback - 1)).toBe(true);
@@ -75,6 +76,15 @@ describe("bob#356 V2a — EchoGuard with its production defaults", () => {
     expect(guard.matchesRecentSay("", 1_000)).toBe(false);
     // An empty line still gets the 1 s floor of its ESTIMATED playback window.
     expect(guard.playbackActive(1_000)).toBe(true);
+  });
+
+  it("a line is never estimated under a second", () => {
+    expect(estimatedPlaybackMs("x")).toBe(1_000);
+    expect(estimatedPlaybackMs("x".repeat(7))).toBe(1_020);
+    const guard = new EchoGuard();
+    guard.record("x", 0);
+    expect(guard.check("jarvis, what is on the calendar", 999)).toBe("playback");
+    expect(guard.check("jarvis, what is on the calendar", 1_000)).toBeNull();
   });
 
   it("a later, shorter line does not replace an earlier one inside its window", () => {

@@ -504,12 +504,12 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     }
     // bob#356: no action leaves bob without a ready, unmuted link (bob mute,
     // the sidecar-reported mute, or an unknown/disconnected link — all muted).
+    if (effectiveMuted()) return { kind: "drop" };
     // A capture-on link takes ONE `say` at a time: while one waits for its
     // playback report, new speech is refused with PLAYBACK_PENDING.
-    if (capture && (action === "say" || action === "ask") && pending !== undefined) {
+    if (pending !== undefined && (action === "say" || action === "ask")) {
       return refuse(action, "PLAYBACK_PENDING: a say is waiting for its playback");
     }
-    if (effectiveMuted()) return { kind: "drop" };
     const epoch = link.epoch;
     const decision = admitAction(action, args, confidence, inputs, state, caller);
     if (decision.kind === "drop") return { kind: "drop" };
@@ -536,7 +536,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     }
     // Two calls can wait in the audit together: the pending say is checked
     // again, and this one is refused rather than sent into the same link.
-    if (capture && isSpeech && pending !== undefined) {
+    if (pending !== undefined && isSpeech) {
       return refuse(
         decision.action,
         "PLAYBACK_PENDING: a say is waiting for its playback",
@@ -890,8 +890,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (decoded.kind === "presence") return { kind: "none" }; // the body profile
 
     if (decoded.kind === "transcript") {
-      // bob#356 V2b: a `voice`-profile transcript passes the capture gate before
-      // anything is kept or judged. It subsumes the ears-error drop below: an
+      // bob#356 V2b: on a ready, unmuted link a `voice`-profile transcript passes
+      // the capture gate first, before the echo guard sees it, before it is kept
+      // as `lastTranscript` and before its wake name is looked for. The gate
+      // subsumes the ears-error drop below: an
       // ears view other than `listening` is refused here, with its own reason.
       if (state.profile === "voice") {
         const gate = voiceTranscriptRefusal();
@@ -921,7 +923,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // eligible for a memory write, even when it matches the enrolment map:
       // the memory path below stays unreachable under `voice`.
       if (state.profile === "voice") {
-        const echoReason = echo.check(decoded.transcript.text, monotonic());
+        // Until the sidecar reports the end of a say, its playback is not over,
+        // however long the estimate was.
+        const echoReason =
+          pending !== undefined ? "playback" : echo.check(decoded.transcript.text, monotonic());
         if (echoReason !== null) {
           log(`reachy: dropped a transcript (echo guard: ${echoReason}); not admitted`);
           return { kind: "none" };
@@ -1123,9 +1128,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     link.ears = null;
     link.earsRefused = new Set();
     lastTranscript = null;
-    // bob#356 V2b: a new connection cannot know what was already playing, so
-    // the guard drops transcripts until a 500-character line's estimate plus
-    // the window has passed.
+    // bob#356 V2b: a new connection cannot know what was already playing, so the
+    // voice gate drops transcripts until the estimated playback of a
+    // 500-character line plus the window has passed.
     echo.connected(monotonic());
     clearPending();
     voiceUtterances.clear();

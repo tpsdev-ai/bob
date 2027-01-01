@@ -668,7 +668,11 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
             const wrong = daysChecked ? undefined : wrongWeekdays(written, today);
             if (wrong === undefined || modelCalls === MODEL_CALLS) return written;
             daysChecked = true;
-            const check = `${wrong} If you looked up the wrong day, look up the right one now. Then write only the corrected answer, whole, as if it were your first.`;
+            const again =
+              modelCalls + 1 === MODEL_CALLS
+                ? "Write"
+                : "If you looked up the wrong day, look up the right one now. Then write";
+            const check = `${wrong} ${again} only the corrected answer, whole, as if it were your first.`;
             messages.push({ ...said, content });
             messages.push({ role: "user", content: check, timestamp: Date.now() });
             continue;
@@ -679,6 +683,8 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
           waiting = [{ type: "toolCall", ...list }];
           content = [...waiting];
         }
+        // No model call would read the result of a lookup made now.
+        if (modelCalls === MODEL_CALLS) break;
         messages.push({ ...said, content });
         for (let call = waiting.shift(); call !== undefined; call = waiting.shift()) {
           const text = await lookUp(reads, call);

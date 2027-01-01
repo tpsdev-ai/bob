@@ -39,6 +39,7 @@ import {
   ECHO_WINDOW_MS,
   EchoGuard,
   estimatedPlaybackMs,
+  PLAYBACK_TAIL_MS,
 } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { addressed } from "../../../src/capabilities/reachy/policy.js";
@@ -305,6 +306,16 @@ async function connectBob(
     results,
     settle,
     transcript,
+    /** The sidecar reports the start and the end of the last say, and its tail passes. */
+    played: async () => {
+      const said = store.all.findLast((e) => e.kind === "reachy.say");
+      const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
+      const before = results.length;
+      for (const phase of ["started", "ended"])
+        sidecar.send({ send: { type: "playback", playbackId, phase } });
+      await waitFor(() => results.length === before + 2, "the two playback lines");
+      clock.advance(PLAYBACK_TAIL_MS);
+    },
     close: () => {
       client.close();
       sidecar.close();
@@ -787,6 +798,7 @@ describe("bob#356 V2a — the echo guard drops text recorded for an attempted sa
         "say: The meeting is at noon today.",
       );
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       // NFKC/case/punctuation-insensitive near-match of the emitted line.
       sidecar.send(bob.transcript("the meeting is at noon today"));
       await waitFor(
@@ -1693,10 +1705,12 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       nowMs: () => Date.now(),
       roomSpeechOrigins: ["run"],
     };
+    let playbackId: unknown;
     const wired = wireReachyCapability({
       pi,
       commands: {
-        async send() {
+        async send(command, args) {
+          if (command === "say") playbackId = args.playbackId;
           return null;
         },
       },
@@ -1721,9 +1735,12 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
     const receive = (text: string) =>
       wired.handleLine({ type: "transcript", text, ts: "t", wakeHeard: true });
     await handshake();
-    // bob sends the line as a `say`, and the same text sent back as a
-    // transcript is dropped by the say-match: the control.
+    // bob sends the line as a `say`, it is played, and the same text sent back
+    // as a transcript is dropped by the say-match: the control.
     expect(await pi.call("reachy_say", { text: SAID })).toBe(`say: ${SAID}`);
+    for (const phase of ["started", "ended"])
+      await wired.handleLine({ type: "playback", playbackId, phase });
+    clock.advance(PLAYBACK_TAIL_MS);
     expect(await receive(SAID)).toEqual({ kind: "none" });
     expect(logs.some((m) => m.includes("echo guard: say-match"))).toBe(true);
     expect(admissions).toEqual([]);

@@ -200,7 +200,7 @@ export function speechCallerRefusal(caller: Caller, state: PolicyState): string 
 import type { TurnOrigin } from "../../shell/turn-origin.js";
 import type { OrgEventRecord } from "../observatory/snapshot.js";
 import type { ReachyProfile } from "./config.js";
-import { editDistance, normalizeSpeech } from "./echo.js";
+import { characters, editDistance, normalizeSpeech } from "./echo.js";
 /** The reachy audit event IS the record the rest of bob emits (observatory). */
 export type OrgEvent = OrgEventRecord;
 
@@ -431,14 +431,14 @@ export function admitAction(
   if (isSpeech) {
     const refusal = speechCallerRefusal(caller, state);
     if (refusal !== null) return { kind: "refused", action, reason: refusal };
-    // bob#356 V2b: a voice turn speaks a short line only; the reason names the
-    // limit so the model can say the same thing shorter. Every other caller
-    // keeps the schema's 500.
+    // bob#356 V2b: of the lines that the schema takes (500 characters at most),
+    // a voice turn speaks only a short one; the reason names the limit so the
+    // model can say the same thing shorter. No other caller has this limit.
     const text = typeof args.text === "string" ? args.text : "";
     if (
       caller.path === "tool" &&
       caller.origin?.kind === "voice" &&
-      text.length > VOICE_SPEECH_MAX_CHARS
+      characters(text).length > VOICE_SPEECH_MAX_CHARS
     ) {
       return {
         kind: "refused",

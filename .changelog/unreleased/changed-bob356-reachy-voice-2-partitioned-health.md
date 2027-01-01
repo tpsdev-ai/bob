@@ -1,6 +1,6 @@
 - **The voice sidecar link moves to `reachy-voice/2`, which judges the mouth and the ears apart (#356).**
   bob now refuses a `reachy-voice/1` sidecar, and the bundled sidecar reports
-  version `0.3.0`: set `reachy.sidecarVersion` to `0.3.0` when you upgrade it.
+  version `0.2.0`: set `reachy.sidecarVersion` to `0.2.0` when you upgrade it.
   `configure` carries `capture`, and the health line adds `capture` and an
   `ears` object. A mismatch in the version, profile, wake name, generation or
   `ok`, or a health line key outside the protocol, still refuses the link. A

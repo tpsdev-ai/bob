@@ -41,7 +41,7 @@ const UUID = /^play_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 describe("bob#356 V2b — the playback line is strict", () => {
   const id = "33333333-3333-4333-8333-333333333333";
-  it("accepts only type, a bob-form playbackId and one of the three phases", () => {
+  it("accepts only type, a bob-form playbackId and one of the four phases", () => {
     expect(UUID.test(`play_${id}`)).toBe(true);
     const line = { type: "playback", playbackId: `play_${id}`, phase: "started" };
     expect(decodeLine(line)).toEqual({
@@ -328,12 +328,31 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     const id = await w.say("the meeting is at noon");
     w.clock.advance(3_000);
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
-    w.clock.advance(1_999); // 4,999: the started point plus the estimate
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    w.clock.advance(2_499); // 5,499: the started point, the estimate and the tail are not over
     expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
-    w.clock.advance(1); // 5,000
+    w.clock.advance(1); // 5,500
     expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
       kind: "admitted",
     });
+  });
+
+  it("longer than the estimate: transcripts drop until the terminal and its tail", async () => {
+    const { w } = await setup({ playbackMs: () => 1_000 });
+    const id = await w.say("the meeting is at noon");
+    const ask = () => w.transcript("jarvis, what is on the calendar");
+    w.clock.advance(4_000); // the estimate is over, and nothing has started
+    expect(await ask()).toEqual({ kind: "none" });
+    expect(w.logs.at(-1)).toBe(droppedByPlayback);
+    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    w.clock.advance(4_000); // the started point plus the estimate is over, the sound is not
+    expect(await ask()).toEqual({ kind: "none" });
+    expect(w.logs.at(-1)).toBe(droppedByPlayback);
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    w.clock.advance(499);
+    expect(await ask()).toEqual({ kind: "none" });
+    w.clock.advance(1);
+    expect(await ask()).toMatchObject({ kind: "admitted" });
   });
 
   it.each(["ended", "failed", "cancelled"])(
@@ -474,8 +493,10 @@ describe("bob#356 V2b — the voice turn gets the text after the name", () => {
 
   it("the echo guard still sees the whole text before the cut", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
-    await w.say("the end of the week");
-    w.clock.advance(1_001); // past the estimate, inside the say-match window
+    const id = await w.say("the end of the week");
+    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
+    w.clock.advance(1_500); // past the estimate and the tail, inside the say-match window
     expect(
       await w.transcript("the end of the week. Hey Jarvis, what time is my next meeting?"),
     ).toEqual({ kind: "none" });

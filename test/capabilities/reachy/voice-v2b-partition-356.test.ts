@@ -384,7 +384,7 @@ describe("bob#356 V2b — the model pins are compared only when capture is on", 
     expect(c.wired.link().phase).toBe("ready");
     expect(c.wired.link().ears).toBe("off");
     expect(c.earsRefused()).toEqual([]);
-    // bob does not accept a transcript while its own capture is off.
+    // Under the `voice` profile bob accepts no transcript while its own capture is off.
     expect(await c.transcript()).toEqual({ kind: "drop" });
   });
 

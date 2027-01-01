@@ -532,7 +532,7 @@ by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
 where its wheel bundles it (startup compares the path; install and the release
 check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
-playback id, never the id itself. For each `say` with a valid playback id it sends no `playback` line yet: the line goes out only on a capture-on connection, and this sidecar reports capture off.
+playback id, never the id itself. It sends no `playback` line yet: one goes out only on a connection with capture on, and this sidecar reports capture off.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
