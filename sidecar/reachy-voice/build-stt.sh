@@ -90,10 +90,11 @@ BUILD=$WORK/build
 LOG=$WORK/build.log
 BINARY=$WORK/reachy-stt
 
-# Runs git or a build step with a fixed environment: no variable of the caller
-# reaches it, so no compiler flags, no PATH and no settings for git. git reads no
-# configuration but the folder's own, does not refresh the source's index, and
-# uses no transport but PROTOCOL.
+# Runs git or a build step with a fixed environment in place of the caller's, so
+# without its compiler flags, PATH and settings for git. Two things do come from
+# the caller: which cmake it is (found on PATH above) and where the temporary
+# folder lies. git reads no configuration but the folder's own, does not refresh
+# the source's index, and uses no transport but PROTOCOL.
 PROTOCOL=file
 clean() {
 	/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$WORK" TMPDIR="$WORK" LC_ALL=C \

@@ -44,8 +44,8 @@ static unsigned char sound[MAX_SOUND + 1];
 static float samples[MAX_SOUND / 2];
 static char text[MAX_TEXT];
 
-/* No library function, because a signal handler calls it: memset_s is not among
- * the functions that macOS allows there. volatile keeps the writes. */
+/* A plain loop, because a signal handler runs it: memset_s is not among the
+ * functions that macOS allows there. volatile keeps the writes. */
 static void wipe(volatile unsigned char *at, size_t size) {
     while (size-- > 0) *at++ = 0;
 }

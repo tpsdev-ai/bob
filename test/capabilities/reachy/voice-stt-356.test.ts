@@ -280,6 +280,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the program's five seconds", () => 
 // For a text of a chosen length, a call that hangs and the state of the process
 // at its end. The harness includes stt.c and replaces _exit, to report on fd 3:
 // one write of numbers, because a signal handler can be what ends the process.
+// It also counts the calls of write, and can let setrlimit fail or write stop early.
 
 const STAND_IN_HEADER = `#include <stdbool.h>
 #include <stddef.h>
@@ -304,15 +305,35 @@ int whisper_full_n_segments(struct whisper_context *);
 const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
-// "hang-worker" and "abort-worker" do it with the signal in another thread.
-const HARNESS = `#define main stt_main
+// "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit": setrlimit
+// fails. "short": a text of 20 bytes, of which stdout takes 19.
+const HARNESS = `#define _DARWIN_C_SOURCE
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+_Noreturn void harness_exit(int);
+static int writes = 0;
+static int mode(const char *name) { return strcmp(getenv("STAND_IN"), name) == 0; }
+static int harness_setrlimit(int which, const struct rlimit *limit) {
+    return mode("no-limit") ? -1 : setrlimit(which, limit);
+}
+static ssize_t harness_write(int to, const void *from, size_t size) {
+    writes++;
+    return write(to, from, mode("short") ? size - 1 : size);
+}
+#define main stt_main
 #define _exit harness_exit
+#define setrlimit harness_setrlimit
+#define write harness_write
 #include ${JSON.stringify(join(DIR, "stt.c"))}
 #undef main
 #undef _exit
-#include <pthread.h>
-#include <stdlib.h>
-#include <sys/stat.h>
+#undef setrlimit
+#undef write
 static ggml_log_callback logger;
 static struct whisper_full_params used;
 static int gpu = -1, given = -1, held = 0, english = 0;
@@ -337,6 +358,7 @@ void harness_exit(int code) {
         (float)gpu, (float)given, used.strategy == WHISPER_SAMPLING_GREEDY, (float)used.n_threads, (float)english,
         first[0], first[1], first[2], used.no_context, used.no_timestamps, used.single_segment,
         used.print_progress, used.print_realtime, used.print_timestamps, used.print_special,
+        (float)writes,
     };
     if (write(3, report, sizeof report) != (ssize_t)sizeof report) _Exit(99);
     _Exit(code);
@@ -352,8 +374,10 @@ struct whisper_context *whisper_init_from_file_with_params(const char *path, str
 struct whisper_full_params whisper_full_default_params(enum whisper_sampling_strategy strategy) {
     return (struct whisper_full_params){strategy, 0, "auto", false, false, false, true, true, true, true};
 }
-static void *worker(void *wanted) {
-    if (strcmp(wanted, "abort-worker") == 0) abort();
+static sigset_t deadline;
+static void *worker(void *failed) {
+    if (pthread_sigmask(SIG_UNBLOCK, &deadline, NULL) != 0) return failed;
+    if (mode("abort-worker")) abort();
     for (;;) pause();
 }
 int whisper_full(struct whisper_context *w, struct whisper_full_params p, const float *pcm, int count) {
@@ -367,19 +391,19 @@ int whisper_full(struct whisper_context *w, struct whisper_full_params p, const 
     held = !zero(sound, sizeof sound) && !zero(samples, sizeof samples) && !zero(text, sizeof text);
     const char *wanted = getenv("STAND_IN");
     if (strstr(wanted, "-worker") != NULL) {
-        /* Only the worker takes the alarm. */
+        /* Blocked here before the worker starts, and open in the worker: only it takes the alarm. */
         pthread_t other;
-        sigset_t deadline;
         sigemptyset(&deadline);
         sigaddset(&deadline, SIGALRM);
-        if (pthread_create(&other, NULL, worker, getenv("STAND_IN")) != 0) return 1;
-        pthread_sigmask(SIG_BLOCK, &deadline, NULL);
+        if (pthread_sigmask(SIG_BLOCK, &deadline, NULL) != 0) return 1;
+        if (pthread_create(&other, NULL, worker, NULL) != 0) return 1;
         pthread_join(other, NULL);
+        return 1;
     }
-    if (strcmp(wanted, "hang") == 0) for (;;) pause();
-    if (strcmp(wanted, "abort") == 0) abort();
-    if (strcmp(wanted, "fail") == 0) return 1;
-    int size = atoi(wanted);
+    if (mode("hang")) for (;;) pause();
+    if (mode("abort")) abort();
+    if (mode("fail")) return 1;
+    int size = mode("short") ? 20 : atoi(wanted);
     if (size > 0) { memset(part[0], 'a', (size_t)size - 1); part[1][0] = 'b'; }
     return 0;
 }
@@ -424,7 +448,7 @@ function standIn(mode: string, args = ["model"], sound = THREE) {
 
 /** The harness's numbers by name. */
 function decoded(report: Buffer) {
-  expect(report).toHaveLength(22 * 4);
+  expect(report).toHaveLength(23 * 4);
   const at = (index: number) => report.readFloatLE(index * 4);
   const [nullDevice, core, alarm, log, held, wiped, elsewhere, gpu, given, greedy, threads, en] =
     Array.from({ length: 12 }, (_, index) => at(index));
@@ -434,12 +458,17 @@ function decoded(report: Buffer) {
     first: [12, 13, 14].map(at),
     on: [15, 16, 17].map(at),
     print: [18, 19, 20, 21].map(at),
+    writes: at(22),
   };
 }
 
 describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.cpp", () => {
-  it("sends stderr to /dev/null, allows no core dump, sets the alarm and drops the log before anything else", () => {
-    // Without an argument nothing else has happened yet.
+  it("sends stderr to /dev/null first; allows no core dump, sets the alarm and drops the log before it looks at its arguments", () => {
+    // The core limit is the step after stderr; here it fails.
+    const early = standIn("no-limit");
+    expect(early).toMatchObject({ status: CODE.setup, text: "" });
+    expect(early.report).toMatchObject({ null: 1, alarm: 0, log: 0 });
+    // Without an argument it ends after these four steps.
     const { status, report } = standIn("1", []);
     expect(status).toBe(CODE.usage);
     expect(report).toMatchObject({ null: 1, core: 0, log: 1, gpu: -1, given: -1 });
@@ -474,6 +503,12 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     expect(more.text).toBe("");
   });
 
+  it("ends with the code for a failed write when stdout takes all but the last byte, and does not write again", () => {
+    const short = standIn("short");
+    expect(short).toMatchObject({ status: CODE.write, text: "a".repeat(19) });
+    expect(short.report.writes).toBe(1);
+  });
+
   it("writes nothing and ends well when whisper.cpp finds no text", () => {
     expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "" });
   });
@@ -489,6 +524,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
       // The last number: whether another thread than the first one ended the process.
       for (const [mode, code, elsewhere] of [
         ["20", CODE.ok, 0],
+        ["short", CODE.write, 0],
         ["4097", CODE.textLong, 0],
         ["fail", CODE.whisper, 0],
         ["abort", CODE.whisper, 0],
@@ -698,7 +734,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     expect(existsSync(output)).toBe(false);
   });
 
-  it("takes a clean checkout as far as cmake, whatever the caller's settings, and refuses one with a changed, an untracked or an ignored file", () => {
+  it("takes a clean checkout as far as cmake although the caller's settings for git and the compiler say otherwise, and refuses one with a changed, an untracked or an ignored file", () => {
     const folder = join(scratch, "whisper-source");
     cpSync(required("BOB_STT_SOURCE"), folder, { recursive: true });
     const git = (...args: string[]) => {
