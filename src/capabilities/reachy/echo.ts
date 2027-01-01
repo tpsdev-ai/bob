@@ -231,7 +231,7 @@ export type EchoReason = "playback" | "say-match";
  *  a refused link, a disconnect, a new connection and a device mute flip. */
 export class EchoGuard {
   private readonly spoken: Spoken[] = [];
-  // The wait after a new connection: transcripts drop until this time.
+  // The wait after a new connection: `quietActive` is true until this time.
   private quietUntilMs = -Infinity;
 
   constructor(

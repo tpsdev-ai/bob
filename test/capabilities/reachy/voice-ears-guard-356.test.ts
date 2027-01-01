@@ -20,6 +20,7 @@ import {
   EchoGuard,
   editAllowance,
   editDistance,
+  editSimilarity,
   estimatedPlaybackMs,
   HeardText,
   normalizeSpeech,
@@ -56,7 +57,7 @@ const noPi: PiLike = { registerTool() {} };
 
 type Health = Record<string, unknown>;
 
-/** A voice-profile capability whose command channel notes what it is given,
+/** A voice-profile capability whose command channel notes the text of each `say`,
  *  capture on and listening by default, on a clock the case moves. */
 function world(
   o: {
@@ -264,7 +265,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(guard.check("jarvis abcdefghijklmnopqrstuvwx please", after)).toBe("say-match");
   });
 
-  it("words from the middle of the line match, with one misheard letter they do not", () => {
+  it("words from the middle of the line match with one misheard letter, and with two they do not", () => {
     const guard = new EchoGuard();
     const line = "the room is on the second floor and the door code is on your badge";
     guard.record(line, 0);
@@ -282,6 +283,25 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(guard.matchesRecentSay("abcdefghiéklmnpqrstévwxyz0123", 1)).toBe(true);
     expect(guard.matchesRecentSay("abcdefghiklmnpqrstvwxyz0123", 1)).toBe(true);
     expect(guard.matchesRecentSay("abcdefghiéklénpqrstévwxyz0123", 1)).toBe(false);
+  });
+
+  it("a letter that takes two UTF-16 units is one character: in a part, in the whole line, in similarity and distance", () => {
+    // Each letter and digit becomes one Deseret letter.
+    const wide = (text: string) =>
+      Array.from(text, (character) =>
+        String.fromCodePoint(0x10428 + "abcdefghijklmnopqrstuvwxyz0123456789é".indexOf(character)),
+      ).join("");
+    const part = new EchoGuard();
+    part.record(wide("abcdefghijklmnopqrstuvwxyz0123456789"), 0);
+    const heard = (text: string) => `${"x".repeat(20)}${wide(text)}${"x".repeat(20)}`;
+    expect(part.matchesRecentSay(heard("fghijklméopqrstuéwxyz012"), 1)).toBe(true);
+    expect(part.matchesRecentSay(heard("fghijklméopqrstuéwxyz01"), 1)).toBe(false);
+    const whole = new EchoGuard();
+    whole.record(wide("abcdefghijklmnopqrstuvwxyz0123"), 0);
+    expect(whole.matchesRecentSay(wide("abcdefghiéklmnpqrstévwxyz0123"), 1)).toBe(true);
+    expect(whole.matchesRecentSay(wide("abcdefghiéklénpqrstévwxyz0123"), 1)).toBe(false);
+    expect(editSimilarity(wide("abcdefghij"), wide("abcdefghié"))).toBeCloseTo(0.9, 12);
+    expect(editDistance(wide("ab"), wide("a"))).toBe(1);
   });
 
   it("an addressed question with words of its own is admitted", async () => {
@@ -552,7 +572,7 @@ describe("bob#356 V2b — the part search agrees with a plain search", () => {
     expect(answers.other).toBeGreaterThan(50);
   });
 
-  it("a part with no more characters than the limit is in every text", () => {
+  it("a part of 31 characters or fewer that is no longer than the limit is in every text", () => {
     for (const text of ["", "xyz"]) {
       expect(contains(text, "", 0)).toBe(true);
       expect(contains(text, "ab", 2)).toBe(true);
