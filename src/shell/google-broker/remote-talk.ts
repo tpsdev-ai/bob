@@ -263,11 +263,10 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     };
     return await Promise.race([clean(), late]).finally(() => clearTimeout(timer));
   };
-  // The whole conversation has one limit; the timer alone never holds the process up.
+  // The whole conversation has one limit.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new TooLong()), signInLimitMs ?? SIGN_IN_LIMIT_MS);
-    timer.unref();
   });
   const within = <T>(work: Promise<T>): Promise<T> => Promise.race([work, late]);
   let stopBrowser: (() => void) | undefined;
@@ -353,7 +352,7 @@ async function signIn({ login, hostRoot, signInLimitMs }: Options): Promise<bool
     }
     throw err;
   } finally {
-    if (timer !== undefined) clearTimeout(timer);
+    clearTimeout(timer);
     stopBrowser?.();
     listener.close();
     ssh.kill();
