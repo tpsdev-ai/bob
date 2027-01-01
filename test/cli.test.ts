@@ -482,14 +482,16 @@ describe("--key=value boolean flags (parser-to-CLI)", () => {
   });
 
   it.each([
-    ["with Flair, before it reads bob.yaml", []],
-    ["with --no-flair, before it says that the check starts", ["--no-flair"]],
-  ])("bob align refuses an invalid agent name %s", (_label, flags) => {
+    ["Bad.Name", "with Flair, before it reads bob.yaml", []],
+    ["Bad.Name", "with --no-flair, before it says that the check starts", ["--no-flair"]],
+    ["a".repeat(65), "with Flair, before it reads bob.yaml", []],
+    ["a".repeat(65), "with --no-flair, before it says that the check starts", ["--no-flair"]],
+  ])("bob align refuses the agent name %s %s", (name, _label, flags) => {
     const home = scratchHome();
     let status = 0;
     let out = "";
     try {
-      spawnNode([CLI, "align", "Bad.Name", ...flags], {
+      spawnNode([CLI, "align", name, ...flags], {
         env: { ...process.env, HOME: home },
       });
     } catch (err: unknown) {

@@ -242,6 +242,9 @@ describe("installService (launchd)", () => {
   });
 });
 
+/** One with a character that the rule refuses, one that is a letter too long. */
+const BAD_NAMES = ["../x", "a".repeat(65)];
+
 // CI runs on Linux, so detectPlatform() would default to systemd — the launchd
 // lifecycle tests pin platform: "launchd" to exercise the launchctl branch.
 describe("lifecycle (launchd) — up / down / restart invoke the right launchctl ops", () => {
@@ -279,19 +282,22 @@ describe("lifecycle (launchd) — up / down / restart invoke the right launchctl
     );
   });
 
-  it("up/down/restart reject a bad name before the runner is called", async () => {
-    const { runner, calls } = captureRunner();
-    await expect(up({ name: "../x", ...launchd, runLaunchctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    await expect(down({ name: "../x", ...launchd, runLaunchctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    await expect(restart({ name: "../x", ...launchd, runLaunchctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    expect(calls).toEqual([]);
-  });
+  it.each(BAD_NAMES)(
+    "up/down/restart reject the name %s before the runner is called",
+    async (name) => {
+      const { runner, calls } = captureRunner();
+      await expect(up({ name, ...launchd, runLaunchctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      await expect(down({ name, ...launchd, runLaunchctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      await expect(restart({ name, ...launchd, runLaunchctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      expect(calls).toEqual([]);
+    },
+  );
 });
 // Parse systemd ExecStart= value back into an argv array: split on double-
 // quoted tokens (with \ escaping) and unquoted spaces.
@@ -409,20 +415,23 @@ describe("systemd backend", () => {
     expect(r.calls).toEqual([["--user", "restart", "bob-pulse.service"]]);
   });
 
-  it("up/down/restart reject a bad name before the runner is called", async () => {
-    const sysd = { home: HOME, platform: "systemd" as const };
-    const { runner, calls } = captureRunner();
-    await expect(up({ name: "../x", ...sysd, runSystemctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    await expect(down({ name: "../x", ...sysd, runSystemctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    await expect(restart({ name: "../x", ...sysd, runSystemctl: runner })).rejects.toThrow(
-      /invalid agent name/,
-    );
-    expect(calls).toEqual([]);
-  });
+  it.each(BAD_NAMES)(
+    "up/down/restart reject the name %s before the runner is called",
+    async (name) => {
+      const sysd = { home: HOME, platform: "systemd" as const };
+      const { runner, calls } = captureRunner();
+      await expect(up({ name, ...sysd, runSystemctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      await expect(down({ name, ...sysd, runSystemctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      await expect(restart({ name, ...sysd, runSystemctl: runner })).rejects.toThrow(
+        /invalid agent name/,
+      );
+      expect(calls).toEqual([]);
+    },
+  );
 
   it("surfaces a systemctl failure with the args", async () => {
     const runner: LaunchctlRunner = async () => ({ code: 1, stderr: "Failed to connect to bus" });

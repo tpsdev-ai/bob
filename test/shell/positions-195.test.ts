@@ -138,14 +138,18 @@ describe("CodeRabbit grant shape", () => {
     ).rejects.toThrow(expected);
   });
 
-  it("positionDiff rejects a bad agent name before reading the grant", () => {
-    // The grant path of "../x" is x.json in the host root: reading it would fail on its JSON.
-    mkdirSync(s.hostRoot, { recursive: true });
-    writeFileSync(grantPath(s.hostRoot, "../x"), "{");
-    expect(() =>
-      positionDiff({ name: "../x", agentsRoot: s.agentsRoot, hostRoot: s.hostRoot }),
-    ).toThrow(/invalid agent name/);
-  });
+  it.each(["../x", "a".repeat(65)])(
+    "positionDiff rejects the name %s before reading the grant",
+    (name) => {
+      // The grant path of "../x" is x.json in the host root. Reading either grant would fail on its JSON.
+      const grant = grantPath(s.hostRoot, name);
+      mkdirSync(dirname(grant), { recursive: true });
+      writeFileSync(grant, "{");
+      expect(() => positionDiff({ name, agentsRoot: s.agentsRoot, hostRoot: s.hostRoot })).toThrow(
+        /invalid agent name/,
+      );
+    },
+  );
 });
 
 it("hire rejects direct Flair opt-in before scaffolding", async () => {
