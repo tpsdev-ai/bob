@@ -337,6 +337,38 @@ describe("reachy round 7 item 1b: shape validation at the membership site", () =
   });
 });
 
+describe("reachy round 7 item 1b: metadata that is not the JSON text of an object explains nothing", () => {
+  const written = ev({ id: "evt_md_valid", kind: "reachy.memory.written", targetIds: ["mem-1"] });
+  const validId = orgEventRecordId(written);
+  const rows: Array<[string, { metadata?: unknown }]> = [
+    ["no metadata", {}],
+    ["null", { metadata: null }],
+    ["an object with a valid orgEventId", { metadata: { orgEventId: validId } }],
+    ["text that is not JSON", { metadata: "not json" }],
+    ["the JSON of a number", { metadata: "5" }],
+    ["the JSON null", { metadata: "null" }],
+    ["the JSON of a list", { metadata: "[]" }],
+  ];
+
+  it.each(rows)("%s gives null", async (_name, memory) => {
+    // The store WOULD answer the valid event, so a row that got past the metadata
+    // check would return it instead of null.
+    const store: OrgEventStore = {
+      async write() {
+        return { id: "orgevent-unused" };
+      },
+      async getById(id) {
+        return id === validId ? written : null;
+      },
+    };
+    const why = await explainMemory("mem-1", {
+      getMemory: () => Promise.resolve(memory),
+      store,
+    });
+    expect(why).toBeNull();
+  });
+});
+
 describe("reachy round 7 item 2b: a string targetIds in readback → ReadbackTargets refusal", () => {
   it("returns UNAUDITED refusal when the readback has string targetIds", async () => {
     const store = new BadTargetIdsStore();
