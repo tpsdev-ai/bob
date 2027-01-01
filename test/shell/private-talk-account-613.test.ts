@@ -61,6 +61,13 @@ const half = (command: string, when: string, lines = 999) =>
 /** The account's folder for temporary files is not named. */
 const mute = `sudo() { case "$*" in *getconf*) return 70;; esac; command sudo "$@"; }`;
 const twoWithOne = "another account has the number of _bobtalk, too";
+/** The list of numbers has another account with this one, before or after all others. `dscl` of macOS 26
+ *  and 27 gives no second account the same number (it ends with 55), so the tests only name one. */
+const twin = (number: string, place: "first" | "last") => {
+  const lines = [`echo "_twin ${number}"`, 'command dscl "$@"'];
+  const list = (place === "first" ? lines : lines.reverse()).join("; ");
+  return `dscl() { case "$*" in ". -list /Users UniqueID") ${list};; *) command dscl "$@";; esac; }`;
+};
 const KILL = "{ echo CUT >&9; kill -9 \\$\\$; }";
 /** Says `CUT` and kills the script before its command number `n`. */
 const cutAt = (n: number, words: string) =>
@@ -80,10 +87,10 @@ const isCut = (what: unknown, { code, text }: { code: number; text: string }) =>
   for (const file of left.split("\n").filter(Boolean)) expect(file).toEndWith("/made");
   asRoot("rm -rf /private/var/tmp/bob-talk.*");
 };
-/** Names, owners (as numbers: two accounts can have the same) and modes beside the script's things,
- *  sshd's files, the accounts with their numbers, the list for Remote Login and what sshd does with the
- *  administrator. The content of the script's own rule is in it, but not what is in the files under DIR
- *  and LIVE. macOS keeps an empty line for the members of the list after the last one has gone. */
+/** Names, owners (as numbers) and modes beside the script's things, sshd's files, the accounts with their
+ *  numbers, the list for Remote Login and what sshd does with the administrator. The content of the
+ *  script's own rule is in it, but not what is in the files under DIR and LIVE. macOS keeps an empty line
+ *  for the members of the list after the last one has gone. */
 const machine = () => {
   const { text } = asRoot(
     `find /Library /Users /private/etc/ssh ${dirname(RULE)} -maxdepth 1 -print0 | sort -z |
@@ -846,10 +853,8 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
         expect(revoked()).toEqual([]);
       }
       // While another account has the same number, the grants stay, too.
-      asRoot(`dscl . -create /Users/_other UniqueID ${number}`);
-      const doubled = script("remove --without-revoke");
+      const doubled = after(twin(number, "last"), "remove --without-revoke");
       expect([doubled.code, doubled.text]).toEqual([1, expect.stringContaining(twoWithOne)]);
-      asRoot("dscl . -delete /Users/_other");
       expect(grants()).toBe(three);
       expect(revoked()).toEqual([]);
       // A program that does not end when it is asked to.
@@ -1124,13 +1129,19 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
     () => {
       // Each `setup` goes on where the one before was cut.
       const foreign = "is there, but not from this script";
-      const refused = (command: string, said: string, make: string, unmake: string) => {
+      const refused = (
+        command: string,
+        said: string,
+        make: string,
+        unmake: string,
+        first?: string,
+      ) => {
         expect([command, asRoot(make).code]).toEqual([command, 0]);
         const all = () =>
           `${machine()}${asRoot(`cat ${DIR}/made ${DIR}/keys ${LIVE}/letter; ls -lnRT ${DIR} ${LIVE}`).text}`;
         const other = all();
         for (const next of [small, "remove", "remove --without-revoke"]) {
-          const { code, text } = script(next, "y\n");
+          const { code, text } = first ? after(first, next) : script(next, "y\n");
           expect([command, next, code, text]).toEqual([
             ...[command, next, 1],
             expect.stringContaining(said),
@@ -1182,31 +1193,38 @@ describe.skipIf(process.env.BOB_ACCOUNT_PROOFS !== "1")("private-talk-account.sh
       expect(machine()).toBe(before);
       done(small);
       const number = asRoot("id -u _bobtalk").text.trim();
-      // Another account gets the number, too. To macOS the two would be one. The other key in the folder
+      // Another account has the number, too. To macOS the two would be one. The other key in the folder
       // does not come in.
-      const other = "dscl . -create /Users/_a_bobtalk UniqueID";
+      const same = twin(number, "first");
       const key = readFileSync(join(root, "keys/second.pub"), "utf8");
       const two = "two accounts with one number";
       changed("small", { "key.pub": key }, () =>
-        refused(two, `${twoWithOne}: ${number}.`, `${other} ${number}`, "true"),
+        refused(two, `${twoWithOne}: ${number}.`, "true", "true", same),
       );
-      const { code, text } = script("check");
+      const { code, text } = after(same, "check");
       expect([code, text]).toEqual([
         1,
         expect.stringContaining("WRONG  no other account has its number"),
       ]);
-      // When the script's account gets the new number instead, the home is the other one's to macOS.
+      // When the script's account gets a new number and another one the old, the home is the other one's
+      // to macOS.
       const own = "dscl . -create /Users/_bobtalk UniqueID";
-      refused("our new number", `the home ${LIVE} ${foreign}`, `${own} 31998`, `${own} ${number}`);
-      // A number that only begins and ends like the script's is another one. `remove` is cut when the
-      // account and its home are gone. Then the other one gets the number, and a home in this place.
-      asRoot(`${other} ${number}${number}`);
+      const other = "dscl . -create /Users/_a_bobtalk";
+      refused(
+        "our new number",
+        `the home ${LIVE} ${foreign}`,
+        `${own} 31998 && ${other} && ${other} UniqueID ${number}`,
+        `${other} UniqueID ${number}${number} && ${own} ${number}`,
+      );
+      // The other one has a number now that only begins and ends like the script's: that is another one.
+      // `remove` is cut when the account and its home are gone. Then the other one gets the number, and a
+      // home in this place.
       const late = "find*DIR*exec*";
       isCut(late, cutBefore(late, "remove"));
       refused(
         late,
         `the home ${LIVE} ${foreign}`,
-        `${other} ${number}; mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown ${number} ${LIVE}`,
+        `${other} UniqueID ${number}; mkdir ${LIVE}; echo mine > ${LIVE}/letter; chown ${number} ${LIVE}`,
         `dscl . -delete /Users/_a_bobtalk; rm -r ${LIVE}`,
       );
       // With nobody else on the number the home is the script's.
