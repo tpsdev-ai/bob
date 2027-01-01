@@ -286,8 +286,9 @@ export function readDeclaredBunVersion(
   let manifest: unknown;
   try {
     manifest = JSON.parse(raw);
-  } catch (error) {
-    return { error: `package.json could not be parsed: ${(error as Error).message}` };
+  } catch {
+    // The parser's message can quote the file, so it is left out.
+    return { error: "package.json could not be parsed: it is not valid JSON" };
   }
   if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
     const shape =

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   closeSync,
@@ -215,6 +216,23 @@ describe("provider.base_url containment", () => {
       baseUrl: LOCAL_URL,
       contextWindow: 262144,
     });
+  });
+
+  it("names a models.json that is not valid JSON, and no text of it, under Bun and Node", () => {
+    const res = initAgent(baseOpts({ baseUrl: LOCAL_URL }));
+    const path = modelsPath(res.agentDir);
+    const malformed = '{ "a": CANARY40 }\n';
+    writeFileSync(path, malformed);
+    const message = `bob models: ${path} is not valid JSON. Correct the file, then run the command again.`;
+    expect(() => applyModelScaffold("newton", tmpRoot)).toThrow(new Error(message));
+    const cli = join(import.meta.dir, "../../dist/cli.js");
+    const underNode = spawnSync("node", [cli, "models", "newton", "--agents-root", tmpRoot], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    expect(underNode.status).toBe(1);
+    expect([underNode.stdout, underNode.stderr]).toEqual(["", `bob: ${message}\n`]);
+    expect(readFileSync(path, "utf8")).toBe(malformed);
   });
 
   it("never follows models.json swapped to a symlink before writing", () => {

@@ -10,6 +10,7 @@
 // behaviour on head 3b874cb that the test fails against.
 
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -24,6 +25,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { serializeMailTurnInput } from "../../src/capabilities/tps-mail/prompt.js";
 import { runDoctor } from "../../src/shell/doctor.js";
 import {
@@ -931,6 +933,33 @@ describe("bob#195 blocker 7 — adoption requires equal before/after; diff cover
     expect(diff.tools.removed).toEqual([]);
     expect(diff.excludeTools.added).toEqual(["ls"]);
     expect(diff.empty).toBe(false);
+  });
+
+  it("names a baseline that is not valid JSON, and no text of it, under Bun and Node", async () => {
+    await hireBuilder("d2");
+    const file = baselinePath(s.hostRoot, "d2");
+    writeFileSync(file, '{ "a": CANARY40 }\n');
+    const input = {
+      name: "d2",
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: DEFAULT_POSITIONS_ROOT,
+    };
+    const message = `bob: the baseline record for "d2" at ${file} is not valid JSON. Restore a valid baseline record with the operator.`;
+    expect(() => positionDiff(input)).toThrow(new Error(message));
+    const module = join(import.meta.dir, "../../dist/shell/position-runtime.js");
+    const underNode = spawnSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `const { positionDiff } = await import(process.argv[1]); try { positionDiff(JSON.parse(process.argv[2])); } catch (e) { console.log(e.message); }`,
+        pathToFileURL(module).href,
+        JSON.stringify(input),
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect([underNode.stdout, underNode.stderr]).toEqual([`${message}\n`, ""]);
   });
 });
 

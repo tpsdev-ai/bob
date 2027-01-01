@@ -105,7 +105,14 @@ export function applyModelScaffold(
         return "";
       })
       .replace(/"(?:\\.|[^"\\])*"|,(\s*[}\]])/g, (match, tail) => tail ?? match);
-    document = JSON.parse(content);
+    try {
+      document = JSON.parse(content);
+    } catch {
+      // The parser's message can quote the file, so it is left out.
+      throw new Error(
+        `bob models: ${path} is not valid JSON. Correct the file, then run the command again.`,
+      );
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   } finally {

@@ -427,8 +427,17 @@ function readJournalFile(path: string): string | null {
   return readRecord(path);
 }
 
+function parseRecord(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // The parser's message can quote the file, so it is left out.
+    throw new Error("it is not valid JSON");
+  }
+}
+
 function parseJournal(raw: string): PublishJournal {
-  const parsed = JSON.parse(raw) as PublishJournal;
+  const parsed = parseRecord(raw) as PublishJournal;
   if (typeof parsed !== "object" || parsed === null || parsed.v !== 2) {
     throw new Error("publication journal is not a v2 record");
   }
@@ -913,7 +922,7 @@ async function publishUnderLock(
   let record: CandidateRecord;
   try {
     const raw = readRecord(recordPath);
-    record = JSON.parse(raw) as CandidateRecord;
+    record = parseRecord(raw) as CandidateRecord;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return fail(
