@@ -281,7 +281,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     expect(guard.check("the doer cade", after)).toBeNull();
   });
 
-  it("one character of the line matches; the allowance is that of the transcript; one without a letter or digit matches nothing", () => {
+  it("one character of the line matches; the allowance is that of the transcript; one that the normalization leaves empty matches nothing", () => {
     const line = "see abcdefghij here 7";
     const guard = new EchoGuard();
     guard.record(line, 0);
@@ -506,8 +506,19 @@ describe("bob#356 V2b — a voice turn speaks at most 160 characters", () => {
     const wide = (count: number) => ({ text: "𐐀".repeat(count) });
     expect(admitAction("say", wide(160), 1, [], state, caller).kind).toBe("admitted");
     expect(admitAction("say", wide(161), 1, [], state, caller).kind).toBe("refused");
-    // The schema refuses a say without text before this; the limit itself has nothing to count.
+    // Without text there is nothing to count; the next case is the refusal.
     expect(() => admitAction("say", {}, 1, [], state, caller)).not.toThrow();
+  });
+
+  it("a say without text is refused by its schema, and nothing is spoken", async () => {
+    const w = world();
+    await w.connect();
+    const proposal = { type: "proposal", action: "say", args: {}, confidence: 1, inputs: [] };
+    expect(await w.wired.handleLine(proposal)).toMatchObject({
+      kind: "malformed",
+      reason: "proposal action 'say' failed its argument schema",
+    });
+    expect(w.said).toEqual([]);
   });
 
   it("inside an admitted voice turn a line of 161 characters is refused and one of 160 is spoken", async () => {
