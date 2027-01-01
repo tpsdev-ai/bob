@@ -75,7 +75,23 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     expect(metadata).toBe(JSON.stringify({ kind: "reachy.say", orgEventId: id }));
     await client.write("a receipt", { metadata: '{ "v": 1 }' });
     expect(flair.memories.at(-1)?.metadata).toBe('{ "v": 1 }');
+    await client.write("without any", { metadata: "" });
+    expect(Object.hasOwn(flair.memories.at(-1) ?? {}, "metadata")).toBe(false);
     expect(flair.refusals.filter((r) => r.status === 400)).toEqual([]);
+  });
+
+  it("CONTROL: the stand-in refuses metadata that is no string", async () => {
+    const path = "/Memory/control";
+    const put = async (metadata: unknown) => {
+      const [tsMs, nonce] = [Date.now(), crypto.randomUUID()];
+      const signer = { agentId: "voicebot", key: privateKey };
+      const authorization = tpsEd25519AuthHeader({ ...signer, method: "PUT", path, tsMs, nonce });
+      const body = JSON.stringify({ agentId: "voicebot", content: "x", metadata });
+      const sent = { method: "PUT", headers: { authorization }, body };
+      return (await fetch(`${flair.url}${path}`, sent)).status;
+    };
+    for (const metadata of [{ kind: "x" }, null, 1]) expect(await put(metadata)).toBe(400);
+    expect(await put("x")).toBe(200);
   });
 
   it("CONTROL: a body owned by another agent (round 1's `authorId: jarvis`) is REFUSED by the guard", async () => {
