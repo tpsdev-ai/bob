@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { BobYamlError, readResident, readTools } from "../../src/shell/bob-yaml.js";
 import { BLESSED_CATALOG } from "../../src/shell/capability-catalog.js";
 import type { BobRole } from "../../src/shell/index.js";
+import { stampedToolAllowlist } from "../../src/shell/init.js";
 import { loadRole } from "../../src/shell/role-loader.js";
 import {
   auditToolNames,
@@ -381,8 +382,9 @@ describe("shipped roles", () => {
     }
   });
 
-  it("a bob.yaml on the jarvis role may list flair_list", () => {
-    const yaml = "tools:\n  allow:\n    - flair_search\n    - flair_list\n";
+  // A voice turn runs only when the agent's policy holds reachy_say (bob#356).
+  it.each(["flair_list", "reachy_say"])("a bob.yaml on the jarvis role may list %s", (name) => {
+    const yaml = `tools:\n  allow:\n    - flair_search\n    - ${name}\n`;
     const role = loadRole("jarvis").tools;
     const policy = resolveToolPolicy({
       yamlText: yaml,
@@ -395,7 +397,14 @@ describe("shipped roles", () => {
         allowResidentWeb: role.allowResidentWeb,
       },
     });
-    expect(policy.tools).toContain("flair_list");
+    expect(policy.tools).toContain(name);
+    expect(policy.excludeTools).not.toContain(name);
+  });
+
+  it("no other shipped role allows reachy_say, and hiring does not put it into bob.yaml", () => {
+    const roles = ["ea", "writer", "reviewer", "coder", "qa", "builder-local", "custom"] as const;
+    for (const role of roles) expect(loadRole(role).tools.allow, role).not.toContain("reachy_say");
+    expect(stampedToolAllowlist(loadRole("jarvis").tools.allow)).not.toContain("reachy_say");
   });
 
   it("the coder (builder) role holds the shell + file-writing tools", () => {

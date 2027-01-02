@@ -28,7 +28,8 @@ interview gives the class seed an individual persona. The role's seven
 implemented tools are `flair_search`, `flair_list`, `flair_write`, `flair_get`,
 `discord_reply`, `discord_fetch` and `discord_react`, with
 `allowResidentShell: false`; it does not allow `read`
-(bob#230). It also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
+(bob#230). It also allows `reachy_say`, which speaks a line in the room: an agent with the `reachy`
+capability has it once its `bob.yaml` lists it under `tools.allow`. It also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
 but neither tool exists yet, and bob refuses a session that holds web together
 with Flair or Discord (see [Data classes](#data-classes-and-what-a-web-session-may-hold)),
 so a jarvis agent has no web access. Onboarding stamps only
