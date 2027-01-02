@@ -48,9 +48,11 @@ without bob's policy or audit. Keep that group to bob's user.
 
 ## 0. Set the names once
 
-Run steps 1–7 in one admin shell (`zsh`) after setting these. Step 8 (the
-release-host check) is the exception: it runs in bob's own account session,
-never as root. The agent user is the macOS account the jarvis-class bob runs as.
+Run steps 1–7 in one admin shell (`zsh`) after setting these. Three parts run
+elsewhere: step 3's first script without an administrator, step 7's grant probe in
+the sidecar account's session, and step 8 (the release-host check) in bob's own
+account session, never as root. The agent user is the macOS account the jarvis-class
+bob runs as.
 
 ```sh
 AGENT_USER=<the macOS user bob runs as>   # e.g. rocky
@@ -134,8 +136,9 @@ microphone ([P1] to [P4]). The command with the parameter is the launch job's (s
 
 **The folder, without an administrator.** In a checkout of the reviewed commit, on a
 Mac with Apple's chip, macOS 15 or later, the Command Line Tools and cmake. It can be
-another Mac than the sidecar's. The script needs the network, and `<voice>.onnx.json`
-beside the voice:
+another Mac than the sidecar's. The sidecar's Mac needs Apple's chip and a macOS that is
+not older than this one's: the two programs are built for that. The script needs the
+network, and `<voice>.onnx.json` beside the voice:
 
 ```sh
 sh scripts/voice-host-prepare.sh <voice>.onnx <new folder>
@@ -194,10 +197,10 @@ As root it builds nothing and fetches nothing. In this order:
 4. It puts the new files in place, owned by root, and runs `launch.py --check`, which
    then has to find nothing wrong but that neither job is loaded (step 5).
 
-When it stops by itself, its last line says what to do. After a cut run, type the same
-command again. For a newer version, make a new folder and install that: the script
-takes the loaded jobs out itself. After it, [start](#start) the jobs, and do step 7's
-reset and consent, as its policy for the new launcher says.
+When it stops by itself, its line that begins with `Stopped:` says what to do. After a
+cut run, type the same command again. For a newer version, make a new folder and install
+that: the script takes the loaded jobs out itself. After it, [start](#start) the jobs,
+and do step 7's reset and consent, as its policy for the new launcher says.
 
 **Back to the version from before:**
 
@@ -254,8 +257,9 @@ nothing about other files there; keep the directory to the sidecar user.
 
 `$STATE/agent-user` is the deployment record: bob's account, root-owned. The release
 check (step 8) binds to the account this names, never to one its caller names. When it
-is missing, `install` writes the one account beside `$SIDECAR_USER` in the group
-`$VOICE_GROUP`, and refuses a group with another number of members.
+is missing or empty, `install` writes the one account beside `$SIDECAR_USER` in the
+`GroupMembership` of the group `$VOICE_GROUP`, and refuses a group with more or fewer
+members.
 
 The record is trusted only while it and every directory above it
 (`$STATE`, `/usr/local/var/bob`, `/usr/local/var`, `/usr/local`, `/usr`, `/`) are
@@ -293,7 +297,7 @@ It loads the jobs that `--check` names with `LAUNCH_NOT_LOADED` into that login'
 domain. `--check` says that last, when it has nothing else to refuse. When it refuses
 something else before the loading, `start` loads nothing and prints the last line of the
 refusal. After the loading `--check` has to be green, and five seconds later the sidecar
-has to run; when `start` stops there, it leaves the jobs loaded. Typed again, `start`
+has to run; when `start` stops, it unloads no job. Typed again, `start`
 loads nothing that is loaded, and checks both jobs.
 
 **Fail-closed default.** This installation has no automatic bootstrap. `--check`
@@ -325,8 +329,8 @@ Step 3's first script builds it with the Command Line Tools, signed ad hoc, and 
 its install record: the signing mode and the sha256 the build printed. An ad-hoc
 grant is pinned to the cdhash; a Developer ID signature carries the designated
 requirement, and whether TCC keys the grant to it is a host measurement
-(step 7). `install` puts the launcher and the two plists in place one after the other, and
-`start` refuses until it is through.
+(step 7). `install` puts the launcher and then the two plists in place, and from before
+that until it is through `start` refuses.
 
 **Developer ID signing.** With `--identity <SHA-1> --keychain <path>` the build
 signs with a Developer ID Application identity instead of ad hoc, with the

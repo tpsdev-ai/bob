@@ -116,7 +116,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
   afterAll(() => rmSync(at, { recursive: true, force: true }));
   const inside = (path: string) => join(at, "whole", path);
 
-  it("makes a folder with all that is installed but the microphone's record, and lists each other file in SHA256SUMS", () => {
+  it("makes a folder with a release's files, and lists each but SHA256SUMS in there", () => {
     expect([whole.code, whole.text]).toEqual([0, expect.stringContaining("Ready: ")]);
     const found = run(["sh", "-c", `cd ${at}/whole && find . -type f | LC_ALL=C sort`], made.env);
     const paths = found.out.trim().split("\n");
@@ -148,7 +148,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
     ]);
   });
 
-  it("the folder passes the release check's comparisons: the sidecar's files, the wheels and their pins", () => {
+  it("the folder has the small checkout's files, and the wheels and their pins as the release check compares them", () => {
     // The first one compares with the real checkout, and the small one's launch.py has another sha256 for the model.
     expect(changedInstalledFiles(inside("reachy-voice"))).toEqual(["launch.py"]);
     expect(text(inside("reachy-voice/launch.py"))).toBe(text(join(made.from, "launch.py")));
@@ -223,25 +223,36 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
     }
     change(path);
     count += 1;
-    const { code, err } = made.prepare(`refused-${count}`, voice);
+    const { code, out, err } = made.prepare(`refused-${count}`, voice);
     if (before) writeFileSync(path, before);
     else rmSync(path, { recursive: true, force: true });
     expect([file, code, err]).toEqual([file, 1, expect.stringContaining(`Stopped: ${said}`)]);
+    expect(out).not.toContain("Ready");
     expect(existsSync(join(at, `refused-${count}/SHA256SUMS`))).toBe(false);
     return existsSync(join(at, `refused-${count}`));
   }
   const from = "repo/sidecar/reachy-voice";
   const write = (content: string) => (path: string) => writeFileSync(path, content);
 
-  it("refuses before it makes the folder: another Mac, no cmake, no voice, sudo", () => {
-    for (const [tool, answer, said] of [
-      ["uname", "x86_64", "this needs a Mac with Apple's chip"],
-      ["sw_vers", "14.7.1", "this needs a Mac with Apple's chip"],
-      ["sw_vers", "", "this needs a Mac with Apple's chip"],
-      ["id", "0", "run this without sudo."],
+  it("refuses before it makes the folder: another Mac, no cmake, no voice, sudo, or no answer about the Mac or the user", () => {
+    const other = "this needs a Mac with Apple's chip";
+    const unknown = "macOS does not say which chip and which version this Mac has";
+    const nobody = "macOS does not say who runs this";
+    for (const [tool, answer, status, said] of [
+      ["uname", "x86_64", 0, other],
+      ["uname", "arm64", 1, unknown],
+      ["sw_vers", "14.7.1", 0, other],
+      ["sw_vers", "15.1", 1, unknown],
+      ["sw_vers", "", 0, unknown],
+      ["id", "0", 0, "run this without sudo."],
+      ["id", "", 1, nobody],
+      ["id", "501", 1, nobody],
+      ["id", "", 0, nobody],
     ] as const) {
-      const stand = (path: string) => executable(path, `#!/bin/sh\necho "${answer}"\n`);
-      expect([tool, answer, refused(said, `bin/${tool}`, stand)]).toEqual([tool, answer, false]);
+      const stand = (path: string) =>
+        executable(path, `#!/bin/sh\necho "${answer}"\nexit ${status}\n`);
+      const made = refused(said, `bin/${tool}`, stand);
+      expect([tool, answer, status, made]).toEqual([tool, answer, status, false]);
     }
     renameSync(join(at, "bin/cmake"), join(at, "cmake"));
     const none = made.prepare("no-cmake");
@@ -286,7 +297,8 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
   ])(
     "refuses a wakeword.sha256 %s",
     (_, lines) => {
-      const said = "the wake word's library or model is not the one in wakeword.sha256.";
+      const said =
+        "the wake word's library and model are not confirmed as the ones in wakeword.sha256.";
       expect(refused(said, `${from}/wakeword.sha256`, write(lines.join("")))).toBe(true);
     },
     LIMIT,
@@ -300,7 +312,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
   ])(
     "refuses a portaudio.sha256 %s",
     (_, record) => {
-      const said = "the PortAudio library is not the one in portaudio.sha256.";
+      const said = "the PortAudio library is not confirmed as the one in portaudio.sha256.";
       expect(refused(said, `${from}/portaudio.sha256`, write(record))).toBe(true);
     },
     LIMIT,
@@ -311,32 +323,49 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
     (tool) => {
       const stand = (path: string) =>
         executable(path, `#!/bin/sh\n/usr/bin/${tool} "$@"\nexit 1\n`);
-      expect(refused("the PortAudio library is not", `bin/${tool}`, stand)).toBe(true);
+      expect(refused("the PortAudio library is not confirmed", `bin/${tool}`, stand)).toBe(true);
     },
     LIMIT,
   );
 
   it.each([
     [
-      "find gives a part of the files",
+      "find gives a part of the files and fails",
       "the folder's files cannot be listed",
       "find",
       'case "$*" in *SHA256SUMS*) find . -type f -name "*.py" -print0; exit 1 ;; esac',
     ],
     [
-      "shasum gives each file's sum",
+      "shasum gives each file's sum and fails",
       "the folder's files cannot be listed",
       "shasum",
       'case "$*" in *./*) shasum "$@"; exit 1 ;; esac',
     ],
     [
-      "shasum gives a fetched file's sum",
+      "shasum gives a fetched file's sum and fails",
       "piper/models/silero_vad.onnx cannot be read",
       "shasum",
       'case "$#" in 2) shasum "$@"; exit 1 ;; esac',
     ],
+    ...[
+      ["gives the launcher's sum and fails", 'sed "$@"; exit 1'],
+      ["gives no sum for the launcher", "exit 0"],
+      ["gives two sums for the launcher", 'sed "$@" | sed p; exit 0'],
+      ["gives no hexadecimal sum for the launcher", 'sed "$@" | tr 0-9 x; exit 0'],
+    ].map(([what = "", lines = ""]) => [
+      `sed ${what}`,
+      "the launcher's build did not give one line with its sha256",
+      "sed",
+      `case "$*" in *sha256=*) ${lines} ;; esac`,
+    ]),
+    [
+      "sed gives a pin of the RUNBOOK and fails",
+      "the RUNBOOK cannot be read",
+      "sed",
+      'case "$*" in *SILERO_COMMIT*) sed "$@"; exit 1 ;; esac',
+    ],
   ])(
-    "gives no SHA256SUMS when %s and then fails",
+    "gives no SHA256SUMS when %s",
     (_, said, tool, lines) => {
       const stand = (path: string) =>
         executable(path, `#!/bin/sh\nPATH=/usr/bin:/bin\n${lines}\nexec ${tool} "$@"\n`);

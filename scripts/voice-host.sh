@@ -10,8 +10,9 @@
 # sidecar's account has logged in at the screen. `back` puts the kept version back. Each can be typed again
 # after a cut run. Three names say how far a run came:
 #   $KEPT.cut  what is in place, if anything, is the version from before
-#   $KEPT      that version is kept; what is in place, if anything, is the new one
-#   $MIXED     an `install` or a `back` is not finished, or the check at the end refused: `start` stops
+#   $KEPT      that version is kept in there; what is in place, if anything, is new
+#   $MIXED     an `install` or a `back` is not finished, or the check at the end refused. Parts of two new
+#              versions can be in place, and `start` stops
 # shellcheck disable=SC3040 # macOS's /bin/sh has pipefail, and a shell without it stops here
 set -euo pipefail
 umask 022
@@ -71,8 +72,9 @@ check() {
 not_loaded() {
   case $answer in "launch.py --check: LAUNCH_NOT_LOADED: "*"${1:-}"*"${2:-}"*) ;; *) return 1 ;; esac
 }
+# Stops with $1, what is wrong with the new version, or with the check's last line.
 refused() {
-  stop "the new version is in place, but its check refuses it ($answer): type the install command again, or: sudo sh voice-host.sh back"
+  stop "the new version is in place, but ${1:-its check is not green (${answer:-no answer})}: type the install command again, or: sudo sh voice-host.sh back"
 }
 
 # Whether launchd has $1, a job <domain>/<label> or a login's gui/<uid>. No clear answer stops the script. The
@@ -104,7 +106,12 @@ unload() {
 # them, each before the ones in it: only root may change them. Those below /usr/local that are not there yet
 # are made by `install`.
 ready() {
-  uid=$(id -u "$WHO" 2>/dev/null) || stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first."
+  rc=0
+  uid=$(id -u "$WHO" 2>&1) || rc=$?
+  case $rc:$uid in
+    *": no such user") stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first." ;;
+    0: | 0:*[!0-9]* | [!0]*) stop "macOS does not say whether there is an account $WHO (${uid:-no answer}): restart this Mac, and type the same command again." ;;
+  esac
   for path in / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
     "$DAEMONS"; do
     there "$path" || continue
@@ -175,20 +182,35 @@ print("The microphone: " + ascii(found[0]["name"]))
     *) stop "the list of the microphones cannot be read: $MAKER $SAME" ;;
   esac
 }
-# The record of bob's account, when there is none: the group's other member. Then the sidecar's own folders.
+# The record of bob's account: when there is none, or an empty one, the group's other member. Then the sidecar's
+# own folders.
 state() {
-  if [ ! -s "$STATE/agent-user" ]; then
-    members=$(dscl . -read "/Groups/$GROUP" GroupMembership) || members=
-    agent=
+  agent=
+  if there "$STATE/agent-user"; then
+    agent=$(cat "$STATE/agent-user") || stop "$STATE/agent-user cannot be read: restart this Mac, and type the same command again. $SAME"
+  fi
+  if [ -z "$agent" ]; then
+    rc=0
+    members=$(dscl . -read "/Groups/$GROUP" GroupMembership 2>&1) || rc=$?
+    case $rc:$members in
+      "0:GroupMembership:"*) members=${members#GroupMembership:} ;;
+      "0:No such key: GroupMembership") members= ;;
+      *eDSRecordNotFound*) stop "there is no group $GROUP: do the three lines with dseditgroup in step 1 of the RUNBOOK first. $SAME" ;;
+      *)
+        members=${members##*"$BREAK"}
+        stop "macOS does not say who is in the group $GROUP (${members:-no answer}): restart this Mac, and type the same command again. $SAME"
+        ;;
+    esac
     sidecar=
     set -f
-    for name in ${members#GroupMembership:}; do
+    for name in $members; do
       if [ "$name" = "$WHO" ]; then sidecar="$sidecar $name"; else agent="$agent $name"; fi
     done
     set +f
+    found=$(printf '%s' "$sidecar$agent" | tr -cd '[:print:]')
     [ "$sidecar" = " $WHO" ] || agent=
     case ${agent# } in
-      '' | *' '*) stop "the group $GROUP has to have $WHO and bob's account, and nobody else: do step 1 of the RUNBOOK again. $SAME" ;;
+      '' | *' '*) stop "in the group $GROUP macOS has:${found:- nobody}. It has to have $WHO and bob's account, and nobody else: correct the group, and type the same command again. $SAME" ;;
     esac
     echo "${agent# }" >"$NEW/agent-user"
     mv "$NEW/agent-user" "$STATE/agent-user"
@@ -201,7 +223,7 @@ state() {
 }
 
 # Keeps the version from before: its job's plist and its two folders. Once $KEPT has its name, no `install`
-# changes what is in there. $MIXED is there from now on until `install` is through.
+# changes what is in there. $MIXED is there from just before that until `install` is through.
 keep() {
   if ! there "$KEPT"; then
     mkdir -p "$KEPT.cut"
@@ -216,7 +238,7 @@ keep() {
 install() {
   folder=$1
   case $folder in /*) ;; *) stop "give the whole path of the folder, from / on." ;; esac
-  [ -d "$folder" ] || stop "there is no folder $folder: type the command again with the right path."
+  [ -d "$folder" ] || stop "macOS shows no folder $folder: type the command again with the right path."
   ready
   mkdir -p "$BOB" "$STATE"
   echo "Copying and checking the folder"
@@ -235,7 +257,7 @@ install() {
     mv "$COPY/$part" "$BOB/$part"
   done
   # The check says last that jobs are not loaded, so nothing else is wrong then. It has to name both.
-  check || :
+  if check; then refused "its two jobs are loaded, and they should not be yet"; fi
   not_loaded "$VOICE" "$STT" || refused
   rm "$MIXED"
   echo "Installed. When $WHO is logged in at this Mac's screen, type: sudo sh voice-host.sh start"
@@ -255,7 +277,7 @@ start() {
       case $missing in
         *"$label"*)
           launchctl bootstrap "gui/$uid" "$BOB/reachy-voice/$label.plist" ||
-            stop "macOS did not load $label (see the line above): log $WHO out and in again, and type the same command again."
+            stop "macOS says that it did not load $label (see the line above): log $WHO out and in again, and type the same command again."
           ;;
       esac
     done
@@ -267,7 +289,7 @@ start() {
     stop "macOS does not say whether the sidecar runs (see the line above): type the same command again."
   if ! runs "$now"; then
     last=$(sudo -u "$WHO" sh -c '[ ! -f "$1" ] || tail -c 400 "$1"' sh "$STATE/log/sidecar.log" | tail -n 1 | tr -cd '[:print:]') || last=
-    stop "the sidecar does not keep running, and the end of its log, as far as it can be read and printed, is \"$last\": $MAKER"
+    stop "five seconds later the sidecar does not run, and the end of its log, as far as it can be read and printed, is \"$last\": $MAKER"
   fi
   echo "Started: both jobs are loaded, and their check is green. Go on with step 7 of the RUNBOOK."
 }
@@ -294,14 +316,19 @@ back() {
   if there "$KEPT.cut/$VOICE.plist"; then mv "$KEPT.cut/$VOICE.plist" "$DAEMONS/"; fi
   if there "$DAEMONS/$VOICE.plist" && ! loaded "system/$VOICE"; then
     { launchctl bootstrap system "$DAEMONS/$VOICE.plist" && loaded "system/$VOICE"; } ||
-      stop "the version from before is back, but its job is not loaded: restart this Mac, and type the same command again."
+      stop "the version from before is back, but its job is not confirmed as loaded: restart this Mac, and type the same command again."
   fi
   rm -f "$MIXED"
   rmdir "$KEPT.cut"
   echo "Back: the new version and its two jobs are out, and the version from before is in place, if there was one."
 }
 
-[ "$(id -u)" = 0 ] || stop "run this with sudo."
+me=$(id -u) || me=
+case $me in
+  0) ;;
+  '' | *[!0-9]*) stop "macOS does not say who runs this: restart this Mac, and type the same command again." ;;
+  *) stop "run this with sudo." ;;
+esac
 case ${1:-}:$# in
   install:3) install "$2" "$3" ;;
   start:1) start ;;

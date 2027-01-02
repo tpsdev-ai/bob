@@ -24,15 +24,21 @@ python() {
 }
 
 [ $# = 2 ] || stop "use voice-host-prepare.sh <voice>.onnx <new folder>."
-[ "$(id -u)" != 0 ] || stop "run this without sudo."
+me=$(id -u) || me=
+case $me in
+  0) stop "run this without sudo." ;;
+  '' | *[!0-9]*) stop "macOS does not say who runs this: run it again." ;;
+esac
 # pip takes the wheels for the platform that it is told, whatever this Mac's is.
-if ! { [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; }; then
-  stop "this needs a Mac with Apple's chip and macOS 15 or later."
-fi
+{ chip=$(uname -m) && version=$(sw_vers -productVersion); } || version=
+version=${version%%.*}
+case $version in '' | *[!0-9]*) stop "macOS does not say which chip and which version this Mac has: run this again." ;; esac
+if [ "$chip" != arm64 ] || [ "$version" -lt 15 ]; then stop "this needs a Mac with Apple's chip and macOS 15 or later."; fi
 command -v cmake >/dev/null || stop "cmake is missing: run this on a Mac that has it, and copy the folder."
 voice=$1
 if [ ! -f "$voice" ] || [ ! -f "$voice.json" ]; then stop "$voice and $voice.json have to be files."; fi
-from=$(CDPATH='' cd -- "$(dirname -- "$0")/../sidecar/reachy-voice" && pwd -P)
+from=$(dirname -- "$0")
+from=$(CDPATH='' cd -- "$from/../sidecar/reachy-voice" && pwd -P)
 mkdir -- "$2" || stop "$2 cannot be made: give the path of a folder that is not there yet."
 folder=$(CDPATH='' cd -- "$2" && pwd -P)
 mkdir "$folder/reachy-voice" "$folder/piper" "$folder/piper/models" "$folder/stt"
@@ -45,7 +51,10 @@ done
 built=$(sh "$from/build-voice-launcher.sh" "$folder/voice-launcher") ||
   stop "the launcher could not be built: see the line above."
 echo "$built"
-printf 'mode=adhoc\n%s\n' "$(echo "$built" | sed -n '/^sha256=/p')" >"$folder/reachy-voice/voice-launcher.record"
+sum=$(echo "$built" | sed -n 's/^sha256=//p') || sum=
+case $sum in *[!0-9a-f]*) sum= ;; esac
+[ ${#sum} = 64 ] || stop "the launcher's build did not give one line with its sha256. $again"
+printf 'mode=adhoc\nsha256=%s\n' "$sum" >"$folder/reachy-voice/voice-launcher.record"
 cp "$from/piper-entry.py" "$folder/piper/piper"
 cp -- "$voice" "$folder/piper/voice.onnx"
 cp -- "$voice.json" "$folder/piper/voice.onnx.json"
@@ -71,10 +80,10 @@ pinned() (
   cd "$folder/piper/lib" && sums=$(shasum -a 256 "$@") && printf '%s\n' "$sums" | cmp -s - "$record"
 )
 pinned "$from/portaudio.sha256" _sounddevice_data/portaudio-binaries/libportaudio.dylib ||
-  stop "the PortAudio library is not the one in portaudio.sha256. Do not use this folder."
+  stop "the PortAudio library is not confirmed as the one in portaudio.sha256. Do not use this folder."
 pinned "$from/wakeword.sha256" pymicro_wakeword/lib/libtensorflowlite_c.dylib \
   pymicro_wakeword/models/hey_jarvis.tflite ||
-  stop "the wake word's library or model is not the one in wakeword.sha256. Do not use this folder."
+  stop "the wake word's library and model are not confirmed as the ones in wakeword.sha256. Do not use this folder."
 
 echo "The speech-to-text program, built from source"
 sh "$from/build-stt.sh" "$folder/stt/reachy-stt" >"$folder/stt/reachy-stt.record" ||
@@ -83,7 +92,7 @@ cat "$folder/stt/reachy-stt.record"
 
 # Sets `pin`, the value that the RUNBOOK has for the name $1.
 pin() {
-  pin=$(sed -n "s/^$1=\([0-9a-f]*\)\$/\1/p" "$from/RUNBOOK.md")
+  pin=$(sed -n "s/^$1=\([0-9a-f]*\)\$/\1/p" "$from/RUNBOOK.md") || stop "the RUNBOOK cannot be read: see the line above. $again"
   case $pin in '' | *[!0-9a-f]*) stop "the RUNBOOK does not have one line $1=." ;; esac
 }
 # Fetches the address $3 into the file $1, which has to have the sha256 that the RUNBOOK names $2.

@@ -56,9 +56,11 @@ describe.skipIf(process.platform !== "darwin")(
     function inFront<T>(name: string, lines: string, during: () => T): T {
       const path = join(at, "front", name);
       executable(path, `#!/bin/sh\nPATH=${made.env.PATH}\n${lines}\nexec ${name} "$@"\n`);
-      const result = during();
-      rmSync(path);
-      return result;
+      try {
+        return during();
+      } finally {
+        rmSync(path);
+      }
     }
     /** What launchd has, as <domain>/<label>. */
     const loaded = () =>
@@ -93,7 +95,7 @@ describe.skipIf(process.platform !== "darwin")(
     afterAll(() => rmSync(at, { recursive: true, force: true }));
 
     const state = "mac/usr/local/var/bob/reachy-voice";
-    const refusedCheck = "the new version is in place, but its check refuses it";
+    const refusedCheck = "the new version is in place, but its check is not green";
 
     it(
       "install puts each file that SHA256SUMS lists in place, and keeps V1's job and its two folders",
@@ -157,7 +159,7 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "the same install again makes the same Mac: V1 is still the kept version, and loaded jobs are taken out",
+      "the same install again makes the same Mac, but for the login and a socket: V1 is still the kept version, and loaded jobs are taken out",
       () => {
         keep(at, "running", "restore");
         expect(loaded()).toEqual([`${GUI}/${STT}`, `${GUI}/${VOICE}`]);
@@ -217,7 +219,7 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "a folder that is refused ran nothing: a changed launch.py and microphone.py leave no file",
+      "a folder that is refused for a file, for the typed sum or for a link ran nothing: a changed launch.py and microphone.py leave no file",
       () => {
         const programs = ["launch.py", "microphone.py"].map((file) => `reachy-voice/${file}`);
         const own = programs.map((path) => text(inFolder(path)));
@@ -227,6 +229,19 @@ describe.skipIf(process.platform !== "darwin")(
             writeFileSync(inFolder(path), `open("${ran}", "a").write("${n}")\n${own[n]}`);
         };
         refused(changedFile("./reachy-voice/launch.py"), change);
+        // Two more folders with the right list: for the first one the sum from before is typed.
+        const typed = "the folder's SHA256SUMS is not the one with the sha256 that you typed";
+        refused(typed, () => {
+          change();
+          seal();
+        });
+        let now = "";
+        const link = () => {
+          change();
+          now = seal();
+          symlinkSync("/etc/hosts", inFolder("piper/lib/more.py"));
+        };
+        refused(noFile, link, () => now);
         expect(readdirSync(at)).not.toContain("ran");
         // With the right sums they run: launch.py for the two plists and at the end, microphone.py in between.
         change();
@@ -326,7 +341,7 @@ describe.skipIf(process.platform !== "darwin")(
         const before = text(inFolder("reachy-voice/sidecar.py"));
         const mode = `/usr/bin/stat -f %Sp ${installed(at, "new")} >${at}/mode`;
         const { code, err } = inFront("cp", `${mode}\ncp "$@"\n${change}\nexit 0`, () => install());
-        expect(text(join(at, "mode"))).toBe("drwx------\n"); // only root can enter it
+        expect(text(join(at, "mode"))).toBe("drwx------\n"); // only its owner can enter it
         expect(text(inFolder("reachy-voice/sidecar.py"))).toBe(`${before}changed\n`);
         writeFileSync(inFolder("reachy-voice/sidecar.py"), before);
         expect([code, err]).toEqual([0, ""]);
@@ -381,26 +396,55 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "bob's account is recorded from the group when there is no record, and only when it is the one other member",
+      "bob's account is recorded from the group when its record is empty, and only when it is the one other member",
       () => {
         const record = join(at, state, "agent-user");
-        rmSync(record);
-        v1 = machine(at);
         const group = (members: string) => () => write("group", members);
-        for (const members of [
-          `GroupMembership: ${ME}\n`,
-          "GroupMembership: agent-a\n",
-          `GroupMembership: ${ME} ${ME} agent-a\n`,
-          `GroupMembership: ${ME} agent-a agent-b\n`,
-          "No such key: GroupMembership\n",
-          "",
-        ]) {
-          refused("the group jarvis-voice has to have", group(members));
+        // A record that cannot be looked at, or read, stays as it is, and V1 too.
+        group(`GroupMembership: agent-c ${ME}\n`)();
+        for (const [name, lines, said] of [
+          [
+            "stat",
+            "echo busy >&2",
+            `macOS does not say whether ${record} is there (busy): restart`,
+          ],
+          ["cat", 'cat "$1"', `${record} cannot be read: restart`],
+        ] as const) {
+          const fail = `case $1 in */agent-user) ${lines}; exit 1 ;; esac`;
+          const { code, err } = inFront(name, fail, () => install());
+          expect([name, code, err]).toEqual([name, 1, expect.stringContaining(`Stopped: ${said}`)]);
+          expect([name, machine(at)]).toEqual([name, v1]);
+        }
+        // An empty record counts as none.
+        writeFileSync(record, "");
+        v1 = machine(at);
+        const has = (names: string) =>
+          `in the group jarvis-voice macOS has: ${names}. It has to have ${ME} and bob's account, and nobody else: correct the group, and type the same command again.`;
+        const silent = (said: string) =>
+          `macOS does not say who is in the group jarvis-voice (${said}): restart this Mac, and type the same command again.`;
+        for (const [members, said] of [
+          [`GroupMembership: ${ME}\n`, has(ME)],
+          ["GroupMembership: agent-a\n", has("agent-a")],
+          [`GroupMembership: ${ME} ${ME} agent-a\n`, has(`${ME} ${ME} agent-a`)],
+          [`GroupMembership: ${ME} agent-a \u001b[2Jb\n`, has(`${ME} agent-a [2Jb`)],
+          ["No such key: GroupMembership\n", has("nobody")],
+          ["", silent("no answer")],
+        ] as const) {
+          refused(said, group(members));
+        }
+        for (const [answer, said] of [
+          [`GroupMembership: ${ME} agent-a\\nno data source`, silent("no data source")],
+          [
+            "DS Error: -14136 (eDSRecordNotFound)",
+            "there is no group jarvis-voice: do the three lines with dseditgroup in step 1 of the RUNBOOK first.",
+          ],
+        ] as const) {
+          inFront("dscl", `printf '${answer}\\n' >&2; exit 56`, () => refused(said, () => {}));
         }
         group(`GroupMembership: agent-b ${ME}\n`)();
         expect(install().code).toBe(0);
         expect(text(record)).toBe("agent-b\n");
-        // A record that is there stays.
+        // A record with a name stays.
         group(`GroupMembership: agent-c ${ME}\n`)();
         expect(install().code).toBe(0);
         expect(text(record)).toBe("agent-b\n");
@@ -443,7 +487,7 @@ describe.skipIf(process.platform !== "darwin")(
         const again = `unlink ${root}; mv ${aside} ${root}; mv ${at}/own ${own}`;
         expect(run(["/bin/sh", "-e", "-c", again], made.env).code).toBe(0);
         stopped("give the whole path of the folder, from / on.", ["install", "folder", sum]);
-        stopped(`there is no folder ${at}/none: type the command again with the right path.`, [
+        stopped(`macOS shows no folder ${at}/none: type the command again with the right path.`, [
           ...["install", `${at}/none`, sum],
         ]);
         const use = "use install <folder> <sha256>, start, or back.";
@@ -453,6 +497,19 @@ describe.skipIf(process.platform !== "darwin")(
         write("uid", "501\n");
         for (const words of [whole, ["start"], ["back"]]) stopped("run this with sudo.", words);
         write("uid", "0\n");
+        // `id` names no account, or it gives a number and fails.
+        const restart = "restart this Mac, and type the same command again.";
+        const unsure = `macOS does not say whether there is an account ${ME} (${GUI.slice(4)}): ${restart}`;
+        for (const [lines, said] of [
+          [
+            "[ $# = 1 ] || { id -u no-such-user; exit 1; }",
+            `there is no account ${ME}: do steps 1 and 2 of the RUNBOOK first.`,
+          ],
+          ['[ $# = 1 ] || { id "$@"; exit 1; }', unsure],
+          ['[ $# = 2 ] || { id "$@"; exit 1; }', `macOS does not say who runs this: ${restart}`],
+        ] as const) {
+          inFront("id", lines, () => stopped(said, whole));
+        }
         expect(machine(at)).toEqual(v1);
         expect(calls(at)).toEqual([""]);
       },
@@ -530,7 +587,7 @@ describe.skipIf(process.platform !== "darwin")(
       LIMIT,
     );
 
-    const ROOTS = `[ "$(id -u)" = 0 ] || stop "run this with sudo."`;
+    const ROOTS = "me=$(id -u) || me=";
     /** The commands with which the script changes something outside `new`, as bash names them. Some of these work
      *  in `new` or change nothing. */
     const CHANGES = "mv*|mkdir*|rm*|cp*|chown*|chmod*|launchctl\\ boot*|:*";
@@ -648,7 +705,7 @@ describe.skipIf(process.platform !== "darwin")(
         login();
         write("broken", "bootstrap");
         write("status", "5");
-        const log = `Stopped: macOS did not load ${VOICE} (see the line above): log ${ME} out and in again`;
+        const log = `Stopped: macOS says that it did not load ${VOICE} (see the line above): log ${ME} out and in again`;
         expect(start()).toEqual([1, "", expect.stringContaining(log), [`${VOICE}.plist`]]);
         rmSync(join(at, "broken"));
         // launchd takes the plist, and the job is not there.
@@ -679,7 +736,7 @@ describe.skipIf(process.platform !== "darwin")(
           expect(calls(at).filter((call) => call.startsWith("sudo "))).toEqual([
             `sudo -u ${ME} sh -c [ ! -f "$1" ] || tail -c 400 "$1" sh ${logFile}`,
           ]);
-          const said = `Stopped: the sidecar does not keep running, and the end of its log, as far as it can be read and printed, is "${last}": send`;
+          const said = `Stopped: five seconds later the sidecar does not run, and the end of its log, as far as it can be read and printed, is "${last}": send`;
           expect([now, code, err]).toEqual([now, 1, expect.stringContaining(said)]);
         }
         keep(at, "new", "restore");
@@ -755,24 +812,34 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "install stops when one of the two jobs is loaded at its end; start then asks for install, and back works",
+      "install stops when one or both of the two jobs are loaded at its end; start then asks for install, and back works",
       () => {
         login();
         const before = machine(at);
-        for (const [label, other] of [
-          [VOICE, STT],
-          [STT, VOICE],
+        const listening = `listen ${join(at, state, "run/stt.sock")} ${0o600}`;
+        const missing = (label: string) =>
+          `${refusedCheck} (launch.py --check: LAUNCH_NOT_LOADED: ${label} loaded in no domain`;
+        for (const [label, lines, said] of [
+          [VOICE, "", missing(STT)],
+          [STT, listening, missing(VOICE)],
+          [
+            "*",
+            listening,
+            "the new version is in place, but its two jobs are loaded, and they should not be yet: type",
+          ],
         ] as const) {
           keep(at, "v1", "restore");
           login();
           // Somebody loads the job after the script ended both, and before it puts the new files in place.
-          const job = `launchd/${GUI}/${label}`;
-          const socket = `${join(at, state, "run/stt.sock")} ${0o600}`;
-          const load = `cp ${at}/running/${job} ${at}/${job}; ${label === STT ? `listen ${socket}` : ""}`;
-          const lines = `case $* in */new/old) ${load} ;; esac`;
-          const { code, err } = inFront("mkdir", lines, () => install());
-          const said = `Stopped: ${refusedCheck} (launch.py --check: LAUNCH_NOT_LOADED: ${other} loaded in no domain`;
-          expect([label, code, err]).toEqual([label, 1, expect.stringContaining(said)]);
+          const load = `cp ${at}/running/launchd/${GUI}/${label} ${at}/launchd/${GUI}/; ${lines}`;
+          const { code, err } = inFront("mkdir", `case $* in */new/old) ${load} ;; esac`, () =>
+            install(),
+          );
+          expect([label, code, err]).toEqual([
+            label,
+            1,
+            expect.stringContaining(`Stopped: ${said}`),
+          ]);
           expect([label, script("start").err]).toEqual([label, notWhole]);
           expect([label, script("back")]).toMatchObject([label, { code: 0, err: "" }]);
           expect([label, machine(at)]).toEqual([label, before]);
@@ -909,7 +976,7 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "back puts V1 in place whatever the sidecar's account left where the socket was",
+      "back puts V1 in place also when the sidecar's account left a folder where the socket was",
       () => {
         keep(at, "new", "restore");
         const socket = join(at, state, "run/stt.sock");
@@ -930,7 +997,7 @@ describe.skipIf(process.platform !== "darwin")(
           write("broken", "bootstrap system");
           write("status", status);
           const said =
-            "Stopped: the version from before is back, but its job is not loaded: restart this Mac, and type the same command again.\n";
+            "Stopped: the version from before is back, but its job is not confirmed as loaded: restart this Mac, and type the same command again.\n";
           expect([status, script("back")]).toMatchObject([status, { code: 1, err: said }]);
           rmSync(join(at, "broken"));
           expect([status, script("back")]).toMatchObject([status, { code: 0, err: "" }]);

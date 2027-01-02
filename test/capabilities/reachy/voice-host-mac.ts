@@ -70,8 +70,8 @@ socket.socket(socket.AF_UNIX).bind(name)
 os.chmod(name, int(sys.argv[2]))
 `;
 
-/** Everything in `at`; the folder for `install` is made once by the real voice-host-prepare.sh. Each program that
- *  the script calls is taken from `at`/front first, where a test can put one. */
+/** Everything in `at`; the folder for `install` is made once by the real voice-host-prepare.sh. A program
+ *  that the script calls by its name alone is taken from `at`/front first, where a test can put one. */
 export function mac(at: string) {
   const made = checkout(at);
   const root = join(at, "mac");

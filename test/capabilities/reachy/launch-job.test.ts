@@ -443,7 +443,7 @@ describe("bob#356 V2b 1a — the re-pinned check refuses", () => {
       code: "LAUNCH_LAUNCHER_MODE",
       detail: expect.stringMatching(
         new RegExp(
-          `/voice-launcher is owned by uid ${process.getuid?.()} with mode ${mode}; install it root:wheel mode 0755 \\(RUNBOOK step 5\\)$`,
+          `/voice-launcher is owned by uid ${process.getuid?.()} with mode ${mode}; install it root:wheel mode 0755 \\(RUNBOOK step 3, with a Developer ID step 5\\)$`,
         ),
       ),
     });
@@ -890,8 +890,8 @@ if derived != [1]:
   });
 
   // launch.py as a script, through its __main__ dispatch. --check as a script
-  // is the non-root refusal test below; nothing else runs it, because past
-  // that refusal it reads the host's launchd domains.
+  // is the non-root refusal test below; nothing else in this file runs it,
+  // because past that refusal it reads the host's launchd domains.
   it("runs as a script: an unsupported argument exits 1 with the usage line and prints nothing", () => {
     const result = spawnSync("python3", ["-I", tool, "--unsupported"], { encoding: "utf8" });
     expect(result.stderr).toBe("usage: launch.py [--voice FILE | --stt | --check]\n");

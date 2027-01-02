@@ -306,7 +306,7 @@ def check_no_player(args, where):
         raise LaunchCheckError(
             "LAUNCH_PLAYER_ARGUMENT",
             where + " passes --player or a PLAYER= parameter, which this sidecar no longer takes; "
-            "render the plist from this launch.py, boot the job out and bootstrap it again (RUNBOOK step 5)",
+            "install this version again and start it (RUNBOOK steps 3 and 5)",
         )
 
 
@@ -400,7 +400,7 @@ def check_job(path):
     check_place(
         LAUNCHER, stat.S_ISREG, INSTALL_OWNER, PROGRAM_MODE,
         ("LAUNCH_LAUNCHER_PATH", "LAUNCH_LAUNCHER_MODE"),
-        "install it root:wheel mode 0755 (RUNBOOK step 5)",
+        "install it root:wheel mode 0755 (RUNBOOK step 3, with a Developer ID step 5)",
     )
     record = read_launcher_record()
     if file_sha256(LAUNCHER) != record["sha256"]:
@@ -458,7 +458,7 @@ def check_no_socket_link():
         if found is not None and stat.S_ISLNK(found.st_mode):
             raise LaunchCheckError(
                 "LAUNCH_STT_SOCKET_PATH",
-                part + " is a link; boot " + STT_LABEL + " out, remove the link and do RUNBOOK steps 4 and 5 again",
+                part + " is a link; boot " + STT_LABEL + " out, remove the link, install again and start (RUNBOOK steps 3 and 5)",
             )
         part = os.path.dirname(part)
 
@@ -519,11 +519,11 @@ def check_microphone():
     check_place(
         MICROPHONE_RECORD, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
         ("LAUNCH_MICROPHONE_PATH", "LAUNCH_MICROPHONE_MODE"),
-        "write it root:wheel mode 0644 (RUNBOOK step 5)",
+        "write it root:wheel mode 0644 (RUNBOOK step 3's install does)",
     )
     if links != 1:
         raise LaunchCheckError(
-            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 5)"
+            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 3's install does)"
         )
     uid = MICROPHONE_UID.fullmatch(read_record(MICROPHONE_RECORD, "utf-8"))
     if uid is None:
