@@ -1,4 +1,7 @@
-"""The voice sidecar's ears, without a microphone (bob#356). Nothing uses this yet.
+"""The voice sidecar's ears, without a microphone (bob#356). sidecar.py loads this
+at a configure that asks for capture, when it has a microphone, a socket file for the
+speech-to-text program and the digest of that program's model; so far only the tests
+give it a microphone.
 
 Ears takes the device's sound in blocks and gives back one utterance at a time:
   Downsampler   48 kHz to 16 kHz;

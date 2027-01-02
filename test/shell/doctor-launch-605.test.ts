@@ -279,6 +279,14 @@ console.log(JSON.stringify({ refusal, checks: checks.filter((c) => wanted.includ
       const row = output.split("\n").find((line) => line.trimStart().startsWith("launch config "));
       expect(row?.split("FAIL — ")[1]).toBe(launch?.detail);
       expect(output).not.toContain("CANARY40");
+      if (what === "role.json") {
+        const allow = found.checks.find((c) => c.name === "tool allowlist");
+        expect(allow?.status).toBe("fail");
+        expect(allow?.detail).toContain(file());
+        expect(allow?.fix).toBe(
+          "correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again",
+        );
+      }
     });
 
     it(`the built \`bob run\` and \`bob doctor\` include that message when ${what} is not valid JSON`, async () => {

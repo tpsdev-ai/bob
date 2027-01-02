@@ -300,6 +300,29 @@ describe("runDoctor", () => {
     expect(check?.detail).toMatch(/role/);
   });
 
+  it("FAIL when the agent's role does not exist, naming the role and the generic fix (bob#674)", () => {
+    const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+    writeFileSync(
+      join(agentDir, "bob.yaml"),
+      readFileSync(join(agentDir, "bob.yaml"), "utf8").replace(
+        "role: reviewer",
+        "role: no-such-role",
+      ),
+    );
+    const report = runDoctor({
+      name: "testbot",
+      agentsRoot: join(home, "agents"),
+      flairKeysDir: join(home, ".flair", "keys"),
+      homeDir: home,
+    });
+    const check = report.checks.find((c) => c.name === "tool allowlist");
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain("unknown role: no-such-role");
+    expect(check?.fix).toBe(
+      "correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again",
+    );
+  });
+
   it("OK on a bob.yaml whose tool allowlist is all real names the agent can have", () => {
     // `flair_search` is a real name AND this agent declares flair, so the
     // session would hold it (round 3 reports a capability tool whose
