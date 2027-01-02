@@ -174,6 +174,7 @@ import {
   DEFAULT_TOOL_LOOP_LIMIT,
   LOOP_ABORT_GRACE_MS,
   loopBreakMessage,
+  shownToolName,
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
@@ -615,6 +616,8 @@ export interface RunSession {
   // bob#356: the provenance tag that bob's session factory guarded this session with;
   // absent when it installed no guard.
   provenance?: Pick<ProvenanceTag, "reasons">;
+  // pi's own: the names of the tools that the model can call.
+  getActiveToolNames?(): string[];
   dispose(): void;
 }
 
@@ -1495,17 +1498,18 @@ async function runBoundedSession(
       if (typeof toolCallId === "string") toolArgsByCallId.set(toolCallId, args);
       const observation = loopDetector.observe(toolName, args);
       if (observation.fire && loopBreaker === undefined) {
-        loopBreaker = { toolName, count: observation.count };
+        const shown = shownToolName(toolName, session);
+        loopBreaker = { toolName: shown, count: observation.count };
         writeRunLog(
           {
             t: now().toISOString(),
-            outcome: { reason: "tool_loop", toolName, count: observation.count },
+            outcome: { reason: "tool_loop", toolName: shown, count: observation.count },
           },
           false,
         );
         const isPrivate = (session.provenance?.reasons.length ?? 0) > 0;
         process.stderr.write(
-          loopBreakMessage(opts.name, toolName, args, observation.count, isPrivate),
+          loopBreakMessage(opts.name, shown, args, observation.count, isPrivate),
         );
         loopController.abort();
       }

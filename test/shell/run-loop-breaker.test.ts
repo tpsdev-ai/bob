@@ -3,7 +3,7 @@
 // the run non-zero, one short of the limit does not, a different call resets
 // the run, and an abort that fails, is missing or does not settle is reported.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
@@ -131,13 +131,15 @@ describe("runAgent loop breaker", () => {
     expect(fake.aborts()).toBeGreaterThanOrEqual(1);
   }, 15_000);
 
-  it("prints the arguments of the repeated call, and leaves them out for a private session", async () => {
-    for (const [reasons, shown] of [
-      [[], `edit ${JSON.stringify(editCall.args)};`],
-      [["google-read"], "edit (arguments not shown: private session);"],
+  it("prints the repeated call; for a private session without the arguments, and without a name that is none of its tools", async () => {
+    const hidden = "(a name that is no tool of this private session)";
+    for (const [reasons, tools, name, shown] of [
+      [[], [], "edit", `edit ${JSON.stringify(editCall.args)};`],
+      [["google-read"], ["edit"], "edit", "edit (arguments not shown: private session);"],
+      [["google-read"], ["read"], hidden, `${hidden} (arguments not shown: private session);`],
     ] as const) {
       const fake = makeSession({ calls: [editCall, editCall, editCall], resolve: false });
-      Object.assign(fake.session, { provenance: { reasons } });
+      Object.assign(fake.session, { provenance: { reasons }, getActiveToolNames: () => tools });
       const stderr: string[] = [];
       const write = process.stderr.write.bind(process.stderr);
       process.stderr.write = ((chunk: string | Uint8Array) => {
@@ -145,17 +147,22 @@ describe("runAgent loop breaker", () => {
         return true;
       }) as typeof process.stderr.write;
       try {
-        await runAgent({
+        const run = await runAgent({
           name: "testbot",
           prompt: "hi",
           agentsRoot,
           sessionFactory: factoryReturning(fake.session),
           toolLoopLimit: 3,
         });
+        expect(run.loopBreaker).toEqual({ toolName: name, count: 3 });
       } finally {
         process.stderr.write = write;
       }
-      expect(stderr.find((text) => text.includes("LOOP BREAKER"))).toContain(shown);
+      expect(stderr.find((text) => text.includes("LOOP BREAKER"))).toContain(`: ${shown}`);
+      const path = /^run log: (.*)$/m.exec(stderr.join(""))?.[1] as string;
+      const lines = readFileSync(path, "utf8").trim().split("\n");
+      const outcomes = lines.map((line) => JSON.parse(line).outcome).filter(Boolean);
+      expect(outcomes).toEqual([{ reason: "tool_loop", toolName: name, count: 3 }]);
     }
   }, 15_000);
 

@@ -186,8 +186,8 @@ const sse = (delta: object, finish: string) =>
   `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
 
 /** The voice model says a line: it calls reachy_say. */
-const say = (text: string) => {
-  const call = { name: "reachy_say", arguments: JSON.stringify({ text }) };
+const say = (text: string, name = "reachy_say") => {
+  const call = { name, arguments: JSON.stringify({ text }) };
   return sse(
     { tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] },
     "tool_calls",
@@ -412,29 +412,41 @@ describe("a voice turn and its model (#356)", () => {
     }
   }, 60_000);
 
-  it("a voice turn that repeats what was said ends, and the log, the error and the trail do not hold it", async () => {
-    ownProvider();
-    const voice = await voiceServer(200, undefined, () => say(SPOKEN));
-    writeAgent(entry("room", voice.baseUrl));
-    applyModelScaffold(AGENT, root, registry());
-    const world = await start();
-    try {
-      const turn = world.handle.admitTurn(VOICE, SPOKEN);
-      const error = await turn.then(
-        () => undefined,
-        (err: unknown) => err,
-      );
-      expect(error).toBeInstanceOf(ToolLoopError);
-      const line = world.logs.find((text) => text.includes("LOOP BREAKER"));
-      expect(line).toContain("reachy_say (arguments not shown: private session);");
-      const trail = auditTrail(AGENT).files.flatMap((file) => file.lines);
-      expect(trail.filter(({ k }) => k === "tool").length).toBeGreaterThan(1);
-      const written = [...world.logs, String(error), JSON.stringify(trail)].join("\n");
-      expect(written).not.toContain(SPOKEN);
-    } finally {
-      await world.handle.shutdown();
-    }
-  }, 60_000);
+  it.each([
+    ["in the text to say", () => say(SPOKEN), "reachy_say"],
+    [
+      "as the name of a tool",
+      () => say("It is noon.", SPOKEN),
+      "(a name that is no tool of this private session)",
+    ],
+  ])(
+    "a voice turn that repeats what was said, %s, ends, and the log, the error and the trail do not hold it",
+    async (_where, answer, name) => {
+      ownProvider();
+      const voice = await voiceServer(200, undefined, answer);
+      writeAgent(entry("room", voice.baseUrl));
+      applyModelScaffold(AGENT, root, registry());
+      const world = await start();
+      try {
+        const turn = world.handle.admitTurn(VOICE, SPOKEN);
+        const error = await turn.then(
+          () => undefined,
+          (err: unknown) => err,
+        );
+        expect(error).toBeInstanceOf(ToolLoopError);
+        const line = world.logs.find((text) => text.includes("LOOP BREAKER"));
+        expect(line).toContain(`: ${name} (arguments not shown: private session);`);
+        expect((error as ToolLoopError).toolName).toBe(name);
+        const trail = auditTrail(AGENT).files.flatMap((file) => file.lines);
+        expect(trail.filter(({ k }) => k === "tool" || k === "tool.no").length).toBeGreaterThan(1);
+        const written = [...world.logs, String(error), JSON.stringify(trail)].join("\n");
+        expect(written).not.toContain(SPOKEN);
+      } finally {
+        await world.handle.shutdown();
+      }
+    },
+    60_000,
+  );
 });
 
 describe("what a voice turn's request holds (#356)", () => {
@@ -750,7 +762,7 @@ describe("voice.provider at the start (#356)", () => {
   });
 
   it.each(["undeclared", "fixed"])(
-    "names models.json, and not `bob models`, for a provider that `bob models` does not write: %s; and starts once it is there with the right API",
+    "says to add the model to models.json by hand for a provider that `bob models` does not write: %s; and starts once it is there with the right API",
     async (name) => {
       const voice = entry(name);
       const missing = expect.stringContaining(
@@ -963,7 +975,7 @@ describe("bob models writes the voice provider's model (#356)", () => {
     await handle.shutdown();
   }, 30_000);
 
-  it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a base_url it writes the agent's own model", () => {
+  it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a base_url the entry is skipped, and the agent's own model is written when the provider block has one", () => {
     const own = [...OLLAMA, `  base_url: ${LOCAL}`];
     const file = join(writeAgent(entry("undeclared", LOCAL), own), ".pi-agent", "models.json");
     writeFileSync(file, "{}");

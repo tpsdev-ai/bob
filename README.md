@@ -1437,7 +1437,7 @@ voice:
     base_url: http://127.0.0.1:11434/v1   # not localhost, which is ollama's default
 ```
 
-Then run `bob models <agent>`, which writes the model to `models.json`. With `voice.provider` set, a
+Then run `bob models <agent>`, which writes the model to `models.json` unless the `provider` block names the same model at another address. With `voice.provider` set, a
 running agent does not start when a private session may not ask that provider, when pi does not find the
 model at that address, or when the agent's own provider takes its key from `auth.json` and that
 key refers to an environment variable. What the voice provider answers or refuses in a voice turn changes

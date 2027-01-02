@@ -28,6 +28,7 @@ import {
   DEFAULT_TOOL_LOOP_LIMIT,
   LOOP_ABORT_GRACE_MS,
   loopBreakMessage,
+  shownToolName,
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
@@ -271,7 +272,8 @@ export function createTurnAdmission(
         const { toolName, args } = event as unknown as { toolName: string; args: unknown };
         // bob#579 slice 4: a turn that already started a tool must not run its
         // text again on another provider, so the names are kept per turn.
-        if (!turn.toolsStarted.includes(toolName)) turn.toolsStarted.push(toolName);
+        const shown = shownToolName(toolName, source);
+        if (!turn.toolsStarted.includes(shown)) turn.toolsStarted.push(shown);
         const observation = turn.detector.observe(toolName, args);
         if (observation.fire && turn.abort) {
           const abort = turn.abort;
@@ -279,8 +281,8 @@ export function createTurnAdmission(
           turn.loopBroken = true;
           // A voice session is private too: no other one is prompted for a voice turn.
           const isPrivate = (source.provenance?.reasons.length ?? 0) > 0;
-          log(loopBreakMessage(agentName, toolName, args, observation.count, isPrivate));
-          abort(new ToolLoopError(toolName, observation.count));
+          log(loopBreakMessage(agentName, shown, args, observation.count, isPrivate));
+          abort(new ToolLoopError(shown, observation.count));
           // Ask the session to stop. The binding does not depend on the
           // answer: admitTurn releases it when the prompt settles.
           requestStop(turn.target, log);

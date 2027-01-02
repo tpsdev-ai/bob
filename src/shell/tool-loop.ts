@@ -92,6 +92,18 @@ export class ToolLoopError extends Error {
   }
 }
 
+// The name of a called tool for a log line, an error or a notice. bob#356: the model writes
+// that name, so it can repeat what is private. In a private session only the name of one of
+// the session's active tools is shown.
+export function shownToolName(
+  toolName: string,
+  session: { provenance?: { reasons: readonly unknown[] }; getActiveToolNames?(): string[] },
+): string {
+  const isPrivate = (session.provenance?.reasons.length ?? 0) > 0;
+  if (!isPrivate || session.getActiveToolNames?.().includes(toolName)) return toolName;
+  return "(a name that is no tool of this private session)";
+}
+
 function summarizeArgs(args: unknown): string {
   if (args === undefined) return "(no arguments)";
   try {
