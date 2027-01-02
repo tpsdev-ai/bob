@@ -2370,6 +2370,39 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
   const adopt = () => adoptAgent({ name, positionName: posName, ...roots() });
   const boot = () => resolveRunConfig({ name, ...roots() });
 
+  // The refusal of the agent's start, and the command in it.
+  function refused(): { refusal: string; printed: string | undefined } {
+    try {
+      boot();
+    } catch (err) {
+      const refusal = (err as Error).message;
+      const found = /(?:;|, or) run: (.*) with the operator/.exec(refusal);
+      return { refusal, printed: found?.[1] };
+    }
+    throw new Error("the agent was not refused");
+  }
+
+  // Runs the command as it is printed. It has to end with 1, name each record that
+  // exists, and change nothing. Returns those records.
+  function runPrinted(printed: string | undefined): string[] {
+    const before = allFiles();
+    const occupied = [
+      grantPath(hostRoot, name),
+      bindingMarkerPath(agentDir),
+      baselinePath(hostRoot, name),
+    ].filter((path) => before.has(path));
+    const done = spawnSync("sh", ["-c", `bob() { "$BUN" "$CLI" "$@"; }; ${printed}`], {
+      env: { ...process.env, BUN: process.execPath, CLI },
+      cwd: home,
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(done.status).toBe(1);
+    for (const path of occupied) expect(done.stderr).toContain(path);
+    expect(allFiles()).toEqual(before);
+    return occupied;
+  }
+
   // Each file in the two agents folders and in bob's host folder, with its content.
   function allFiles(): Map<string, string> {
     const files = [join(home, "agents"), dirname(agentDir), hostRoot]
@@ -2413,37 +2446,14 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
     "$label: the refusal's command, run in a shell, names the records that exist; without them adopting works",
     ({ as, damage }) => {
       damage();
-      let refusal = "";
-      try {
-        boot();
-      } catch (err) {
-        refusal = (err as Error).message;
-      }
-      const command = /; run: (.*) with the operator|, or run: (.*) with the operator/.exec(
-        refusal,
-      );
-      const printed = command?.[1] ?? command?.[2];
+      const { refusal, printed } = refused();
       const root = `${home}/the agents'\\'' other folder`;
       expect(printed).toBe(`bob position adopt ${name} --as ${as} --agents-root '${root}'`);
       expect(refusal).toContain("it names the records to remove first.");
+      expect(refusal.includes("who puts the position's name in")).toBe(as !== posName);
 
-      const before = allFiles();
-      const occupied = [
-        grantPath(hostRoot, name),
-        bindingMarkerPath(agentDir),
-        baselinePath(hostRoot, name),
-      ].filter((path) => before.has(path));
+      const occupied = runPrinted(printed);
       expect(occupied.length).toBe(as === posName ? 3 : 2);
-      const done = spawnSync("sh", ["-c", `bob() { "$BUN" "$CLI" "$@"; }; ${printed}`], {
-        env: { ...process.env, BUN: process.execPath, CLI },
-        cwd: home,
-        encoding: "utf8",
-        timeout: 30_000,
-      });
-      expect(done.status).toBe(1);
-      for (const path of occupied) expect(done.stderr).toContain(path);
-      expect(allFiles()).toEqual(before);
-
       for (const path of occupied) rmSync(path);
       adopt();
       expect(() => boot()).not.toThrow();
@@ -2454,6 +2464,19 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       expect(readBaseline(hostRoot, name)?.position).toEqual(expected);
     },
   );
+
+  it("without --agents-root, the command finds the agent in the default folder", () => {
+    for (const path of [grantPath(hostRoot, name), baselinePath(hostRoot, name)]) rmSync(path);
+    agentDir = join(home, "agents", name);
+    adopt();
+    rmSync(grantPath(hostRoot, name));
+    const { printed } = refused();
+    expect(printed).toBe(`bob position adopt ${name} --as '<position>'`);
+    expect(runPrinted(printed)).toEqual([
+      bindingMarkerPath(agentDir),
+      baselinePath(hostRoot, name),
+    ]);
+  });
 
   it("the command names the agents folder only when it is not the default one, and in full", () => {
     const base = `bob position adopt ${name} --as ${posName}`;

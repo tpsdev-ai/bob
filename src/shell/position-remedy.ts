@@ -11,7 +11,7 @@ export function defaultPositionAgentsRoot(): string {
 
 const quoted = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
-// `positionName` undefined: the refusal does not know it. The operator puts the name in.
+// `positionName` undefined: no grant says which position is approved. The operator puts the name in.
 export function positionAdoptCommand(
   name: string,
   positionName: string | undefined,
