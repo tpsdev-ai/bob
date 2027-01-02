@@ -2325,6 +2325,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
   let savedHome: string | undefined;
   let home: string;
   let hostRoot: string;
+  let otherRoot: string;
   let agentDir: string;
 
   // Two folders hold an agent of this name: the default one of the test's HOME, and
@@ -2334,7 +2335,8 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
     home = realpathSync(mkdtempSync(join(tmpdir(), "bob-674-home-")));
     process.env.HOME = home;
     hostRoot = join(home, ".bob", "host");
-    agentDir = join(home, "the agents' other folder", name);
+    otherRoot = join(home, "the agents' other folder");
+    agentDir = join(otherRoot, name);
     candidate(posName, {
       version: "1.0.0",
       role: "coder",
@@ -2342,7 +2344,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       capabilities: { permitted: [], default: [] },
       files: [{ path: "soul.md", kind: "soul" }],
     });
-    for (const agentsRoot of [join(home, "agents"), dirname(agentDir)]) {
+    for (const agentsRoot of [join(home, "agents"), otherRoot]) {
       initAgent({
         name,
         role: "coder",
@@ -2405,7 +2407,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
 
   // Each file in the two agents folders and in bob's host folder, with its content.
   function allFiles(): Map<string, string> {
-    const files = [join(home, "agents"), dirname(agentDir), hostRoot]
+    const files = [join(home, "agents"), otherRoot, hostRoot]
       .flatMap((root) => readdirSync(root, { recursive: true, withFileTypes: true }))
       .filter((entry) => entry.isFile())
       .map((entry) => join(entry.parentPath, entry.name));
