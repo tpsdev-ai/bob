@@ -67,7 +67,6 @@ const pinLine = (path: string, bytes: string) =>
 const PORTAUDIO_LINE = pinLine(PORTAUDIO, PORTAUDIO_BYTES);
 const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
 const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
-const DARWIN = process.platform === "darwin";
 const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip's mark
 
 // A `sudo` stand-in. It drops the ownership flags and the root chown. With
@@ -93,7 +92,6 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || exit 0
 if [ "$1" = chown ]; then exit 0; fi
-if [ "$1 \${2:-}" = "${DARWIN ? "" : "mv -fh"}" ]; then shift 2; set -- mv -fT "$@"; fi  # GNU's
 if [ "$1" = cp ]; then
   if [ "\${SHIM_FAIL_VOICE:-0}" = 1 ]; then exit 1; fi
   exec "$@"
@@ -311,8 +309,9 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       `mkdir "$INSTALL/other"; ln -s other ${at}`,
     ]) {
       const filled = `umask 077; mkdir "$INSTALL"; ${before}\n${block.replace("<the uid>", uid)}`;
-      const { install, output } = run({}, {}, { block: filled });
+      const { install, output, status } = run({}, {}, { block: filled });
       const record = join(install, "microphone.record");
+      expect(status, output).toBe(0);
       expect(existsSync(record), output).toBe(true);
       expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
       const now = lstatSync(record);
@@ -321,6 +320,19 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       if (before.startsWith("mkdir")) expect(readdirSync(other)).toEqual([]);
       else if (before) expect(readFileSync(other, "utf8")).toBe("old\n");
       expect(readdirSync(install).length).toBe(before ? 2 : 1);
+    }
+  });
+
+  it("with a folder in the record's place, or in its new file's, the block fails, says so and puts nothing into the folder", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    for (const name of ["microphone.record", "microphone.record.new"]) {
+      const filled = `mkdir -p "$INSTALL/${name}"\n${block.replace("<the uid>", "a uid")}`;
+      const { install, output, status } = run({}, {}, { block: filled });
+      expect(status, name).not.toBe(0);
+      expect(output).toContain("reachy-voice: the record was not written.");
+      expect(readdirSync(join(install, name)), name).toEqual([]);
+      if (name.endsWith(".new")) expect(readdirSync(install)).toEqual([name]);
     }
   });
 });

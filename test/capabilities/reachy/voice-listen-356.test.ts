@@ -523,6 +523,29 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(await b.take(1)).toEqual(["text: what time is it"]);
     });
 
+    it.concurrent("a change that comes while a first part of the sound is being handed to the program: it waits for that part, and no more goes", async () => {
+      const sc = await start();
+      const b = await bob(sc);
+      await b.take(1);
+      const send = "lambda data, made=made: pause.here() or made.send(data[:100])";
+      await sc.run(
+        `next_socket(lambda *args: [made := socket.socket(*args), Conn(made, send=${send})][1])`,
+      );
+      await sc.run("say_aloud()");
+      await until(() => sc.run("pause.reached.is_set()"), "the sending");
+      await sc.run(
+        "[told := threading.Thread(target=it._hearing.changes.tell, args=(True,)), told.start()][1]",
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await sc.run("told.is_alive()")).toBe(true);
+      // The loop's next round begins when the change was told.
+      await sc.run("gate.passes.clear() or pause.over.set() or told.join() or gate.passes.set()");
+      await until(() => sc.stt.got[0]?.over, "the end of the connection");
+      expect(sc.stt.got.map((u) => u.sound.length)).toEqual([100]);
+      await settled(sc);
+      expect([b.seen, await sc.run("dirty()")]).toEqual([[], 0]);
+    });
+
     it.concurrent("the rest of a text of which a part is out still goes, as one whole line and once; what is out is overwritten", async () => {
       const text = "\u{1f600}".repeat(1000);
       const sc = await start({ manner: { answer: text } });
