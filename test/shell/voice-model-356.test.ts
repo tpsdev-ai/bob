@@ -887,7 +887,13 @@ describe("voice.provider at the start (#356)", () => {
   it("refuses a voice key in quotes with its line, in the reader and at the start; with a BOM before it the key counts", async () => {
     const remedy = "write this key without quotes, at the start of a line.";
     const block = entry("ollama", undefined, "m").join("\n");
-    for (const key of ['"voice"', "'voice'"]) {
+    for (const [key, before] of [
+      ['"voice"', ""],
+      ["'voice'", ""],
+      // Another key that begins with the same letters and a colon.
+      ['"voice"', "voice:old: false\n"],
+      ["'voice'", "voice:old: false\n"],
+    ]) {
       expect(() => readVoiceProvider(`agent:\n  id: a\n${key}:\n${block}\n`)).toThrow(
         `bob.yaml "voice:" block, line 3: ${remedy}`,
       );
@@ -895,9 +901,18 @@ describe("voice.provider at the start (#356)", () => {
       const path = join(root, AGENT, "bob.yaml");
       const text = readFileSync(path, "utf8");
       const voice = /^voice:\n(?: .*\n?)*/m.exec(text)?.[0] ?? "";
-      writeFileSync(path, `${voice.replace("voice", key)}\n${text.replace(voice, "")}`);
-      await expect(start()).rejects.toThrow(`bob.yaml "voice:" block, line 1: ${remedy}`);
+      writeFileSync(path, `${before}${voice.replace("voice", key)}\n${text.replace(voice, "")}`);
+      const refusal = `bob.yaml "voice:" block, line ${before === "" ? 1 : 2}: ${remedy}`;
+      await expect(start()).rejects.toThrow(refusal);
     }
+    expect(() => readVoiceProvider(`"voice":\n  "": 1\n${block}\n`)).toThrow("line 1: write this");
+    expect(readVoiceProvider("voice:old: false\n")).toBeUndefined();
+    expect(() => readVoiceProvider("voice:old: false\nvoice: 1\n")).toThrow("line 2: must be a");
+    // Not at the start of its line; and a file that is no YAML, in which YAML sees no such key.
+    expect(() => readVoiceProvider("  agent:\n    id: a\n  voice:\n    capture: false\n")).toThrow(
+      `line 3: ${remedy}`,
+    );
+    expect(() => readVoiceProvider('agent: "a\nvoice:\n  capture: false\n')).toThrow();
     expect(readVoiceProvider(`\uFEFFvoice:\n${block}\n`, registry())?.model).toBe("m:local");
     expect(() => readVoiceProvider("\uFEFFvoice: 1\n")).toThrow("line 1: must be a mapping");
   });

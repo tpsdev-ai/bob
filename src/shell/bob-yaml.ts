@@ -985,9 +985,19 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
   return 1;
 }
 
-/** Whether the file has this top-level key as YAML reads it, so also in quotes. */
-export function hasBlock(yamlText: string, blockKey: string): boolean {
-  return parseDocument(yamlText).has(blockKey);
+/** A top-level key as YAML reads the file, so also one in quotes: its line, and whether it is
+ *  written without quotes at the start of that line. */
+export function topLevelKey(
+  yamlText: string,
+  name: string,
+): { line: number; plain: boolean } | undefined {
+  const lineCounter = new LineCounter();
+  const { contents } = parseDocument(yamlText.replace(/^\uFEFF/, ""), { lineCounter });
+  const keys: unknown[] = isMap(contents) ? contents.items.map(({ key }) => key) : [];
+  const key = keys.filter((k) => isScalar(k)).find(({ value }) => String(value) === name);
+  if (!key?.range) return undefined;
+  const { line, col } = lineCounter.linePos(key.range[0]);
+  return { line, plain: key.type === "PLAIN" && col === 1 };
 }
 
 /** Whether a top-level block has nothing after its colon: no keys, and no `null` or `~` either. */

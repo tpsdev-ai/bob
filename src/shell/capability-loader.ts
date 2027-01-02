@@ -23,7 +23,6 @@ import {
 } from "../capabilities/reachy/config.js";
 import {
   BobYamlError,
-  hasBlock,
   isEmptyBlock,
   isOwnServerModel,
   lineOf,
@@ -33,6 +32,7 @@ import {
   readBlock,
   readCapabilities,
   readProviderEntry,
+  topLevelKey,
 } from "./bob-yaml.js";
 import type { BobCapabilityManifest, CatalogEntry } from "./capability.js";
 import { lookupCapability as defaultLookup } from "./capability-catalog.js";
@@ -210,27 +210,26 @@ const VOICE_KEYS = ["wakeName", "capture", "provider"] as const;
 /** The `voice:` block, {} when absent: then an error elsewhere in the file is not reported
  *  as one of this block. {} too for a `voice:` with nothing under it, for example with its
  *  keys in comments. Read as YAML, because `provider` is a mapping, which `readBlock`
- *  refuses. Throws on a key bob does not know, and when `voice` itself is in quotes: the other
- *  blocks' reader does not take that either. */
+ *  refuses. Throws on a key bob does not know, and when `voice` itself is in quotes. */
 function readVoiceBlock(yamlText: string): Record<string, unknown> {
-  if (!/^\uFEFF?voice\s*:/m.test(yamlText)) {
-    if (!hasBlock(yamlText, "voice")) return {};
-    const line = lineOfKey(yamlText, "voice", "");
+  const key = topLevelKey(yamlText, "voice");
+  // Without the key a file that is no YAML can still have the line: then the next call throws.
+  if (key === undefined && !/^\uFEFF?voice\s*:/m.test(yamlText)) return {};
+  const line = key?.line ?? 1;
+  if (key?.plain === false)
     throw new BobYamlError("voice", line, "write this key without quotes, at the start of a line.");
-  }
   const block = parseBobYamlBlock(yamlText, "voice");
   if (block === undefined || (block === null && isEmptyBlock(yamlText, "voice"))) return {};
   const supported = VOICE_KEYS.join(", ");
   if (block === null || typeof block !== "object" || Array.isArray(block)) {
-    const line = lineOf(yamlText, /^\uFEFF?voice\s*:/);
     throw new BobYamlError("voice", line, `must be a mapping with the keys ${supported}.`);
   }
-  for (const key of Object.keys(block)) {
-    if (!(VOICE_KEYS as readonly string[]).includes(key)) {
+  for (const name of Object.keys(block)) {
+    if (!(VOICE_KEYS as readonly string[]).includes(name)) {
       throw new BobYamlError(
         "voice",
-        lineOfKey(yamlText, "voice", key),
-        `unknown key "${key}" — supported keys are ${supported}.`,
+        lineOfKey(yamlText, "voice", name),
+        `unknown key "${name}" — supported keys are ${supported}.`,
       );
     }
   }
