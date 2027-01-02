@@ -804,6 +804,14 @@ describe("bob#356 V2a — a malformed line dropped by a mute or before the hands
     expect(w.traces()).toEqual({ audits: 0, logs: 0 });
   });
 
+  it("under bob's mute while handshaking: dropped, and the link goes on", async () => {
+    const w = recorderWorld();
+    await w.wired.connected();
+    w.state.mute = true;
+    expect((await w.wired.handleLine(BAD)).kind).toBe("drop");
+    expect(w.wired.link().phase).toBe("handshaking");
+  });
+
   it("while handshaking, before the first health line: the LINK is refused instead", async () => {
     const w = recorderWorld();
     await w.wired.connected();
@@ -1601,6 +1609,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
   // the epoch says the transcript belongs to a link that is gone.
   async function queuedThenRestored(
     restore: (world: ReturnType<typeof queuedWorld>) => Promise<void>,
+    muted = false,
   ) {
     const world = queuedWorld();
     await readyVoiceLink(world.wired, world.state, world.clock);
@@ -1614,7 +1623,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     await wait(20);
     await restore(world);
     expect(world.wired.link().phase).toBe("ready");
-    expect(world.wired.link().effectiveMuted).toBe(false);
+    expect(world.wired.link().effectiveMuted).toBe(muted);
     world.releaseResident();
     await holding;
     return { world, result: await queued };
@@ -1643,6 +1652,82 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     expect(world.voicePrompts).toEqual([]);
     expect(world.disposed()).toBe(1); // the fresh session, built then discarded
   });
+
+  /** The sidecar reports `state` for its ears; for an error, that the device is gone. */
+  async function earsReport(
+    w: ReturnType<typeof queuedWorld>,
+    state: string,
+    muted = false,
+  ): Promise<void> {
+    const line = captureOnHealth(w.wired, w.state, { muted }) as { ears: object };
+    const failed = { mode: "off", trainedPhrase: null, modelHash: null };
+    const code = state === "error" ? "VOICE_DEVICE_UNAVAILABLE" : null;
+    await w.wired.handleLine({
+      ...line,
+      ...(state === "error" ? failed : {}),
+      ears: { ...line.ears, state, code },
+    });
+    expect(w.wired.link().ears).toBe(state as never);
+  }
+
+  it.each(["error", "off"])(
+    "ears that report %s when the voice turn is due refuse it as stale",
+    async (state) => {
+      const { world, result } = await queuedThenRestored((w) => earsReport(w, state));
+      expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
+      expect(world.voicePrompts).toEqual([]);
+    },
+  );
+
+  it("ears that report error while bob is muted refuse the voice turn after the mute, too", async () => {
+    const { world, result } = await queuedThenRestored(async (w) => {
+      w.state.mute = true;
+      await earsReport(w, "error");
+      w.state.mute = false;
+    });
+    expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
+    expect(world.voicePrompts).toEqual([]);
+  });
+
+  it("a malformed health line ends the connection while bob is muted, too", async () => {
+    const world = queuedWorld();
+    await readyVoiceLink(world.wired, world.state, world.clock);
+    world.state.mute = true;
+    await world.wired.handleLine({ type: "health" });
+    expect(world.wired.link().phase).toBe("disconnected");
+  });
+
+  it.each(["error", "off"])(
+    "mute, and the limit on the wait, come before ears that report %s",
+    async (state) => {
+      const late = await queuedThenRestored(async (w) => {
+        await earsReport(w, state);
+        w.clock.advance(5_001);
+      });
+      expect(late.result).toEqual({
+        kind: "refused",
+        action: "voice",
+        reason: "VOICE_PENDING_EXPIRED",
+      });
+      const muted = await queuedThenRestored((w) => earsReport(w, state, true), true);
+      expect(muted.result.kind).toBe("drop");
+      for (const { world } of [late, muted]) {
+        expect(world.voicePrompts).toEqual([]);
+        expect(world.disposed()).toBe(1);
+      }
+    },
+  );
+
+  it.each([["playing"], ["error, listening"], ["off, listening"]])(
+    "ears that report %s while the voice turn waits do not stop it",
+    async (states) => {
+      const { world, result } = await queuedThenRestored(async (w) => {
+        for (const state of states.split(", ")) await earsReport(w, state);
+      });
+      expect(result).toEqual({ kind: "admitted", action: "voice" });
+      expect(world.voicePrompts).toHaveLength(1);
+    },
+  );
 
   // The starting-line mute is a drop. A turn that failed for another
   // reason returns a refusal and attempts its audit (the store works here, so

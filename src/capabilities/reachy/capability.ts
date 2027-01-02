@@ -785,11 +785,15 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         {
           beforeStart: () => {
             // Mute first, so a queued mute or a queued disconnect with no
-            // reconnect is a drop; then the pending TTL; a link that came back
-            // ready and unmuted in a NEW epoch is refused as stale.
+            // reconnect is a drop; then the pending TTL. Then the queued turn is
+            // refused as stale when the epoch changed, or when the ears are
+            // neither `listening` nor `playing`.
             if (effectiveMuted()) startRefusal = "VOICE_MUTED";
             else startRefusal = reservation.start() ?? undefined;
-            if (startRefusal === undefined && link.epoch !== epoch)
+            if (
+              startRefusal === undefined &&
+              (link.epoch !== epoch || (link.ears !== "listening" && link.ears !== "playing"))
+            )
               startRefusal = "VOICE_LINK_STALE";
             return startRefusal ?? null;
           },
@@ -831,10 +835,13 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
 
   async function handleLine(raw: unknown): Promise<DecisionSummary> {
     const decoded: DecodedLine = decodeLine(raw);
-    // bob#356 V2b: a `playback` line is status traffic for a say bob sent, so
-    // bob's own mute (which drops the room's input) must not swallow the report
-    // that ends the wait for the line and sets the end that the guard counts from.
-    if (state.mute && decoded.kind !== "playback") return { kind: "drop" };
+    // bob#356 V2b: bob's own mute drops the room's input. Health and playback lines
+    // still pass, so that bob can check the ears again and follow a say that waits.
+    const status =
+      decoded.kind === "playback" ||
+      decoded.kind === "health" ||
+      (decoded.kind === "malformed" && decoded.protocol === true);
+    if (state.mute && !status) return { kind: "drop" };
     // A line with no live connection behind it (it raced a disconnect) is
     // dropped: nothing it says is current, and dropping it bounds the audit.
     if (link.phase === "disconnected") return { kind: "drop" };
