@@ -23,7 +23,6 @@ import { defaultPersistentFactory, startPersistent } from "../../src/shell/persi
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
-import { contractBlockFor } from "../../src/shell/session.js";
 import { ToolLoopError } from "../../src/shell/tool-loop.js";
 import { auditTrail } from "../../src/shell/trail/audit.js";
 import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
@@ -89,7 +88,7 @@ providers:
 const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
 const SPOKEN = "what time is it";
 const VOICE_TOLD =
-  "Somebody in the room spoke to you. Everybody in the room hears your answer, and you do not know who spoke.";
+  "Somebody in the room spoke to you, and you do not know who. Only what you say with reachy_say is heard, and everybody who is near can hear it.";
 const VOICE = {
   kind: "voice",
   speakerVerified: false,
@@ -313,7 +312,7 @@ describe("a voice turn and its model (#356)", () => {
   }, 60_000);
 
   it("the voice session's contract starts with the room's line, and no other session has it (#613)", async () => {
-    const own = ownProvider();
+    ownProvider();
     const voice = await voiceServer();
     writeAgent(entry("room", voice.baseUrl));
     applyModelScaffold(AGENT, root, registry());
@@ -321,13 +320,12 @@ describe("a voice turn and its model (#356)", () => {
     try {
       await world.handle.admitTurn(CHANNEL, "before");
       await world.handle.admitTurn(VOICE, SPOKEN);
-      const body = (config: RunSessionConfig): string =>
-        (contractBlockFor(config) ?? "").split("\n\n")[1] ?? "";
-      const [session] = world.voice();
-      expect(body(session?.config as RunSessionConfig).startsWith(`${VOICE_TOLD}\n`)).toBe(true);
-      for (const other of world.built.filter((b) => b.config.voiceSpeech === undefined)) {
-        expect(body(other.config).includes(VOICE_TOLD)).toBe(false);
-      }
+      const contract = (b: { config: RunSessionConfig }) => b.config.standingContract;
+      const [resident, channel] = world.built.filter((b) => b.config.voiceSpeech === undefined);
+      const own = contract(resident as (typeof world.built)[number]) as string;
+      expect(own.length).toBeGreaterThan(100);
+      expect(world.voice().map(contract)).toEqual([`${VOICE_TOLD}\n${own}`]);
+      expect(contract(channel as (typeof world.built)[number])?.includes(VOICE_TOLD)).toBe(false);
     } finally {
       await world.handle.shutdown();
     }

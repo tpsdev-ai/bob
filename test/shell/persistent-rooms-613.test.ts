@@ -11,9 +11,9 @@ import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
 import { contractBlockFor } from "../../src/shell/session.js";
 
 const CHANNEL_TOLD =
-  "You are in a Discord server channel or thread. Everybody who can read it reads your answers, not only the person who writes to you.";
+  "You are in a Discord server channel or thread. Everybody who can read it can read your replies, not only the person who writes to you.";
 const DM_TOLD =
-  "You are in a direct message on Discord, not in a server channel. Its members read your answers.";
+  "You are in a direct message on Discord, not in a server channel. Its members can read your replies.";
 const SERVER = { kind: "discord", channelId: "100", guildId: "900" } as const;
 const DIRECT = { kind: "discord", channelId: "100" } as const;
 const JOB = { kind: "cron", job: "morning" } as const;
@@ -112,21 +112,10 @@ describe("the agent is told in which room it is (#613)", () => {
     } finally {
       await handle.shutdown();
     }
-    const [resident, channel, direct, job] = bodies;
-    expect(bodies).toHaveLength(4);
-    expect(channel?.startsWith(`${CHANNEL_TOLD}\n`)).toBe(true);
-    expect(direct?.startsWith(`${DM_TOLD}\n`)).toBe(true);
-    expect(job?.includes(CHANNEL_TOLD)).toBe(false);
-    expect(job?.includes(DM_TOLD)).toBe(false);
-    // A room without such a line has the same contract as today: the resident session's.
-    expect(job).toBe(resident);
-    for (const [what, body] of [
-      ["the resident session", resident],
-      ["the direct message", direct],
-      ["the job", job],
-    ] as const) {
-      expect([what, body?.includes(CHANNEL_TOLD)]).toEqual([what, false]);
-    }
+    const [resident, ...turns] = bodies;
+    expect(resident?.length).toBeGreaterThan(100);
+    // The whole contract, so that no second line gets in. A job's is the resident session's.
+    expect(turns).toEqual([`${CHANNEL_TOLD}\n${resident}`, `${DM_TOLD}\n${resident}`, resident]);
   });
 });
 
@@ -245,11 +234,13 @@ describe("a session on a fallback provider (#613)", () => {
     });
     try {
       await handle.admitTurn(SERVER, "one");
+      await handle.admitTurn(DIRECT, "two");
     } finally {
       await handle.shutdown();
     }
-    const fallback = seen.filter((one) => one.borrower === "fallback");
-    expect(fallback).toHaveLength(1);
-    expect(fallback[0]?.body.startsWith(`${CHANNEL_TOLD}\n`)).toBe(true);
+    const fallback = seen.filter((one) => one.borrower === "fallback").map((one) => one.body);
+    const resident = seen.find((one) => one.borrower !== "fallback")?.body;
+    expect(resident?.length).toBeGreaterThan(100);
+    expect(fallback).toEqual([`${CHANNEL_TOLD}\n${resident}`, `${DM_TOLD}\n${resident}`]);
   });
 });

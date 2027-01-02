@@ -1092,6 +1092,9 @@ describe("bob#356 V2a — a stub grant tool is not executed on a voice-origin tu
   });
 
   it("the allowlist is origin-keyed: voice is allowed reachy_say; a grant gets the fixed refusal", () => {
+    expect(VOICE_GRANT_REFUSAL).toBe(
+      "a voice-origin turn cannot use a grant tool; ask again on an authenticated text channel — nothing was executed",
+    );
     expect(admitToolCall("reachy_say", voice())).toEqual({ allow: true });
     expect(admitToolCall("mail_send", voice())).toEqual({
       allow: false,

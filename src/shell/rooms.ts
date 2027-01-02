@@ -79,7 +79,7 @@ export const ROOMS: Readonly<Record<Room, RoomRow>> = Object.freeze({
     shareRefusal: undefined,
     privateAnswers: false,
     tools: undefined,
-    told: "You are in a Discord server channel or thread. Everybody who can read it reads your answers, not only the person who writes to you.",
+    told: "You are in a Discord server channel or thread. Everybody who can read it can read your replies, not only the person who writes to you.",
   }),
   dm: Object.freeze({
     via: "dm",
@@ -87,7 +87,7 @@ export const ROOMS: Readonly<Record<Room, RoomRow>> = Object.freeze({
     shareRefusal: "this turn came from a Discord message outside a server (a direct message)",
     privateAnswers: false,
     tools: undefined,
-    told: "You are in a direct message on Discord, not in a server channel. Its members read your answers.",
+    told: "You are in a direct message on Discord, not in a server channel. Its members can read your replies.",
   }),
   mail: Object.freeze({
     via: "mail",
@@ -127,7 +127,7 @@ export const ROOMS: Readonly<Record<Room, RoomRow>> = Object.freeze({
     shareRefusal: "this turn came from the microphone",
     privateAnswers: false,
     tools: VOICE_TOOL_ALLOWLIST,
-    told: "Somebody in the room spoke to you. Everybody in the room hears your answer, and you do not know who spoke.",
+    told: "Somebody in the room spoke to you, and you do not know who. Only what you say with reachy_say is heard, and everybody who is near can hear it.",
   }),
   talk: Object.freeze({
     via: undefined,

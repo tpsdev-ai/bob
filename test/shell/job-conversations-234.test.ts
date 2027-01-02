@@ -1005,9 +1005,9 @@ describe("what a scheduled job is sent (#234)", () => {
     // job's contract is the same text without that line.
     const channelSystem = channel?.system as string;
     const told =
-      "You are in a Discord server channel or thread. Everybody who can read it reads your answers, not only the person who writes to you.";
+      "You are in a Discord server channel or thread. Everybody who can read it can read your replies, not only the person who writes to you.";
     expect(channelSystem).toContain(told);
-    // `system` is the JSON the request carried, so the line ends with an escaped newline.
+    // `system` is JSON that this file makes of the messages, so the line ends with an escaped newline.
     expect(job?.system).toBe(channelSystem.replace(`${told}\\n`, ""));
   }, 30_000);
 
