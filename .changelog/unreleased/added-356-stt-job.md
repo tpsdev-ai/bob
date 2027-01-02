@@ -1,4 +1,4 @@
-- **The voice sidecar's install has a second launchd job for the speech-to-text program, and `launch.py --check` covers both; no microphone capture yet (#356).**
+- **The voice sidecar's install has a second launchd job for the speech-to-text program, and `launch.py --check` covers both (#356).**
   The job `dev.tps.reachy-stt` starts the program, under its own profile, for
   each connection to a UNIX socket of mode 0600. The sidecar's fixed command and
   the launcher name that socket and the model, and its profile allows a connect

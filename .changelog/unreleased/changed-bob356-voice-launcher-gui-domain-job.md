@@ -26,4 +26,4 @@
   refuses the label loaded in none of them, in two, or in one other than the
   sidecar account's GUI domain. It also refuses a loaded job whose program or
   arguments differ from the derivation (a plist replaced after the bootstrap):
-  boot it out and bootstrap again. Capture stays off: no microphone input opens.
+  boot it out and bootstrap again.

@@ -2,7 +2,7 @@
 """reachy-voice sidecar (bob#356): it speaks, and with capture on it can listen.
 
 The voice-profile sidecar. It opens the microphone only for a client that asks
-for capture; bob asks for none yet. The device is the one that the record
+for capture, as bob does with voice.capture: true. The device is the one that the record
 --microphone names (microphone.py); without it the ears report
 VOICE_DEVICE_UNAVAILABLE.
 The sidecar is UNTRUSTED by design (bob#180 §3.2): it runs as its own

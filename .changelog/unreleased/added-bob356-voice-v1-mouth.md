@@ -27,17 +27,16 @@
   or the `run` an operator's one-shot `bob run` declares — and only when
   `reachy.roomSpeechOrigins` grants that exact origin (`run`, `cron:<job>`,
   `discord:<channelId>`; empty by default); a call bound to
-  nothing, a voice-origin call and an ungranted turn are refused. A valid sidecar
-  speech proposal on a ready, unmuted link is refused; a room transcript
-  authorizes no speech. Mail speech is V2; V1 mail has no bound origin. All speech bob sends
-  needs a ready, unmuted link (bob mute, the sidecar-reported mute — V1 does not
-  read the hardware switch — or no link all mute it), one line of at most 500
+  nothing and an ungranted turn are refused. A valid sidecar
+  speech proposal on a ready, unmuted link is refused. Mail speech is V2; V1 mail has no bound origin. All speech bob sends
+  needs a ready, unmuted link (bob mute, the sidecar-reported mute or no link
+  all mute it), one line of at most 500
   characters with no memory reference, and a successful audit before the send,
   re-checked after it (a reconnect or any mute transition refuses it); a failed
   socket write is a refusal. bob audits what it sends: a process with access to
   the sidecar's 0660 `jarvis-voice` socket can make it speak without bob. The
   `voice` turn origin is in the origin union, its validation, projection and
-  label, and is not admitted until V2. The new sidecar (`sidecar/reachy-voice/`)
+  label. The new sidecar (`sidecar/reachy-voice/`)
   speaks with local Piper under a deny-default seatbelt profile as its own
   `jarvis-sidecar` user. It logs only a truncated digest of each
   playback id. Its runbook gives the one-time admin steps,

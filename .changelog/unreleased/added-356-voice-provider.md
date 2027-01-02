@@ -5,4 +5,4 @@
   of a running agent refuses a provider that a private session may not ask: one with a key, or an
   address that is neither this machine's literal loopback address nor listed by the host's Google
   policy. An Ollama cloud model (`name:cloud`) is refused too. Without the setting a voice turn is refused. A voice session that does not carry the
-  private tag is closed and not prompted. `voice.capture` still accepts only `false`.
+  private tag is closed and not prompted.
