@@ -508,8 +508,19 @@ describe.skipIf(process.platform !== "darwin")(
           ['[ $# = 1 ] || { id "$@"; exit 1; }', unsure],
           ['[ $# = 2 ] || { id "$@"; exit 1; }', `macOS does not say who runs this: ${restart}`],
         ] as const) {
-          inFront("id", lines, () => stopped(said, whole));
+          const none = `echo "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)" >&2; exit 56`;
+          inFront("dscl", none, () => inFront("id", lines, () => stopped(said, whole)));
         }
+        // The real `id` says of an account that is there "no such user" when it cannot reach the directory.
+        const away = `exec sandbox-exec -p '(version 1)(allow default)(deny mach-lookup (global-name-regex #"^com\\.apple\\.system\\.opendirectoryd"))'`;
+        inFront("dscl", `${away} /usr/bin/dscl "$@"`, () =>
+          inFront("id", `[ $# = 1 ] || ${away} /usr/bin/id "$@"`, () =>
+            stopped(
+              `macOS does not say whether there is an account ${ME} (Operation failed with error: eServerError): ${restart}`,
+              whole,
+            ),
+          ),
+        );
         expect(machine(at)).toEqual(v1);
         expect(calls(at)).toEqual([""]);
       },

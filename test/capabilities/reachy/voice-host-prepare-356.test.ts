@@ -349,6 +349,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
     ],
     ...[
       ["gives the launcher's sum and fails", 'sed "$@"; exit 1'],
+      ["gives a part of the launcher's sum", 'sed "$@" | cut -c 1-63; exit 0'],
       ["gives no sum for the launcher", "exit 0"],
       ["gives two sums for the launcher", 'sed "$@" | sed p; exit 0'],
       ["gives no hexadecimal sum for the launcher", 'sed "$@" | tr 0-9 x; exit 0'],

@@ -109,7 +109,13 @@ ready() {
   rc=0
   uid=$(id -u "$WHO" 2>&1) || rc=$?
   case $rc:$uid in
-    *": no such user") stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first." ;;
+    *": no such user")
+      # `id` says that also when it cannot reach the directory; dscl tells the two apart.
+      uid=$(dscl . -read "/Users/$WHO" UniqueID 2>&1) || rc=$?
+      case $uid in *eDSRecordNotFound*) stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first." ;; esac
+      ;;
+  esac
+  case $rc:$uid in
     0: | 0:*[!0-9]* | [!0]*) stop "macOS does not say whether there is an account $WHO (${uid:-no answer}): restart this Mac, and type the same command again." ;;
   esac
   for path in / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
