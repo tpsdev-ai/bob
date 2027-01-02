@@ -77,6 +77,7 @@ import {
   assertConditionalTools,
   capabilityConfigEnv,
   type ResolvedCapability,
+  readVoiceProvider,
   resolveCapabilities,
 } from "./capability-loader.js";
 import {
@@ -135,6 +136,7 @@ import {
   writePrMemoryRound,
 } from "./pr-memory.js";
 import { presenceIdentityProblem } from "./presence-identity.js";
+import type { PrivateReason, ProvenanceTag } from "./provenance-guard.js";
 import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRecord,
@@ -172,6 +174,7 @@ import {
   DEFAULT_TOOL_LOOP_LIMIT,
   LOOP_ABORT_GRACE_MS,
   loopBreakMessage,
+  shownToolName,
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
@@ -610,6 +613,11 @@ export interface RunSession {
   beginTurn?(): void;
   // pi's own: drop what is queued.
   clearQueue?(): unknown;
+  // bob#356: the provenance tag that bob's session factory guarded this session with;
+  // absent when it installed no guard.
+  provenance?: Pick<ProvenanceTag, "reasons">;
+  // pi's own: the names of the tools that the model can call.
+  getActiveToolNames?(): string[];
   dispose(): void;
 }
 
@@ -685,6 +693,9 @@ export interface RunSessionConfig {
   // fresh voice session, so its `reachy_say` reaches the one live sidecar link
   // instead of opening a second connection. Absent everywhere else.
   voiceSpeech?: (text: string) => Promise<unknown>;
+  // bob#356: this session is private from its creation, for this reason
+  // (BobFactoryInput.privateSession).
+  privateSession?: PrivateReason;
   // bob#356: the origin the runtime DECLARES for a session no admission serves:
   // `{kind:"run"}` only for an operator's one-shot `bob run` (the CLI entry
   // passes RunOptions.sessionOrigin); absent for `bob launch`, a mail turn and
@@ -1487,15 +1498,19 @@ async function runBoundedSession(
       if (typeof toolCallId === "string") toolArgsByCallId.set(toolCallId, args);
       const observation = loopDetector.observe(toolName, args);
       if (observation.fire && loopBreaker === undefined) {
-        loopBreaker = { toolName, count: observation.count };
+        const shown = shownToolName(toolName, session);
+        loopBreaker = { toolName: shown, count: observation.count };
         writeRunLog(
           {
             t: now().toISOString(),
-            outcome: { reason: "tool_loop", toolName, count: observation.count },
+            outcome: { reason: "tool_loop", toolName: shown, count: observation.count },
           },
           false,
         );
-        process.stderr.write(loopBreakMessage(opts.name, toolName, args, observation.count));
+        const isPrivate = (session.provenance?.reasons.length ?? 0) > 0;
+        process.stderr.write(
+          loopBreakMessage(opts.name, shown, args, observation.count, isPrivate),
+        );
         loopController.abort();
       }
     }
@@ -2289,6 +2304,9 @@ export interface ResolvedRunConfig {
   // the block declares none; the persistent runtime checks and takes each
   // entry's key before the first session is built.
   fallbacks?: ProviderFallbackEntry[];
+  // bob#356 — `voice.provider`, when declared: the persistent runtime checks it before the
+  // first session is built and runs voice turns on it.
+  voiceProvider?: ProviderFallbackEntry;
   // bob#279 — the effective exploration budget: bob.yaml `run.exploration_budget`
   // over the role's role.json `exploration_budget`. Absent when neither sets one,
   // which leaves the budget off.
@@ -2843,6 +2861,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
 
   const yamlText = readBobYaml(agentDir, opts.name);
   const providerLimits = readProviderLimits(yamlText, opts.registry);
+  const voiceProvider = readVoiceProvider(yamlText, opts.registry);
   const {
     provider,
     providerRecord: selectedRow,
@@ -3056,6 +3075,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     ...(requireEditOrBlocked ? { requireEditOrBlocked: true as const } : {}),
     ...(noticeChannel !== undefined ? { noticeChannel } : {}),
     ...(providerLimits.fallbacks !== undefined ? { fallbacks: providerLimits.fallbacks } : {}),
+    ...(voiceProvider !== undefined ? { voiceProvider } : {}),
     ...(finalMarkers !== undefined ? { finalMarkers } : {}),
     ...(flairBootstrapTarget !== undefined ? { flairBootstrapTarget } : {}),
   };
@@ -3116,6 +3136,7 @@ export async function createPiRunSession(
     ...(config.googleSetPoint !== undefined
       ? { privateSetPoints: { google: config.googleSetPoint } }
       : {}),
+    ...(config.privateSession !== undefined ? { privateSession: config.privateSession } : {}),
   });
   const { session } = await factory({
     cwd: config.cwd,

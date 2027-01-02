@@ -14,6 +14,7 @@ import {
   readTools,
   readWorkRoot,
 } from "../../src/shell/bob-yaml.js";
+import { readVoiceProvider } from "../../src/shell/capability-loader.js";
 
 // tpsdev-ai/bob#619: every ```yaml example in README.md is read by the same
 // readers an agent's bob.yaml goes through, and no value holds " #".
@@ -31,6 +32,7 @@ const READERS: Record<string, Reader> = {
   run: (yamlText) => readRunLimits(yamlText),
   session: (yamlText) => readSessionBudget(yamlText),
   tools: (yamlText) => readTools(yamlText),
+  voice: (yamlText) => readVoiceProvider(yamlText),
   work_root: (yamlText) => readWorkRoot(yamlText),
 };
 

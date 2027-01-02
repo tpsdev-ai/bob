@@ -21,11 +21,28 @@ import {
   VOICE_CAPTURE_UNSUPPORTED,
   WAKE_NAME_SCHEMA,
 } from "../capabilities/reachy/config.js";
-import { BobYamlError, lineOf, readBlock, readCapabilities } from "./bob-yaml.js";
+import {
+  BobYamlError,
+  isEmptyBlock,
+  isOwnServerModel,
+  lineOf,
+  lineOfKey,
+  type ProviderFallbackEntry,
+  parseBobYamlBlock,
+  readBlock,
+  readCapabilities,
+  readProviderEntry,
+  topLevelKey,
+} from "./bob-yaml.js";
 import type { BobCapabilityManifest, CatalogEntry } from "./capability.js";
 import { lookupCapability as defaultLookup } from "./capability-catalog.js";
 import { resolveExtensionSource as defaultResolveSource } from "./capability-resolve.js";
 import { assertWebComposition, capabilityListView } from "./data-class.js";
+import {
+  DEFAULT_PROVIDER_REGISTRY,
+  type ProviderRegistry,
+  resolveRuntimeProviderName,
+} from "./provider-registry.js";
 import type { RoleTemplate } from "./role-loader.js";
 
 // One resolved, validated capability.
@@ -84,7 +101,6 @@ export function resolveCapabilities(opts: ResolveCapabilitiesOptions): Capabilit
   const declared = readCapabilities(opts.yamlText);
   // bob#356 V2b: the agent-level `voice:` block's keys and `voice.capture` are
   // checked whether or not `reachy` is declared or loaded.
-  assertVoiceKeys(opts.yamlText);
   readVoiceCapture(opts.yamlText);
   const only = opts.only === undefined ? undefined : new Set(opts.only);
   const names = only === undefined ? declared : declared.filter((n) => only.has(n));
@@ -187,19 +203,45 @@ export function capabilityConfigEnv(resolution: CapabilityResolution): Record<st
 
 // ─── bob#356: agent-level settings projected into one capability ──────────────
 
-// The keys of the agent-level `voice:` block: the wake name, and capture
-// (bob#356 V2b).
-const VOICE_KEYS = ["wakeName", "capture"] as const;
+// The keys of the agent-level `voice:` block: the wake name, capture and the
+// provider of voice turns (bob#356).
+const VOICE_KEYS = ["wakeName", "capture", "provider"] as const;
+
+/** The `voice:` block, {} when absent: then an error elsewhere in the file is not reported
+ *  as one of this block. {} too for a `voice:` with nothing under it, for example with its
+ *  keys in comments. Read as YAML, because `provider` is a mapping, which `readBlock`
+ *  refuses. Throws on a key bob does not know, and when `voice` itself is in quotes. */
+function readVoiceBlock(yamlText: string): Record<string, unknown> {
+  const key = topLevelKey(yamlText, "voice");
+  // Without the key a file that is no YAML can still have the line: then the next call throws.
+  if (key === undefined && !/^\uFEFF?voice\s*:/m.test(yamlText)) return {};
+  const line = key?.line ?? 1;
+  if (key?.plain === false)
+    throw new BobYamlError("voice", line, "write this key without quotes, at the start of a line.");
+  const block = parseBobYamlBlock(yamlText, "voice");
+  if (block === undefined || (block === null && isEmptyBlock(yamlText, "voice"))) return {};
+  const supported = VOICE_KEYS.join(", ");
+  if (block === null || typeof block !== "object" || Array.isArray(block)) {
+    throw new BobYamlError("voice", line, `must be a mapping with the keys ${supported}.`);
+  }
+  for (const name of Object.keys(block)) {
+    if (!(VOICE_KEYS as readonly string[]).includes(name)) {
+      throw new BobYamlError(
+        "voice",
+        lineOfKey(yamlText, "voice", name),
+        `unknown key "${name}" — supported keys are ${supported}.`,
+      );
+    }
+  }
+  return block as Record<string, unknown>;
+}
 
 /** The agent's wake name: bob.yaml `voice.wakeName`, or "jarvis" (the class
  *  name) when the block or the key is absent. Bob-owned: it is the ONLY source,
  *  projected into the `reachy` capability's config and pushed to the sidecar.
  *  Throws on an unknown key or a value that is not a wake-name shape. */
 export function readVoiceWakeName(yamlText: string): string {
-  const block = readBlock(yamlText, "voice");
-  if (block === undefined) return DEFAULT_WAKE_NAME;
-  assertVoiceKeys(yamlText);
-  const name = block.wakeName;
+  const name = readVoiceBlock(yamlText).wakeName;
   if (name === undefined) return DEFAULT_WAKE_NAME;
   if (!Value.Check(WAKE_NAME_SCHEMA, name)) {
     throw new BobYamlError(
@@ -211,19 +253,32 @@ export function readVoiceWakeName(yamlText: string): string {
   return name as string;
 }
 
-/** Throw on a `voice:` block key bob does not know. */
-function assertVoiceKeys(yamlText: string): void {
-  const block = readBlock(yamlText, "voice");
-  if (block === undefined) return;
-  for (const key of Object.keys(block)) {
-    if (!(VOICE_KEYS as readonly string[]).includes(key)) {
-      throw new BobYamlError(
-        "voice",
-        lineOf(yamlText, new RegExp(`^\\s+${key}\\s*:`)),
-        `unknown key "${key}" — supported keys are ${VOICE_KEYS.join(", ")}.`,
-      );
-    }
+/** bob#356: `voice.provider`, the provider of voice turns, in the form of one
+ *  `provider.fallbacks` entry. Throws on an entry that is not right and on a model with an
+ *  Ollama cloud tag, and gives an Ollama model `:local`. It checks `base_url` as for a fallback
+ *  (the URL, and what the provider's row allows); whether a private session may ask the provider
+ *  is checked at the start (`assertVoiceProvider`). Undefined when bob.yaml sets none. */
+export function readVoiceProvider(
+  yamlText: string,
+  registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
+): ProviderFallbackEntry | undefined {
+  const value = readVoiceBlock(yamlText).provider;
+  if (value === undefined) return undefined;
+  const refuse = (detail: string): never => {
+    const line = lineOfKey(yamlText, "voice", "provider");
+    throw new BobYamlError("voice", line, `voice.provider: ${detail}`);
+  };
+  const words = { entry: "", provider: "the provider of voice turns" };
+  const entry = readProviderEntry(value, registry, refuse, words);
+  // Ollama passes some models on to ollama.com: one that its name says, and one that only the
+  // server knows. Asked for with `:local`, Ollama 0.18.0 or later serves the model itself or
+  // refuses (bob#613).
+  if (!isOwnServerModel(entry.model)) {
+    return refuse('"model" must not be an Ollama cloud model such as "name:cloud".');
   }
+  const ollama = /^ollama(-newton)?$/.test(resolveRuntimeProviderName(entry.name, registry));
+  const model = ollama && !/:local$/i.test(entry.model) ? `${entry.model}:local` : entry.model;
+  return { ...entry, model };
 }
 
 /** bob#356 V2b: the agent's `voice.capture`. Absent is false, and false is the
@@ -231,9 +286,8 @@ function assertVoiceKeys(yamlText: string): void {
  *  VOICE_CAPTURE_UNSUPPORTED refusal at load. Bob-owned, projected into the
  *  `reachy` capability's config and pushed to the sidecar in `configure`. */
 export function readVoiceCapture(yamlText: string): false {
-  const block = readBlock(yamlText, "voice");
-  if (block === undefined || block.capture === undefined) return false;
-  if (block.capture !== false) {
+  const { capture } = readVoiceBlock(yamlText);
+  if (capture !== undefined && capture !== false) {
     throw new BobYamlError("voice", lineOf(yamlText, /^\s+capture\s*:/), VOICE_CAPTURE_UNSUPPORTED);
   }
   return false;
