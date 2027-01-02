@@ -29,7 +29,7 @@ allows `flair_search`, `flair_list`, `flair_write`, `flair_get`,
 `discord_reply`, `discord_fetch`, `discord_react` and `reachy_say`, with
 `allowResidentShell: false`; it does not allow `read`
 (bob#230). `reachy_say` speaks a line in the room: an agent with the `reachy`
-capability has it once its `bob.yaml` lists it under `tools.allow`. The role also allows `web_fetch`, and `web_search`, which does not
+capability can list it in its `bob.yaml`'s `tools.allow`. The role also allows `web_fetch`, and `web_search`, which does not
 exist yet, with `allowResidentWeb: true`; but bob refuses a session that holds web together
 with Flair or Discord (see [Data classes](#data-classes-and-what-a-web-session-may-hold)),
 so a jarvis agent that uses either has no web access. Onboarding stamps only
