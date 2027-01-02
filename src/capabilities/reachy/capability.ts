@@ -351,7 +351,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   }
 
   /** Forget what the last connection said, its pending `say`, and the addressed
-   *  assertions of its voice turns; such a turn runs on, and cannot speak.
+   *  assertions of its voice turns: one that runs already can go on, but without
+   *  the leave to speak that it had.
    *  The echo guard is the caller's: a new connection also starts its wait. */
   function forgetConnection(): void {
     link.held = undefined;
@@ -385,9 +386,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   /** bob#356 V2b: a `playback` line for the one say of this connection. A
    *  capture-off link sends none: one that comes all the same is dropped with a
    *  fixed log and changes nothing. A line for any other id, or a second
-   *  `started`, is malformed and moves nothing. A terminal before `started`, or
-   *  a report after its deadline, does not confirm the line: the link is
-   *  refused. */
+   *  `started` in time, is malformed and moves nothing. A terminal before
+   *  `started`, or a report for this id after its deadline, does not confirm the
+   *  line: the link is refused. */
   function handlePlayback(playback: {
     playbackId: string;
     phase: PlaybackPhase;
@@ -547,8 +548,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         orgEventRecordId(decision.orgEvent),
       );
     }
-    // Two calls can wait in the audit together: the pending say is checked
-    // again, and this one is refused rather than sent into the same link.
+    // Two calls can wait in the audit together: when the other one's say is
+    // pending by now, this one is refused rather than sent into the same link.
     if (pending !== undefined && isSpeech) {
       return refuse(
         decision.action,

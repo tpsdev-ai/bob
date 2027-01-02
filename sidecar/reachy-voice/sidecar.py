@@ -112,10 +112,14 @@ CHILD_ENV_KEYS = ("LANG",)
 
 
 def log(event, **fields):
-    """One content-free log line on stderr."""
+    """Tries to write one content-free log line to stderr. When stderr refuses it the
+    line is lost and the sidecar goes on: what bob is told does not depend on the log."""
     parts = [event] + [f"{k}={v}" for k, v in sorted(fields.items())]
-    sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
-    sys.stderr.flush()
+    try:
+        sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
+        sys.stderr.flush()
+    except OSError:
+        pass
 
 
 def digest(value):
@@ -252,8 +256,7 @@ class Mouth:
         except Exception as err:  # sounddevice raises PortAudioError and others
             failed("say.play_failed", error=type(err).__name__)
             return
-        # The output stopped and closed without an error. The log goes first: if
-        # bob is gone, the log still has it.
+        # The output stopped and closed without an error.
         log("say.spoken", playback=tag)
         report("ended")
 
