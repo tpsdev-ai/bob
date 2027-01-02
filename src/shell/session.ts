@@ -35,7 +35,7 @@
 //       audit too — the session may be half-rebuilt, and the mode would
 //       otherwise stay open on a tool state nobody audited.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { lazyStream } from "@earendil-works/pi-ai";
 import { streamSimple as openaiCompletionsStreamSimple } from "@earendil-works/pi-ai/api/openai-completions";
@@ -119,6 +119,7 @@ import {
   reservedProviderNames,
   unsupportedPiProvider,
 } from "./provider-registry.js";
+import { readRegularFile } from "./regular-file.js";
 import type { RunSession, RunSessionConfig } from "./run.js";
 import { sessionFolder } from "./session-folder.js";
 import {
@@ -488,7 +489,7 @@ export function assertNoReservedProviderEntries(
   const load = (path: string): Record<string, unknown> => {
     let raw: string;
     try {
-      raw = readFileSync(path, "utf8");
+      raw = readRegularFile(path, "not a regular file");
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return {};
       throw new Error(
@@ -539,6 +540,32 @@ export function assertNoReservedProviderEntries(
     if (Object.hasOwn(auth, name)) {
       throw new Error(
         `bob: refusing to start a session — ${authPath} carries an auth.json entry for ${name}; bob owns the ${name} provider (in-memory only). Remove this entry.`,
+      );
+    }
+  }
+}
+
+/**
+ * Refuse a `models.json` or `auth.json` that is there but no regular file, for example a
+ * named pipe. Call it before pi reads them: pi reads by path and would wait for a pipe's
+ * writer. An error of stat other than ENOENT is a refusal, too: a pipe may be there.
+ */
+export function assertPiFilesRegular(piAgentDir: string): void {
+  for (const file of ["models.json", "auth.json"]) {
+    const path = join(piAgentDir, file);
+    let regular: boolean;
+    try {
+      regular = statSync(path).isFile();
+    } catch (err) {
+      const { code, message } = err as NodeJS.ErrnoException;
+      if (code === "ENOENT") continue;
+      throw new Error(
+        `bob: cannot tell whether ${path} is a regular file (${code ?? message}). Remedy: repair or remove it, then run the command again.`,
+      );
+    }
+    if (!regular) {
+      throw new Error(
+        `bob: ${path} is not a regular file. Remedy: put the agent's ${file} there, or remove it, then run the command again.`,
       );
     }
   }
@@ -1799,6 +1826,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // persistent — is built here, so this door removes it again for any other
     // entry path before a capability, extension, tool or child process starts.
     delete process.env[ADMIN_PASS_ENV];
+
+    assertPiFilesRegular(agentDir);
 
     // Keep the selected keyed variable and stored-key references that pi reads
     // from process.env: credential.env[name] wins when truthy; absent or empty

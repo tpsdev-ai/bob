@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { providerBaseUrlRefusal } from "../../src/shell/bob-yaml.js";
 import { initAgent } from "../../src/shell/init.js";
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
@@ -530,6 +532,39 @@ describe("T3 — the disk-refusal set comes from the registry, by name", () => {
       chmodSync(auth, 0o600);
     }
   });
+
+  // In a child process with a limit: a read by path would wait for a writer.
+  it.each(["models.json", "auth.json"])(
+    "a named pipe in place of %s refuses",
+    (file) => {
+      const path = join(providerDir, file);
+      expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0);
+      const probe = join(providerDir, "probe.ts");
+      writeFileSync(
+        probe,
+        `const [module, dir] = process.argv.slice(2);
+const { assertNoReservedProviderEntries } = await import(module);
+try {
+  assertNoReservedProviderEntries(dir, ["openrouter"]);
+  console.log("no refusal");
+} catch (err) {
+  console.log(err.message);
+}
+`,
+      );
+      const module = fileURLToPath(new URL("../../src/shell/session.ts", import.meta.url));
+      const run = spawnSync(process.execPath, [probe, module, providerDir], {
+        encoding: "utf8",
+        timeout: 10_000,
+        killSignal: "SIGKILL",
+      });
+      expect([run.status, run.signal]).toEqual([0, null]);
+      expect(run.stdout).toBe(
+        `bob: refusing to start a session — bob cannot prove ${path} carries no reserved provider entry (could not read it).\n`,
+      );
+    },
+    20_000,
+  );
 });
 
 // ── T4: a new row is plumbed through the real consumers ──────────────────────
