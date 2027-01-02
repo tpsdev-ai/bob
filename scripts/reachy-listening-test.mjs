@@ -267,11 +267,22 @@ export async function runListeningTest({
     return 1;
   }
 
-  out(
-    "Say something. Wait until the last ears line is listening, without muted and without anything not as this test needs it.",
-  );
+  /** Waits for the person's Enter; false when the run has ended before it. */
+  const enter = async () => {
+    const next = await Promise.race([lines.next(), fatal.then(() => FATAL)]);
+    if (next === FATAL || state.reason !== null) return false;
+    if (next.done) endRun("the end of stdin");
+    return !next.done;
+  };
+
   const wanted = only && only.length > 0 ? only : EXERCISES;
-  for (const name of wanted) {
+  // These two send their line at once; in the others the person acts, and can wait.
+  const sendsFirst = wanted[0] === "playback" || wanted[0] === "long-line";
+  out(
+    `Say something. Wait until the last ears line is listening, without muted and without anything not as this test needs it${sendsFirst ? ", then press Enter" : ""}.`,
+  );
+  const ready = !sendsFirst || (await enter());
+  for (const name of ready ? wanted : []) {
     if (state.reason !== null) break;
     if (lines.ended?.()) {
       endRun("the end of stdin");
@@ -309,12 +320,7 @@ export async function runListeningTest({
       out("cable: pull the cable out, put it back, then say something.");
       out("Press Enter when the last ears line is listening, or after a minute.");
     }
-    const next = await Promise.race([lines.next(), fatal.then(() => FATAL)]);
-    if (next === FATAL || state.reason !== null) break;
-    if (next.done) {
-      endRun("the end of stdin");
-      break;
-    }
+    if (!(await enter())) break;
     const counts = current;
     out(
       `${name}: ${counts.transcripts} transcripts, ${counts.after} with a letter or number after the name, ${counts.ears} changes of the ears`,

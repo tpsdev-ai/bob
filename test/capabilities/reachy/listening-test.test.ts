@@ -24,6 +24,9 @@ const VERSION = /^SIDECAR_VERSION = "([^"]+)"$/m.exec(readFileSync(SIDECAR, "utf
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
 
+/** The end of the first prompt when the first exercise sends a line to be spoken. */
+const FIRST_ENTER = "not as this test needs it, then press Enter.";
+
 const roots: string[] = [];
 const children: ChildProcess[] = [];
 const servers: Server[] = [];
@@ -535,6 +538,8 @@ describe("exercises", () => {
       }
     });
     const run = launch(baseArgs(side.socket));
+    await until(() => run.output().includes("Say something."), "the first prompt");
+    expect(run.output()).not.toContain(FIRST_ENTER);
     for (let press = 1; press <= 7; press++) {
       await until(
         () => (run.output().match(/Press Enter/g) ?? []).length >= press,
@@ -569,7 +574,7 @@ describe("exercises", () => {
     expect(run.output()).toContain("the exercises were run; compare with the table in the RUNBOOK");
   }, 30_000);
 
-  it("sends one say for playback and one for long-line, with the real handler's fields", async () => {
+  it("waits for Enter before a first exercise that speaks, then sends one say for each, with the real handler's fields", async () => {
     const side = await standIn((command, sock) => {
       if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
       if (command.command === "say") {
@@ -580,6 +585,11 @@ describe("exercises", () => {
       }
     });
     const run = launch([...baseArgs(side.socket), "--only", "playback,long-line"]);
+    await until(() => run.output().includes(FIRST_ENTER), "the first prompt");
+    await wait(150);
+    expect(run.output()).not.toContain("playback: the command asks");
+    expect(side.received.filter((c) => c.command === "say")).toHaveLength(0);
+    run.send("\n");
     await until(() => run.output().includes("playback started"), "playback started");
     run.send("\n");
     await until(
@@ -629,6 +639,7 @@ describe("the repository's sidecar, which has no microphone here", () => {
   it("accepts both lines that the command sends to be spoken", async () => {
     const { socket, log } = await startSidecar();
     const run = launch([...baseArgs(socket), "--only", "playback,long-line"]);
+    run.send("\n");
     const ended = (times: number) => () =>
       (run.output().match(/^\d+\.\d+s playback ended$/gm) ?? []).length === times;
     await until(ended(1), "the short line's end", 15_000);
@@ -660,6 +671,7 @@ describe("what ends the run early", () => {
         send(sock, [play(command.args.playbackId as string, "started")]);
     });
     const run = launch([...baseArgs(side.socket), "--only", "playback,long-line"]);
+    run.send("\n");
     await until(
       () => run.output().includes("playback: the command asks the sidecar to speak"),
       "the playback prompt",
@@ -773,7 +785,13 @@ describe("what ends the run early", () => {
         throw new Error("write failed");
       },
     };
-    const never = { next: () => new Promise<never>(() => {}) };
+    let asked = 0;
+    const oneEnter = {
+      next: () => {
+        asked += 1;
+        return asked === 1 ? Promise.resolve({ done: false }) : new Promise<never>(() => {});
+      },
+    };
     const expectArgs = {
       version: VERSION,
       profile: "voice",
@@ -787,7 +805,7 @@ describe("what ends the run early", () => {
       socket: "unused",
       expect: expectArgs,
       only: ["playback", "long-line"],
-      lines: never,
+      lines: oneEnter,
       out: (line: string) => out.push(line),
       showText: false,
       makeClient: () => fake,

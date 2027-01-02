@@ -1046,7 +1046,8 @@ back as a transcript, and the mute button and the cable are reported. **The
 command only shows what the sidecar reports; the person judges it with the
 table below.** The transcripts are shown only on a terminal, and the command
 makes no file with them. **Stop bob's reachy capability first**: the sidecar
-serves one connection at a time. From a built checkout:
+serves one connection at a time. Run the command in bob's own session, as in
+step 8, from a built checkout:
 
 ```sh
 export PATH=/path/to/bun:$PATH     # only to build
@@ -1069,11 +1070,13 @@ The values come from the earlier steps:
 - `STT_SHA256`: the sha256 of the speech-to-text program's model, step 3's
   `STT_MODEL_SHA256`.
 
-`--only mute,cable` runs the named exercises; one Enter ends the exercise that
-runs, and the end of stdin before the last Enter ends the run with exit 1. It
-prints each transcript and each playback report, and the state of the ears when
-what it shows of it changes, with the seconds since the command started. Press
-Enter when the text says to, and judge each exercise by this table:
+`--only mute,cable` runs the named exercises. When the first one is `playback`
+or `long-line`, the command waits for one Enter before it, because these speak
+at once. One Enter ends the exercise that runs, and the end of stdin before the
+last Enter ends the run with exit 1. It prints each transcript and each playback
+report, and the state of the ears when what it shows of it changes, with the
+seconds since the command started. Press Enter when the text says to, and judge
+each exercise by this table:
 
 | Exercise | Passes when |
 | --- | --- |
@@ -1085,11 +1088,11 @@ Enter when the text says to, and judge each exercise by this table:
 | `mute` | after the first press `muted`, after the second `listening` without `muted` |
 | `cable` | pulled out: `error VOICE_DEVICE_UNAVAILABLE`; back in, and after you said something: `listening` |
 
-Any `ears: error` outside `cable` fails the exercise it came in. After the last
-Enter the command prints `the exercises were run; compare with the table in the
-RUNBOOK` and exits 0; exit 0 says only that the exercises were run. Step 5's table
-says what to do for each code of an `ears: error`. bob still accepts only
-`voice.capture: false`.
+Once the ears are `listening`, any `ears: error` outside `cable` fails the
+exercise it came in. After the last Enter the command prints `the exercises were
+run; compare with the table in the RUNBOOK` and exits 0; exit 0 says only that
+the exercises were run. Step 5's table says what to do for each code of an
+`ears: error`. bob still accepts only `voice.capture: false`.
 
 ## The speech-to-text program
 
