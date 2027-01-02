@@ -1286,6 +1286,19 @@ describe("soul.md that is no regular file (#674)", () => {
     }
   });
 
+  it("reports an error of the open as it comes: a link that leads to itself", () => {
+    writeAgent();
+    const soulPath = join(agentDir, "soul.md");
+    symlinkSync(soulPath, soulPath);
+    let refusal: unknown;
+    try {
+      resolveRunConfig({ name: "agent-a", agentsRoot });
+    } catch (err) {
+      refusal = err;
+    }
+    expect(refusal).toMatchObject({ code: "ELOOP", path: soulPath, syscall: "open" });
+  });
+
   it("gives an empty prompt without soul.md, and with a link that leads nowhere", () => {
     writeAgent();
     expect(resolveRunConfig({ name: "agent-a", agentsRoot }).config.appendSystemPrompt).toBe("");
