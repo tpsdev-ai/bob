@@ -10,7 +10,6 @@
 // every exercise was run.
 import { randomInt, randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
-import { createInterface } from "node:readline";
 import { Value } from "typebox/value";
 import { UnixSocketReachyClient } from "../dist/capabilities/reachy/client.js";
 import { WAKE_NAME_SCHEMA } from "../dist/capabilities/reachy/config.js";
@@ -21,6 +20,7 @@ import {
   configureArgs,
   decodeLine,
   EARS_CODES,
+  EARS_STATES,
   earsFailureLabel,
 } from "../dist/capabilities/reachy/wire.js";
 
@@ -85,21 +85,66 @@ function bounded(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-/** The one writer: every line passes through `printable`. */
+/** The one writer: every line this command prints on stdout passes through
+ *  `printable`; the client writes its own errors to stderr. */
 function createWriter() {
   return (line) => writeSync(1, `${printable(line)}\n`);
 }
 
+/** The enters typed on stdin: one per `\n`. What stands there without a `\n`
+ *  when stdin ends is nothing. */
+function readStdin(input) {
+  const queue = [];
+  const waiters = [];
+  let buffer = "";
+  let ended = false;
+  const deliver = (line) => {
+    const waiter = waiters.shift();
+    if (waiter === undefined) queue.push(line);
+    else waiter({ done: false, value: line });
+  };
+  input.setEncoding("utf8");
+  input.on("data", (chunk) => {
+    buffer += chunk;
+    for (let nl = buffer.indexOf("\n"); nl >= 0; nl = buffer.indexOf("\n")) {
+      deliver(buffer.slice(0, nl));
+      buffer = buffer.slice(nl + 1);
+    }
+  });
+  input.on("end", () => {
+    ended = true;
+    while (waiters.length > 0) waiters.shift()({ done: true, value: undefined });
+  });
+  return {
+    ended: () => ended && queue.length === 0,
+    next() {
+      if (queue.length > 0) return Promise.resolve({ done: false, value: queue.shift() });
+      if (ended) return Promise.resolve({ done: true, value: undefined });
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+    close() {
+      input.pause();
+      input.removeAllListeners("data");
+      input.removeAllListeners("end");
+    },
+  };
+}
+
 function healthText(health, expect) {
   const ears = health.ears ?? {};
+  const state = EARS_STATES.find((known) => known === ears.state);
   const code = EARS_CODES.find((known) => known === ears.code);
-  let text =
-    ears.state === "error"
-      ? `ears: error ${code ?? "unknown code"}`
-      : `ears: ${ears.state ?? "unknown"}`;
+  let text;
+  if (state === undefined) text = "ears: unknown state";
+  else if (state === "error") text = `ears: error ${code ?? "unknown code"}`;
+  else text = `ears: ${state}`;
   if (health.muted) text += ", muted";
-  const refused = checkEarsHealth(health, expect).map(earsFailureLabel);
-  if (refused.length > 0) text += `, refused by bob: ${refused.join(", ")}`;
+  const refused = checkEarsHealth(health, expect).map((failure) =>
+    failure.field === "capture"
+      ? `${failure.field} (the sidecar reports it off)`
+      : earsFailureLabel(failure),
+  );
+  if (refused.length > 0) text += `, not as this test needs it: ${refused.join(", ")}`;
   return text;
 }
 
@@ -164,7 +209,7 @@ export async function runListeningTest({
     const words = (value) => `(${value.length} UTF-16 units, shown only on a terminal)`;
     let line = showText ? `heard: ${text}` : `heard: ${words(text)}`;
     if (after === undefined) line += ", no name in it";
-    else if (said === undefined) line += ", after the name: nothing";
+    else if (said === undefined) line += ", after the name: no letter or number";
     else line += `, after the name: ${showText ? said : words(said)}`;
     out(`${elapsed()} ${line}`);
     if (current !== null) {
@@ -222,10 +267,14 @@ export async function runListeningTest({
     return 1;
   }
 
-  out("Wait until the last ears line is listening, without muted and without refused by bob.");
+  out("Wait until the last ears line is listening, without muted and without anything not as this test needs it.");
   const wanted = only && only.length > 0 ? only : EXERCISES;
   for (const name of wanted) {
     if (state.reason !== null) break;
+    if (lines.ended?.()) {
+      endRun("the end of stdin");
+      break;
+    }
     current = { playbackId: null, transcripts: 0, after: 0, ears: 0 };
     if (name === "phrase") {
       out(`phrase: ask five questions, each "Hey ${expect.wakeName}, ...".`);
@@ -242,8 +291,12 @@ export async function runListeningTest({
           ? `Hey ${expect.wakeName}, this is the listening test. Nobody has to answer this.`
           : `${"This line is long on purpose. ".repeat(18).slice(0, 499)}.`;
       current.playbackId = `play_${randomUUID()}`;
-      out(`${name}: the sidecar speaks one line.`);
+      out(`${name}: the command asks the sidecar to speak one line.`);
       out('Press Enter ten seconds after "playback ended".');
+      if (lines.ended?.()) {
+        endRun("the end of stdin");
+        break;
+      }
       try {
         await client.send("say", { text, playbackId: current.playbackId });
       } catch {
@@ -273,7 +326,7 @@ export async function runListeningTest({
   finished = true;
   client.disconnect();
   if (state.reason !== null) return 1;
-  out("all exercises were run; compare with the table in the RUNBOOK");
+  out("the exercises were run; compare with the table in the RUNBOOK");
   return 0;
 }
 
@@ -291,7 +344,7 @@ async function main() {
     write("interrupted");
     process.exit(130);
   });
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const lines = readStdin(process.stdin);
   const expect = {
     version: args.version,
     profile: "voice",
@@ -306,11 +359,11 @@ async function main() {
     socket: args.socket,
     expect,
     only: args.only,
-    lines: rl[Symbol.asyncIterator](),
+    lines,
     out: write,
     showText: process.stdout.isTTY === true,
   });
-  rl.close();
+  lines.close();
   return code;
 }
 
