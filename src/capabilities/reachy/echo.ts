@@ -4,16 +4,19 @@
 // The shipped sidecar sends no transcripts (V2b adds that producer); V2a's
 // transcripts come from tests. bob keeps a text heuristic as a backstop:
 //
-//   * PLAYBACK INTERLOCK: a transcript that arrives during bob's ESTIMATED
-//     playback window is dropped. The window is estimated from the line's text
-//     (`estimatedPlaybackMs`, with no upper cap), not reported by the sidecar;
-//     bob observes no actual playback completion.
+//   * PLAYBACK INTERLOCK: under the `voice` profile a transcript that arrives
+//     while a recorded line counts as playing is dropped. It counts from just
+//     before the send, for as long as its text is estimated to take
+//     (`estimatedPlaybackMs`, with no upper cap), whether or not it sounds. On
+//     a capture-on link the sidecar's reports count as well: the capability
+//     drops those transcripts until the line's terminal (`ended`, `failed`,
+//     `cancelled`). For a terminal that came in time after `started`, the
+//     line's end is `PLAYBACK_TAIL_MS` after the later of the terminal and
+//     `started` plus the estimate; any other for the pending line closes the
+//     link, and the guard forgets every recorded line.
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
-//     for `windowMs` after that line's ESTIMATED playback end.
-//     If a device takes longer to play a line than its estimate, a transcript
-//     of it can arrive after the window has ended; the estimate, not the
-//     device, sets the bound.
+//     for `windowMs` after that end.
 //     Normalization is NFKC, lowercase, punctuation and whitespace folded to
 //     single spaces. Characters are Unicode code points, as the speech schema
 //     counts them. A line matches when the WHOLE line matches, when the whole
@@ -34,8 +37,19 @@
 // admission, and it is deliberately conservative: genuine barge-in during the
 // estimated playback is dropped too.
 
-/** The say-match window after a recorded line's estimated playback end. */
+/** The say-match window after a recorded line's playback end. */
 export const ECHO_WINDOW_MS = 10_000;
+/** bob#356 V2b: the tail after the later of a line's terminal `playback` phase
+ *  and its estimate (see `playsUntil`). */
+export const PLAYBACK_TAIL_MS = 500;
+/** bob#356 V2b: how long a sent `say` may take to reach `started`, before
+ *  `PLAYBACK_MARGIN_MS` is added. The planned device qualification is to
+ *  replace this value; `opts.synthesisAllowanceMs` is the test seam. */
+export const SYNTHESIS_ALLOWANCE_MS = 10_000;
+/** bob#356 V2b: what bob adds to each of its two waits, the one for `started`
+ *  and the one for the terminal phase (the estimate of the line); past either
+ *  bob closes the link. */
+export const PLAYBACK_MARGIN_MS = 5_000;
 /** Similarity at or above which a transcript counts as a recorded line. */
 export const ECHO_SIMILARITY = 0.9;
 /** The length of the part of a long line that say-match looks for. */
@@ -221,6 +235,8 @@ export function estimatedPlaybackMs(text: string): number {
 }
 
 interface Spoken {
+  /** The bob-issued playback id, when the caller has one. */
+  id: string | undefined;
   /** The characters of the normalized line. */
   normalized: readonly string[];
   atMs: number;
@@ -230,7 +246,8 @@ interface Spoken {
 export type EchoReason = "playback" | "say-match";
 
 /** The guard's state. One instance per capability; the capability clears it on
- *  a refused link, a disconnect, a new connection and a device mute flip. */
+ *  a refused link, a disconnect and a new connection. A device mute flip
+ *  leaves it alone: a line can play on across the flip. */
 export class EchoGuard {
   private readonly spoken: Spoken[] = [];
   // The wait after a new connection: `quietActive` is true until this time.
@@ -242,9 +259,11 @@ export class EchoGuard {
   ) {}
 
   /** Record the text of an attempted say or ask, before it is sent (the send
-   *  can still fail; the record stands either way). */
-  record(text: string, nowMs: number): void {
+   *  can still fail; the record stands either way). `id` is the bob-issued
+   *  playback id, so a `playback` report can move the line's end. */
+  record(text: string, nowMs: number, id?: string): void {
     this.spoken.push({
+      id,
       normalized: characters(normalizeSpeech(text)),
       atMs: nowMs,
       playbackUntilMs: nowMs + this.playbackMs(text),
@@ -256,15 +275,26 @@ export class EchoGuard {
     this.prune(nowMs);
   }
 
-  /** Playback interlock: some recorded text is still inside its estimated
-   *  playback window. */
+  /** Playback interlock: some recorded text is still inside its playback
+   *  window (see `playsUntil`). */
   playbackActive(nowMs: number): boolean {
     return this.spoken.some((s) => nowMs < s.playbackUntilMs);
   }
 
+  /** bob#356 V2b: a `playback` report for this id. The line's playback ends at
+   *  the LATER of what the guard had and `untilMs`, plus `tailMs`: a late start
+   *  keeps the guard, and the tail comes on top of the estimate too. */
+  playsUntil(id: string, untilMs: number, tailMs = 0): void {
+    for (const line of this.spoken) {
+      if (line.id === id) {
+        line.playbackUntilMs = Math.max(line.playbackUntilMs, untilMs) + tailMs;
+      }
+    }
+  }
+
   /** Say-match: the transcript matches text recorded for an attempted say. The window
-   *  starts at that line's ESTIMATED playback end (`playbackMs`), so a long line
-   *  keeps its window for as long as its estimated playback lasts. */
+   *  starts at that line's playback end (see `playsUntil`), so a long line
+   *  keeps its window for as long as its playback lasts. */
   matchesRecentSay(text: string, nowMs: number): boolean {
     const normalized = characters(normalizeSpeech(text));
     if (normalized.length === 0) return false;
@@ -317,7 +347,7 @@ export class EchoGuard {
     return this.spoken.length;
   }
 
-  /** Forget the recorded lines (mute flip, disconnect, new connection). */
+  /** Forget the recorded lines (refused link, disconnect, new connection). */
   clear(): void {
     this.spoken.length = 0;
   }

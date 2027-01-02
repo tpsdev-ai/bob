@@ -19,7 +19,7 @@ import { OVERSIZED_LINE } from "./wire.js";
 export const MAX_LINE_BYTES = 64 * 1024;
 
 export interface SidecarLine {
-  type: "transcript" | "proposal" | "presence" | "health";
+  type: "transcript" | "proposal" | "presence" | "playback" | "health";
   [k: string]: unknown;
 }
 
@@ -225,7 +225,9 @@ export class UnixSocketReachyClient implements ReachyCommands {
       if (text.trim()) {
         try {
           const parsed = JSON.parse(text);
-          for (const l of this.listeners) l(parsed);
+          // A JSON string goes to the decoder as the line it came in: the decoder would
+          // parse the string itself, and take a message that stands in it.
+          for (const l of this.listeners) l(typeof parsed === "string" ? text : parsed);
         } catch {
           // A line that is not JSON at all still reaches the decoder as a raw
           // string, so a malformed line is audited rather than dropped silently.
