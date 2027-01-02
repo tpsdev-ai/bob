@@ -548,8 +548,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         orgEventRecordId(decision.orgEvent),
       );
     }
-    // Two calls can wait in the audit together: when the other one's say is
-    // pending by now, this one is refused rather than sent into the same link.
+    // Two speech calls can wait in the audit together: when the other one's say
+    // is pending by now, this one is refused rather than sent into the same link.
     if (pending !== undefined && isSpeech) {
       return refuse(
         decision.action,
@@ -838,7 +838,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     const decoded: DecodedLine = decodeLine(raw);
     // bob#356 V2b: a `playback` line is status traffic for a say bob sent, so
     // bob's own mute (which drops the room's input) must not swallow the report
-    // that ends the line's guard.
+    // that ends the wait for the line and sets the end that the guard counts from.
     if (state.mute && decoded.kind !== "playback") return { kind: "drop" };
     // A line with no live connection behind it (it raced a disconnect) is
     // dropped: nothing it says is current, and dropping it bounds the audit.
@@ -937,7 +937,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
       // even when it matches the enrolment map: the memory path below stays
       // unreachable under `voice`.
       if (state.profile === "voice") {
-        // Until the sidecar reports the end of a say, its playback is not over,
+        // Until the sidecar reports the end of a say, bob counts it as playing,
         // however long the estimate was.
         const echoReason =
           pending !== undefined ? "playback" : echo.check(decoded.transcript.text, monotonic());
