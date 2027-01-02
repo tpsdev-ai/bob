@@ -33,6 +33,7 @@ import { agentDirFor } from "./position-runtime.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { readRegularFile } from "./regular-file.js";
 import { resolveRunConfig } from "./run.js";
+import { assertPiFilesRegular } from "./session.js";
 import { sessionFolder } from "./session-folder.js";
 
 // The SCOPE of the `bob doctor` subscription check — a policy choice, not a
@@ -427,6 +428,7 @@ function runPi(input: {
   spawnFn: typeof spawn;
 }): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   const piAgentDir = resolve(input.piAgentDir);
+  assertPiFilesRegular(piAgentDir);
   sessionFolder(piAgentDir);
   const child = input.spawnFn(input.piBin, [], {
     cwd: input.cwd,

@@ -559,7 +559,7 @@ export function assertPiFilesRegular(piAgentDir: string): void {
     } catch {}
     if (!regular) {
       throw new Error(
-        `bob: ${path} is not a regular file. Remedy: put the agent's ${file} there, or remove it, then start again.`,
+        `bob: ${path} is not a regular file. Remedy: put the agent's ${file} there, or remove it, then run the command again.`,
       );
     }
   }
