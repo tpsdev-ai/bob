@@ -256,7 +256,7 @@ export function afterName(text: string, wakeName: string): string | undefined {
 
 /** Whether what `afterName` gives holds a letter or a number (Unicode): without
  *  one there is no turn. */
-export function saysSomething(rest: string | undefined): rest is string {
+export function saysSomething(rest: string | undefined): boolean {
   return rest !== undefined && /[\p{L}\p{N}]/u.test(rest);
 }
 
