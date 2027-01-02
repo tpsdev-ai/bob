@@ -12,8 +12,8 @@
 //     drops those transcripts until the line's terminal (`ended`, `failed`,
 //     `cancelled`). For a terminal that came in time after `started`, the
 //     line's end is `PLAYBACK_TAIL_MS` after the later of the terminal and
-//     `started` plus the estimate; any other closes the link, and the guard
-//     forgets the line.
+//     `started` plus the estimate; any other for the pending line closes the
+//     link, and the guard forgets every recorded line.
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
 //     for `windowMs` after that end.

@@ -62,10 +62,11 @@ function python(): string {
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
 // a module, sets its synthesis deadline (seconds) and calls its main. With
-// $RV_TEST_SAY_LOG_FAILS, and capture on, stderr fails at each log line about a say: when
-// it is written ("write"), when it is flushed ("flush"), or as a closed stream does ("closed").
+// $RV_TEST_SAY_LOG_FAILS, and capture on, sys.stderr is another one for each log line about a
+// say: one whose write or whose flush raises an OSError ("write", "flush"), a closed stream
+// ("closed"), or None ("absent").
 const GUARD = `
-import importlib.util, os, runpy, sys, tempfile
+import importlib.util, io, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
     sys.stderr.write("tempfile-called\\n")
     sys.stderr.flush()
@@ -84,22 +85,27 @@ if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_CAPTURE"):
     spec.loader.exec_module(sidecar)
     if os.environ.get("RV_TEST_CAPTURE"):
         sidecar.Session.capture = True
-    if os.environ.get("RV_TEST_SAY_LOG_FAILS"):
+    how = os.environ.get("RV_TEST_SAY_LOG_FAILS")
+    if how:
         class Refusing:
-            how, held = os.environ["RV_TEST_SAY_LOG_FAILS"], False
             def write(self, text):
-                if not text.startswith("reachy-voice: say."):
-                    sys.__stderr__.write(text)
-                elif self.how == "flush":
-                    self.held = True
-                else:
-                    raise (ValueError if self.how == "closed" else OSError)("refused")
-            def flush(self):
-                if self.held:
-                    self.held = False
+                if how == "write":
                     raise OSError("refused")
-                sys.__stderr__.flush()
-        sys.stderr = Refusing()
+            def flush(self):
+                raise OSError("refused")
+        closed = io.TextIOWrapper(io.BytesIO())
+        closed.close()
+        broken = {"closed": closed, "absent": None}.get(how, Refusing())
+        real_log = sidecar.log
+        def log(event, **fields):
+            kept = sys.stderr
+            if event.startswith("say."):
+                sys.stderr = broken
+            try:
+                real_log(event, **fields)
+            finally:
+                sys.stderr = kept
+        sidecar.log = log
     if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
         sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
@@ -794,7 +800,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
   );
 
   it.each(
-    ["write", "flush", "closed"].flatMap((how) => [
+    ["write", "flush", "closed", "absent"].flatMap((how) => [
       { say: "spoken", how, text: "hello", fails: null, phases: ["started", "ended"] },
       { say: "failed", how, text: "hello", fails: "write-fails", phases: ["started", "failed"] },
       { say: "refused", how, text: "\ud800", fails: null, phases: ["failed"] },
