@@ -727,7 +727,7 @@ class Hearing:
             return None
         text = None
         try:
-            # Nothing is sent or read once the time is over, and no late text counts.
+            # The time is looked at before the connection is used, and after it.
             if time.monotonic() < self._text.deadline and self._text.conn in ready:
                 text = self._text.step()
             if time.monotonic() >= self._text.deadline:

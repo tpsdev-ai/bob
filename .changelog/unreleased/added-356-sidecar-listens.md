@@ -7,6 +7,6 @@
   Right before a transcript's first byte it looks whether a command waits to be read
   or a change of the mute has not been handled; if so, the transcript waits. A
   command that arrives after that look can cross it. After a playback the input opens
-  again, at the earliest 500 ms later, when no line waits, the sidecar is not muted
-  and its ears report no error. Asked for capture as installed, it reports
+  again, at the earliest 500 ms later, when no other line waits, the sidecar is not
+  muted and its ears report no error. Asked for capture as installed, it reports
   `VOICE_DEVICE_UNAVAILABLE` and goes on speaking.
