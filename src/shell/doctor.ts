@@ -1211,7 +1211,7 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
       name,
       status: "fail",
       detail: err instanceof Error ? err.message : String(err),
-      fix: "fix the tools: block (or the agent.role it widens past) in bob.yaml",
+      fix: "correct what the message names, then run bob doctor again",
     };
   }
   // A name can be real in bob's catalog and still not exist for THIS agent: pi
@@ -1293,7 +1293,7 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
         name,
         status: "fail",
         detail: err instanceof Error ? err.message : String(err),
-        fix: "fix the tools: block (or the agent.role it widens past) in bob.yaml",
+        fix: "correct what the message names, then run bob doctor again",
       };
     }
   }

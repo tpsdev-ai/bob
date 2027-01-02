@@ -2313,3 +2313,125 @@ describe("bob#195 pass 6 — preserve occupied directory entries", () => {
     expect(existsSync(bindingMarkerPath(agentDirFor(name)))).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------------------
+describe("bob#674 — a changed position or a missing grant names a step that works", () => {
+  const posName = "coder-fit";
+
+  function adoptableAgent(name: string) {
+    candidate(posName, {
+      version: "1.0.0",
+      role: "coder",
+      tools: ["read"],
+      capabilities: { permitted: [], default: [] },
+      files: [{ path: "soul.md", kind: "soul" }],
+    });
+    initAgent({
+      name,
+      role: "coder",
+      provider: "exe-dev-gateway",
+      model: "claude-sonnet-4-6",
+      agentsRoot: s.agentsRoot,
+      capabilities: [],
+      toolAllow: ["read"],
+      skipFlair: true,
+    });
+    adoptAgent({
+      name,
+      positionName: posName,
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: s.positionsRoot,
+    });
+    return { name, agentDir: join(s.agentsRoot, name) };
+  }
+
+  const resolveIt = (name: string) =>
+    resolveRunConfig({
+      name,
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: s.positionsRoot,
+    });
+  const adoptIt = (name: string) =>
+    adoptAgent({
+      name,
+      positionName: posName,
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: s.positionsRoot,
+    });
+  const records = (name: string, agentDir: string) => [
+    grantPath(s.hostRoot, name),
+    bindingMarkerPath(agentDir),
+    baselinePath(s.hostRoot, name),
+  ];
+  const readOrAbsent = (path: string) => {
+    try {
+      readFileSync(path);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const rows: Array<{ label: string; damage: (name: string) => void }> = [
+    {
+      label: "the position's file has changed",
+      damage: () => {
+        writeFileSync(join(s.positionsRoot, posName, "soul.md"), "changed soul\n");
+      },
+    },
+    {
+      label: "the position has another version and the grant has the hash of the changed file",
+      damage: (name) => {
+        const file = join(s.positionsRoot, posName, "position.json");
+        const manifest = JSON.parse(readFileSync(file, "utf8"));
+        writeFileSync(file, `${JSON.stringify({ ...manifest, version: "2.0.0" }, null, 2)}\n`);
+        const position = loadPosition(posName, { root: s.positionsRoot });
+        const grant = readGrant(s.hostRoot, name);
+        if (!grant) throw new Error("no grant");
+        writeGrant(s.hostRoot, { ...grant, position: { ...grant.position, hash: position.hash } });
+      },
+    },
+    {
+      label: "the grant is missing",
+      damage: (name) => {
+        rmSync(grantPath(s.hostRoot, name), { force: true });
+      },
+    },
+  ];
+
+  it.each(rows)(
+    "$label: the refusal names the command, adopt names every record, and removing them unbinds",
+    ({ damage }) => {
+      const { name, agentDir } = adoptableAgent("f674");
+      damage(name);
+
+      let err: unknown;
+      try {
+        resolveIt(name);
+      } catch (e) {
+        err = e;
+      }
+      const message = String((err as Error)?.message);
+      expect(message).toContain(`bob position adopt ${name} --as `);
+      expect(message).toContain("it names the records to remove first.");
+
+      let adoptErr: unknown;
+      try {
+        adoptIt(name);
+      } catch (e) {
+        adoptErr = e;
+      }
+      const adoptMessage = String((adoptErr as Error)?.message);
+      const present = records(name, agentDir).filter(readOrAbsent);
+      expect(present.length).toBeGreaterThan(0);
+      for (const path of present) expect(adoptMessage).toContain(path);
+
+      for (const path of records(name, agentDir)) rmSync(path, { recursive: true, force: true });
+      expect(() => adoptIt(name)).not.toThrow();
+      expect(() => resolveIt(name)).not.toThrow();
+    },
+  );
+});

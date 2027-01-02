@@ -1,0 +1,1 @@
+- **When an adopted agent's position has changed or its grant is missing, the refusal names the command that lists the records to remove.** `bob doctor` no longer names the `tools:` block when its message is about another file.

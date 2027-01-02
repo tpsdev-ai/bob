@@ -118,7 +118,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInputs): EffectiveC
   }
   if (position.hash !== grant.position.hash) {
     refuse(
-      `the "${position.manifest.name}" position on disk does not match the host-ratified hash (ratified ${grant.position.hash}, found ${position.hash}). Refusing to boot on an unratified position; re-run 'bob position adopt' with the operator.`,
+      `the "${position.manifest.name}" position on disk does not match the host-ratified hash (ratified ${grant.position.hash}, found ${position.hash}). Refusing to boot on an unratified position; run 'bob position adopt ${agent} --as ${grant.position.name}' with the operator: it names the records to remove first.`,
     );
   }
   // The manifest's role AND version are pinned by the grant too. The hash covers
@@ -131,7 +131,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInputs): EffectiveC
   }
   if (position.manifest.version !== grant.position.version) {
     refuse(
-      `the "${position.manifest.name}" position is version "${position.manifest.version}", but the host grant ratified version "${grant.position.version}". Refusing to boot on an unratified position version; re-run 'bob position adopt' with the operator.`,
+      `the "${position.manifest.name}" position is version "${position.manifest.version}", but the host grant ratified version "${grant.position.version}". Refusing to boot on an unratified position version; run 'bob position adopt ${agent} --as ${grant.position.name}' with the operator: it names the records to remove first.`,
     );
   }
 
