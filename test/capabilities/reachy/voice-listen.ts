@@ -86,19 +86,20 @@ class Output:
         self.plays.set()
     def RawOutputStream(self, **_):
         return self
-    def did(self, what):
+    def did(self, what, hide=False):
         self.log.append([what, time.time()])
-        if what in self.fails:
+        if what in self.fails and not hide:
             raise RuntimeError("the test's")
     def start(self):
         self.did("start")
     def write(self, pcm):
         self.did("write")
         self.plays.wait()
-    def stop(self):
-        self.did("stop")
-    def close(self):
-        self.did("close")
+    # As in sounddevice, both hide an error unless told not to.
+    def stop(self, ignore_errors=True):
+        self.did("stop", ignore_errors)
+    def close(self, ignore_errors=True):
+        self.did("close", ignore_errors)
 
 class Microphone:
     def __init__(self):

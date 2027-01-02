@@ -1,5 +1,5 @@
 // bob#356 V2b part 3b — ears.py, the sidecar's ears without a microphone. The
-// cases start /usr/bin/python3 -I, load the file and read one JSON value.
+// Python cases start /usr/bin/python3 -I, load the file and read one JSON value.
 // The first part needs nothing installed: Ring, and Ears with parts made here.
 // The second part runs the pinned packages and models from the folder that
 // $BOB_REACHY_PIPER_LANE names, as voice-real-packages-356.test.ts does; the
@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pinnedWakeWord } from "../../../scripts/check-reachy-isolation.mjs";
 
 const PYTHON = "/usr/bin/python3";
@@ -74,15 +74,16 @@ def show(value):
     print(json.dumps(value))
 `;
 
-/** The JSON value the snippet shows; it may print nothing else and leave no file. */
-function python(code: string, args: string[] = [], lib = "") {
+/** The JSON value the snippet shows; it may print nothing else, but for what `errors`
+ *  names, and leave no file. */
+function python(code: string, args: string[] = [], lib = "", errors = /^$/) {
   const cwd = folder();
   const r = spawnSync(
     PYTHON,
     ["-I", "-c", LOAD + code, join(SIDECAR_DIR, "ears.py"), lib, ...args],
     { cwd, env: { PATH: "/usr/bin:/bin", HOME: cwd }, encoding: "utf8", timeout: 120_000 },
   );
-  expect(r.stderr).toBe("");
+  expect(r.stderr).toMatch(errors);
   expect(r.status).toBe(0);
   expect(readdirSync(cwd)).toEqual([]);
   return JSON.parse(r.stdout);
@@ -177,6 +178,54 @@ def ends(*counts):
         if end.step(samples[at : at + 960]):
             return at // 960 + 1
     return None
+`;
+
+// Parts that fail. FAIL is a sample that sound() does not give.
+const FAILING = `
+FAIL = 30001
+
+def breaks(part, method, error, failing=lambda: None):
+    """From now on part's reset() raises the error after its work, or its step()
+    does so for sound that holds FAIL."""
+    works = getattr(part, method)
+    def broken(*sound):
+        result = works(*sound)
+        if not sound or FAIL in array.array("h", bytes(sound[0])):
+            failing()
+            raise error
+        return result
+    setattr(part, method, broken)
+
+def holds(views):
+    return any(any(v) for v in views)
+
+def run(broken, length=30080, ends=[30000], fail=None):
+    """Feeds a hit and what follows until a part fails, then a block, stop() and a
+    block; then, with the parts as they were, stop() and a whole utterance."""
+    listener = made()
+    parts = {"down": listener._downsampler, "end": listener._end_of_speech, "wake": listener._wake}
+    before, held = memory(listener), []
+    for name, method, error in broken:
+        breaks(parts[name], method, error, lambda: held.append(holds(before)))
+    whole = sound(length, hits=[20000], ends=ends)
+    if fail:
+        whole[fail] = FAIL
+    def heard():
+        return [parts["end"].heard, parts["wake"].heard]
+    errors = [refused(lambda: feed(listener, whole))]
+    left, first = holds(before), heard()
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    nothing = [heard() == first]
+    errors.append(refused(listener.stop))
+    first = heard()
+    errors.append(refused(lambda: listener.feed(bytes(960))))
+    nothing.append(heard() == first)
+    resets = [part.resets for part in parts.values()]
+    for name, method, _ in broken:
+        vars(parts[name]).pop(method)
+    errors.append(refused(listener.stop))
+    whole = sound(20000, hits=[8000], ends=[16000])
+    return [errors, held[0], left, nothing, resets, places(whole, feed(listener, whole)), listener.too_long]
 `;
 
 describe("bob#356 V2b 3b — ears.py without packages", () => {
@@ -375,45 +424,63 @@ show([run(40160, [40000]), run(272160, [])])`);
     ]);
   });
 
-  it("after a reset that failed, feed() raises its error and hears nothing until a stop() in which every reset worked; each stop() overwrites the buffers and tries every part; a drop is counted once", () => {
-    const seen = ears(`
-class Weak(Hears):
-    error = None
-    def reset(self):
-        super().reset()
-        if self.error:
-            raise self.error
-def run(wake, end, length=30080, ends=[30000]):
-    listener = ears.Ears(Third(), Weak(HIT), Weak(END))
-    parts = (listener._downsampler, listener._end_of_speech, listener._wake)
-    listener._wake.error, listener._end_of_speech.error = wake, end
-    before = memory(listener)
-    errors = [refused(lambda: feed(listener, sound(length, hits=[20000], ends=ends)))]
-    heard = [p.heard for p in parts[1:]]
-    errors.append(refused(lambda: listener.feed(bytes(960))))
-    held = any(any(v) for v in before)
-    errors.append(refused(listener.stop))
-    left = any(any(v) for v in before)
-    errors.append(refused(lambda: listener.feed(bytes(960))))
-    heard = heard == [p.heard for p in parts[1:]]
-    resets = [p.resets for p in parts]
-    listener._wake.error = listener._end_of_speech.error = None
-    errors.append(refused(listener.stop))
-    whole = sound(20000, hits=[8000], ends=[16000])
-    after = places(whole, feed(listener, whole))
-    return [errors, held, left, heard, resets, after, listener.too_long]
+  it("when a reset fails after an utterance or a drop, the listener's buffers hold only zeros at once, and feed() refuses with the first failure's code, or with VOICE_MODEL_UNAVAILABLE for an error without one, and hears nothing until a stop() in which every reset worked; every part is tried each time; a drop is counted once, and an end at exactly 15 s is not counted", () => {
+    const seen = ears(`${FAILING}
+def after(*broken, **more):
+    return run([(part, "reset", error) for part, error in broken], **more)
 own, other = ears.EarsError("OWN"), ears.EarsError("OTHER")
-show([run(own, None), run(None, own), run(other, own), run(RuntimeError("a text with /a/path"), None), run(own, None, 260160, [])])`);
-    const after = (code: string, dropped: number) => [
+plain = RuntimeError("a text with /a/path")
+show([after(("wake", own)), after(("end", own)), after(("wake", other), ("end", own)), after(("wake", plain)),
+      after(("wake", own), length=260160, ends=[]), after(("wake", own), length=260160, ends=[260100])])`);
+    const refusals = (code: string, dropped: number) => [
       [...Array(4).fill([code, code]), null],
-      ...[true, false, true],
+      ...[true, false, [true, true]],
       ...[[1, 2, 2], [[0, 16160]], dropped],
     ];
-    const own = after("OWN", 0);
-    expect(seen).toEqual([own, own, own, after(UNAVAILABLE, 0), after("OWN", 1)]);
+    const own = refusals("OWN", 0);
+    expect(seen).toEqual([own, own, own, refusals(UNAVAILABLE, 0), refusals("OWN", 1), own]);
   });
 
-  it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one and a view with gaps are refused before anything hears them", () => {
+  it("when a step() fails, the same holds until the next stop(); the utterance counts as dropped only when the speech check fails in its last frame at 15 s", () => {
+    const seen = ears(`${FAILING}
+own, plain = ears.EarsError("OWN"), RuntimeError("a text with /a/path")
+show([
+    run([("end", "step", plain)], length=270000, ends=[], fail=260159),
+    run([("end", "step", plain)], length=270000, ends=[], fail=259999),
+    run([("end", "step", own)], fail=25000),
+    run([("wake", "step", plain)], fail=15000),
+    run([("down", "step", plain)], fail=25000),
+])`);
+    const refusals = (code: string, dropped: number) => [
+      [[code, code], [code, code], null, null, null],
+      ...[true, false, [true, false]],
+      ...[[1, 1, 1], [[0, 16160]], dropped],
+    ];
+    const plain = refusals(UNAVAILABLE, 0);
+    expect(seen).toEqual([refusals(UNAVAILABLE, 1), plain, refusals("OWN", 0), plain, plain]);
+  });
+
+  it.each(["_downsampler", "_end_of_speech", "_wake"])(
+    "a stop() in which the reset of %s fails has overwritten the buffers and tried every part, and feed() refuses until a stop() that works",
+    (part) => {
+      const seen = ears(`${FAILING}
+listener = made()
+parts = [listener._downsampler, listener._end_of_speech, listener._wake]
+breaks(listener.${part}, "reset", ears.EarsError("OWN"))
+feed(listener, sound(25000, hits=[20000]))
+before, resets = memory(listener), [part.resets for part in parts]
+def block():
+    return refused(lambda: listener.feed(bytes(960)))
+seen = [holds(before), refused(listener.stop), holds(before), block()]
+seen.append([part.resets - first for part, first in zip(parts, resets)])
+vars(listener.${part}).pop("reset")
+show(seen + [refused(listener.stop), block()])`);
+      const own = ["OWN", "OWN"];
+      expect(seen).toEqual([true, own, false, own, [1, 1, 1], null, null]);
+    },
+  );
+
+  it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one, half a sample and a view with gaps are refused before anything hears them", () => {
     const seen = ears(`
 def samples(data):
     return memoryview(data).cast("h")
@@ -429,17 +496,17 @@ def refusal(block):
         listener.feed(block)
     except (TypeError, ValueError) as err:
         return [type(err).__name__, listener._downsampler.seen, listener._wake.heard]
-show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(48002))), refusal(memoryview(bytes(960))[::2])])`);
+show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(48002))), refusal(bytes(961)), refusal(memoryview(bytes(960))[::2])])`);
     const utterance = [[0, 30080]];
-    const long = ["ValueError", 0, 0];
-    expect(seen).toEqual([utterance, utterance, long, long, ["TypeError", 0, 0]]);
+    const value = ["ValueError", 0, 0];
+    expect(seen).toEqual([utterance, utterance, value, value, value, ["TypeError", 0, 0]]);
   });
 });
 
 // A lib folder with stand-ins for the two packages. Their library object reads
 // tensors that are plain tuples, and a feature frame is its own score.
 const STAND_IN_PACKAGE = `
-import sys, types
+import os, sys, types
 seen = []
 class MicroWakeWordFeatures:
     def process_streaming(self, sound):
@@ -462,6 +529,7 @@ class MicroWakeWord:
             raise FAILS[0]("a text with /a/path")
         seen.append(arguments)
         self.lib = Library()
+        self.model_path = os.path.realpath(arguments["tflite_model"]).encode()
         self.probability_cutoff = arguments["probability_cutoff"]
         self.input_tensor = (9, (1, 3, 40), 0.10196078568696976, -128)
         self.output_tensor = (3, (1, 1), 0.00390625, 0)
@@ -695,8 +763,8 @@ def speech_frames(sound_16k):
         found.append(bool(score[0][0] >= 0.5))
     return found
 `;
-  const real = (code: string, args: string[] = []) =>
-    python(REAL + code, [FIXTURES, silero, lib, ...args], lib);
+  const real = (code: string, args: string[] = [], errors?: RegExp) =>
+    python(REAL + code, [FIXTURES, silero, lib, ...args], lib, errors);
 
   it("Downsampler passes 1 and 6 kHz, loses little at 7 kHz, and holds back what 16-kHz sound cannot carry", () => {
     const gains = real(`
@@ -787,7 +855,7 @@ def compare(change=lambda wake: None, reset=True):
     expect(seen["hey-travis"].highest).toBeLessThan(0.5);
   });
 
-  it("the comparison fails for an input scale 10% off, a stride of 1, no reset between the recordings, and features every 20 ms", () => {
+  it("the comparison fails for an input scale 10% off, no reset between the recordings, and features every 20 ms, and the library refuses a stride of 1", () => {
     const seen = real(`${SCORES}
 def scale(wake):
     wake._model.input_scale *= 1.1
@@ -796,8 +864,9 @@ def stride(wake):
 def slower(wake):
     every = wake._features.process_streaming
     wake._features.process_streaming = lambda sound: list(every(sound))[::2]
-show({"scale": compare(scale), "stride": compare(stride), "no reset": compare(reset=False), "20 ms": compare(slower)})`);
-    for (const change of ["scale", "stride", "no reset", "20 ms"]) {
+show({"scale": compare(scale), "stride": refused(lambda: compare(stride)), "no reset": compare(reset=False), "20 ms": compare(slower)})`);
+    expect(seen.stride).toEqual([UNAVAILABLE, UNAVAILABLE]);
+    for (const change of ["scale", "no reset", "20 ms"]) {
       const worst = Math.max(...["hey-jarvis", "hey-travis"].map((n) => seen[change][n].worst));
       expect(worst, change).toBeGreaterThan(5 * STEP);
     }
@@ -887,6 +956,100 @@ show(got)`);
     expect(seen).toEqual([UNAVAILABLE, UNAVAILABLE]);
   });
 
+  // Each of these makes the real library itself report the failure.
+  it.each([
+    ["the sound's copy to the model", "model.lib = Short('TfLiteTensorCopyFromBuffer')", undefined],
+    ["the score's copy from it", "model.lib = Short('TfLiteTensorCopyToBuffer')", undefined],
+    [
+      "the run of a model without memory",
+      "model.interpreter = model.lib.TfLiteInterpreterCreate(model.model, None)",
+      /^ERROR: Invoke called on model that is not ready\.\n$/,
+    ],
+  ])(
+    "when the TensorFlow Lite library refuses %s, a phrase gives no utterance, the buffers hold only zeros and feed() refuses; after stop() the next phrase is heard",
+    (_, breaks, errors) => {
+      const seen = real(
+        `
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+model, own = listener._wake._model, [listener._frames._frame, listener._ring._buffer, listener._utterance]
+class Short:
+    """The library, with one copy that gives it a byte too few."""
+    def __init__(self, name, lib=model.lib):
+        self._name, self._lib = name, lib
+    def __getattr__(self, name):
+        call = getattr(self._lib, name)
+        return call if name != self._name else lambda tensor, data, size: call(tensor, data, size - 1)
+heard = []
+def talk(after):
+    for at, block in enumerate(blocks(recording("hey-jarvis") + quiet(1))):
+        if at == after:
+            held.append(any(listener._ring._buffer))
+            exec(args[3])
+        heard.append(listener.feed(block))
+held, lib = [], model.lib
+errors = [refused(lambda: talk(20)), refused(lambda: listener.feed(bytes(960)))]
+zeros = [any(b) for b in own]
+model.lib = lib
+first = [u for u in heard if u]
+del heard[:]
+errors.append(refused(listener.stop))
+talk(-1)
+show([held, errors, zeros, len(first), len([u for u in heard if u])])`,
+        [breaks],
+        errors,
+      );
+      const error = [UNAVAILABLE, UNAVAILABLE];
+      expect(seen).toEqual([[true], [error, error, null], [false, false, false], 0, 1]);
+    },
+    30_000,
+  );
+
+  it("a model that the TensorFlow Lite library cannot read, an interpreter without a model and tensors that get no memory are refused", () => {
+    const own = ownLib();
+    writeFileSync(join(own, MODEL), "no model");
+    const seen = real(
+      `
+import ctypes, hashlib
+wake = ears.WakeWord(args[2])
+lib, interpreter = wake._model.lib, wake._model.interpreter
+wrong = (ctypes.c_int * 3)(1, 3, 41)
+assert lib.TfLiteInterpreterResizeInputTensor(interpreter, 0, wrong, 3) == 0
+ears.WAKE_MODEL_SHA256 = hashlib.sha256(b"no model").hexdigest()
+show([
+    refused(lambda: lib.TfLiteInterpreterCreate(None, None)),
+    refused(lambda: lib.TfLiteInterpreterAllocateTensors(interpreter)),
+    refused(lambda: ears.WakeWord(args[3])),
+])`,
+      [own],
+      /^ERROR: .*reshape\.cc.*\nERROR: Node number \d+ \(RESHAPE\) failed to prepare\.\n/,
+    );
+    expect(seen).toEqual(Array(3).fill([UNAVAILABLE, UNAVAILABLE]));
+  }, 30_000);
+
+  it("reset() checks the file that the package loads: the model's own, not the one that its name leads to since", () => {
+    const own = ownLib();
+    const model = join(own, MODEL);
+    const first = join(dirname(model), "first.tflite");
+    const second = join(dirname(model), "second.tflite");
+    renameSync(model, first);
+    cpSync(first, second);
+    symlinkSync(first, model);
+    const seen = real(
+      `
+import os
+sys.path.insert(0, args[3])
+wake = ears.WakeWord(args[3])
+good = refused(wake.reset)
+name, first, second = args[4:]
+os.remove(name)
+os.symlink(second, name)
+open(first, "ab").write(b"x")
+show([good, refused(wake.reset)])`,
+      [own, model, first, second],
+    );
+    expect(seen).toEqual([null, [UNAVAILABLE, UNAVAILABLE]]);
+  }, 30_000);
+
   it("WakeWord refuses a model whose tensors differ from the recorded ones in any value", () => {
     const seen = real(`
 def other(name, at, value):
@@ -951,14 +1114,27 @@ show([plain, paused, uneven * 7 // 480, middle, same, [len(v) for v in before], 
     expect(rest).toEqual([[true, false], true, [960], true, false, ["CPUExecutionProvider"], 1, 1]);
   });
 
-  it("EndOfSpeech refuses a model that is missing or has one more byte", () => {
-    const other = join(folder(), "silero_vad.onnx");
-    writeFileSync(other, Buffer.concat([readFileSync(silero), Buffer.from("x")]));
-    const seen = real(
-      `show([refused(lambda: ears.EndOfSpeech(p)) for p in (args[3], args[3] + ".missing", args[1])])`,
-      [other],
-    );
-    expect(seen).toEqual([[UNAVAILABLE, UNAVAILABLE], [UNAVAILABLE, UNAVAILABLE], null]);
+  it("EndOfSpeech refuses a model that is missing, and the real one when another sha256 is expected, before it makes a session; with the recorded sha256 it takes it", () => {
+    const seen = real(`
+import onnxruntime
+sessions, make = [], onnxruntime.InferenceSession
+def noted(*model, **options):
+    sessions.append(len(model[0]))
+    return make(*model, **options)
+onnxruntime.InferenceSession = noted
+def refusal(path, sha256):
+    good, ears.SPEECH_MODEL_SHA256 = ears.SPEECH_MODEL_SHA256, sha256
+    got = refused(lambda: ears.EndOfSpeech(path))
+    ears.SPEECH_MODEL_SHA256 = good
+    return [got, len(sessions)]
+pin = ears.SPEECH_MODEL_SHA256
+show([refusal(args[1] + ".missing", pin), refusal(args[1], "0" * 64), refusal(args[1], pin)])`);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([
+      [error, 0],
+      [error, 0],
+      [null, 1],
+    ]);
   });
 
   it("the first recording in quiet noise gives one utterance from before the phrase to after the question, the second gives none; from ears.py's load on Python starts no thread, opens no file for writing, and loads the named packages and the one library", () => {
@@ -1011,6 +1187,33 @@ errors += [refused(lambda: feed(quiet(4))), refused(listener.stop)]
 show([errors, feed(quiet(4)), len(feed(recording("hey-jarvis") + quiet(4)))])`);
     const error = [UNAVAILABLE, UNAVAILABLE];
     expect(seen).toEqual([[error, error, error, null], [], 1]);
+  });
+
+  it("when onnxruntime refuses the last frame at 15 s, the utterance is counted once as dropped and the listener's buffers hold only zeros; after stop() the next utterance comes", () => {
+    const seen = real(`
+phrase = recording("hey-jarvis")
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+own = [listener._frames._frame, listener._ring._buffer, listener._utterance]
+def talk():
+    for block in blocks(phrase + phrase[96000:] * 15, 480):
+        if listener._limit and listener._length + ears.FRAME_BYTES == listener._limit:
+            held.append([any(b) for b in own])
+            listener._end_of_speech._h = np.zeros((1, 1, 1), np.float32)
+        listener.feed(block)
+held = []
+errors = [refused(talk), refused(lambda: listener.feed(bytes(960)))]
+left = [any(b) for b in own]
+dropped = [listener.too_long, refused(listener.stop), listener.too_long]
+after = [u for u in map(listener.feed, blocks(phrase + quiet(1))) if u is not None]
+show([held, errors, left, dropped, len(after)])`);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([
+      [[true, true, true]],
+      [error, error],
+      [false, false, false],
+      [1, null, 1],
+      1,
+    ]);
   });
 
   it("a pause of 1.0 s or 2.5 s after the name does not end the utterance before the question, and the name alone gives one that ends about 3.0 s after it", () => {

@@ -60,7 +60,8 @@ function python(): string {
 // that writes "tempfile-called" to stderr and raises, after putting
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
-// a module, sets its synthesis deadline (seconds) and calls its main.
+// a module, sets its synthesis deadline (seconds) and calls its main. With
+// $RV_TEST_SAY_LOG_FAILS, stderr refuses each log line about a say.
 const GUARD = `
 import importlib.util, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
@@ -75,11 +76,21 @@ if os.environ.get("RV_TEST_SYS_PATH"):
 for name in filter(None, os.environ.get("RV_TEST_PREIMPORT", "").split(",")):
     __import__(name)
 sys.argv = sys.argv[1:]
-if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_SAY_LOG_FAILS"):
     spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
     sidecar = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sidecar)
-    sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
+    if os.environ.get("RV_TEST_SAY_LOG_FAILS"):
+        class Refusing:
+            def write(self, text):
+                if text.startswith("reachy-voice: say."):
+                    raise OSError("refused")
+                sys.__stderr__.write(text)
+            def flush(self):
+                sys.__stderr__.flush()
+        sys.stderr = Refusing()
+    if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+        sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
@@ -694,8 +705,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
   );
 });
 
-describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", () => {
-  it("a spoken line sends started then ended, for this say's id, and nothing else", async () => {
+describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say with a valid id", () => {
+  it("a spoken line sends started then ended, for this say's id", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -782,7 +793,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     );
   }, 30_000);
 
-  it("a playback failure sends started then failed", async () => {
+  it("a write that fails sends started then failed", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
@@ -805,6 +816,74 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
       `say.play_failed error=PortAudioError playback=${digest("play_write")}`,
     );
   }, 30_000);
+
+  it.each(["stop", "close"])(
+    "a %s() that reports an error after the write sends started then failed; close() is called, and no say.spoken names the line",
+    async (call) => {
+      const inst = install();
+      const sc = start(inst);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, `${call}-fails`);
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock, true);
+      try {
+        say(conn, "hello", "play_end");
+        await waitFor(() => playback(lines).length > 1, "the two lines");
+        rmSync(marker);
+        // The next line comes after everything that the failed one sent.
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_end", phase: "started" },
+        { playbackId: "play_end", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      const tag = digest("play_end");
+      expect(sc.log()).toContain(`say.play_failed error=PortAudioError playback=${tag}`);
+      expect(sc.log()).not.toContain(`say.spoken playback=${tag}`);
+      // After the startup check's open and close: this say's stream.
+      const events = outputEvents(sc.log()).slice(2, 6);
+      expect(events.map(({ event }) => event)).toEqual(["open", "write", "stop", "close"]);
+    },
+    30_000,
+  );
+
+  it.each([
+    ["spoken", "hello", null, ["started", "ended"]],
+    ["failed at the write", "hello", "write-fails", ["started", "failed"]],
+    ["refused", "\ud800", null, ["failed"]],
+  ])(
+    "a say that is %s sends its lines also when its log line cannot be written, and the next one plays",
+    async (_name, text, fails, phases) => {
+      const inst = install();
+      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: "1" });
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, fails ?? "nothing-fails");
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock, true);
+      try {
+        say(conn, text, "play_unlogged");
+        await waitFor(() => playback(lines).length === phases.length, "its lines");
+        rmSync(marker);
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).at(-1)?.playbackId === "play_ok", "the next say");
+        await waitFor(() => playback(lines).at(-1)?.phase === "ended", "its end");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        ...phases.map((phase) => ({ playbackId: "play_unlogged", phase })),
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).not.toContain("reachy-voice: say.");
+    },
+    30_000,
+  );
 
   it("a muted say sends one failed", async () => {
     const inst = install();
@@ -854,6 +933,31 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     30_000,
   );
 
+  it("a text with half of a surrogate pair is refused with one failed; the next say, with a whole pair, plays", async () => {
+    const inst = install();
+    const sc = start(inst);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock, true);
+    // The first and the last of the high halves, and of the low ones.
+    const halves = ["\ud800", "\udbff after", "before \udc00", "\udfff"];
+    try {
+      for (const [i, text] of halves.entries()) say(conn, text, `play_half${i}`);
+      // Beside the pair: the characters just before and just after the halves.
+      say(conn, "\ud7ff \ud83d\ude00 \ue000", "play_whole");
+      await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the whole pair");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      ...halves.map((_, i) => ({ playbackId: `play_half${i}`, phase: "failed" })),
+      { playbackId: "play_whole", phase: "started" },
+      { playbackId: "play_whole", phase: "ended" },
+    ]);
+    for (const i of halves.keys()) {
+      expect(sc.log()).toContain(`say.refused playback=${digest(`play_half${i}`)} reason=text`);
+    }
+  }, 30_000);
+
   it("a say without a valid id is refused and sends no playback line", async () => {
     const inst = install();
     const sc = start(inst);
@@ -896,7 +1000,7 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports each say's playback", 
     );
   }, 30_000);
 
-  it("without capture no playback line goes out on any way out of speak", async () => {
+  it("without capture a say sends no playback line: spoken, failed in synthesis, silent, refused, or failed at the write", async () => {
     const inst = install();
     const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");

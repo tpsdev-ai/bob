@@ -10,7 +10,8 @@ Ears takes the device's sound in blocks and gives back one utterance at a time:
 
 Sound is 16-bit little-endian PCM with one channel, in bytes or a bytearray;
 Ears.feed also takes a buffer of samples. The classes start no Python thread, log
-and print nothing and write no file. They load nothing for sound devices: from
+and print nothing and write no file; the TensorFlow Lite library can write a line of
+its own to stderr when it refuses a call. They load nothing for sound devices: from
 the lib folder only numpy, onnxruntime and WAKE_PACKAGES, and through ctypes only
 WAKE_LIBRARY. Buffers of their own hold the sound that they keep between two
 calls, and those are overwritten where this file says so. What the packages keep,
@@ -67,7 +68,7 @@ PAUSE_END_FRAMES = 100  # 3.0 s without speech end one without
 REQUEST_FRAMES = 14
 
 # A file or package is missing, cannot be read or loaded, lies outside the lib
-# folder, or the file has another SHA-256; or a part's reset failed without a code.
+# folder, or the file has another SHA-256; or a part of Ears failed without a code.
 MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
 # The wake word model's tensors are not the recorded ones.
 WAKE_MODEL_MISMATCH = "VOICE_WAKE_MODEL_MISMATCH"
@@ -79,6 +80,11 @@ class EarsError(Exception):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+def code_of(err):
+    """The code of an EarsError, and MODEL_UNAVAILABLE for any other error."""
+    return err.code if isinstance(err, EarsError) else MODEL_UNAVAILABLE
 
 
 def wipe(buffer):
@@ -162,6 +168,31 @@ class Downsampler:
         self._seen = 0
 
 
+def status_ok(result, call, arguments):
+    """Refuses a status of the TensorFlow Lite library that is not its 0 for success."""
+    if result != 0:
+        raise EarsError(MODEL_UNAVAILABLE)
+    return result
+
+
+def pointer_ok(result, call, arguments):
+    """Refuses a null pointer of the TensorFlow Lite library."""
+    if not result:
+        raise EarsError(MODEL_UNAVAILABLE)
+    return result
+
+
+# The package does not look at what these calls of the library return. Each has its
+# check here; a model that could not be read makes no interpreter.
+WAKE_CALLS = {
+    "TfLiteInterpreterCreate": pointer_ok,
+    "TfLiteInterpreterAllocateTensors": status_ok,
+    "TfLiteTensorCopyFromBuffer": status_ok,
+    "TfLiteInterpreterInvoke": status_ok,
+    "TfLiteTensorCopyToBuffer": status_ok,
+}
+
+
 class WakeWord:
     """Hears "Hey Jarvis", with the library and the model in the install's lib folder.
     Both files are checked before the library is loaded."""
@@ -184,6 +215,11 @@ class WakeWord:
                 # The package's __del__ reads both, also when its constructor
                 # failed before it set them.
                 model = interpreter = None
+
+                def _load_model(self):
+                    for name, check in WAKE_CALLS.items():
+                        getattr(self.lib, name).errcheck = check
+                    super()._load_model()
 
             self._features = MicroWakeWordFeatures()
             self._model = Model(
@@ -236,9 +272,10 @@ class WakeWord:
 
     def reset(self):
         """Forgets the sound so far. The package reads the model's file again for
-        this, so the file is checked again."""
+        this, from the real path that it found at the start, so the file at that
+        path is checked again."""
         self._features.reset()
-        self._checked(WAKE_MODEL, WAKE_MODEL_SHA256)
+        checked_bytes(self._model.model_path, WAKE_MODEL_SHA256)
         self._model.reset()
 
 
@@ -345,24 +382,30 @@ class Ears:
         self._utterance = bytearray(MAX_UTTERANCE_BYTES)
         self._length = 0  # bytes of it in use while collecting
         self._limit = None  # the length at which it is dropped; None while waiting
-        self._failed = None  # the code of a reset that failed
+        self._failed = None  # the code of the part that failed first
 
     def feed(self, block_48k):
         """One contiguous block from the device, at most 500 ms. Returns None, or a
         finished utterance: a new bytearray that the caller owns and has to wipe.
-        When a reset failed, this raises an EarsError with its code until a stop()
-        raises none."""
+        When step() or reset() of a part fails, this overwrites the buffers of this
+        class and raises an EarsError with code_of() that failure; so does every
+        later call, until a stop() raises none."""
         if self._failed:
             raise EarsError(self._failed)
         block = memoryview(block_48k).cast("B")
-        if len(block) > MAX_BLOCK_BYTES:
-            raise ValueError("a block holds at most 500 ms")
+        if len(block) > MAX_BLOCK_BYTES or len(block) % SAMPLE_BYTES:
+            raise ValueError("a block holds whole samples, at most 500 ms")
         finished = None
-        for frame in self._frames.cut(self._downsampler.step(block)):
-            if self._limit is None:
-                self._listen(frame)
-            else:
-                finished = self._collect(frame) or finished
+        try:
+            for frame in self._frames.cut(self._downsampler.step(block)):
+                if self._limit is None:
+                    self._listen(frame)
+                else:
+                    finished = self._collect(frame) or finished
+        except Exception as err:  # the packages raise classes of their own
+            self._forget()
+            self._failed = code_of(err)
+            raise EarsError(self._failed) from None
         return finished
 
     def _listen(self, frame):
@@ -375,11 +418,14 @@ class Ears:
         end = self._length + len(frame)
         self._utterance[self._length : end] = frame
         self._length = end
-        finished = self._end_of_speech.step(frame)
-        if not finished:
-            if end < self._limit:
-                return None
-            self.too_long += 1
+        finished = False
+        try:
+            finished = self._end_of_speech.step(frame)
+        finally:  # an utterance at its limit counts also when step() failed
+            dropped = end >= self._limit and not finished
+            self.too_long += dropped
+        if not finished and not dropped:
+            return None
         self._reset(self._end_of_speech, self._wake)
         with memoryview(self._utterance) as view:
             utterance = bytearray(view[:end]) if finished else None
@@ -387,14 +433,14 @@ class Ears:
         return utterance
 
     def _reset(self, *parts):
-        """Resets every part, also after one that failed; raises the first error."""
+        """Attempts every reset and reports the first failure as an EarsError, using
+        MODEL_UNAVAILABLE when it has no code."""
         self._failed = None
         for part in parts:
             try:
                 part.reset()
-            except Exception as err:  # the packages raise classes of their own
-                code = err.code if isinstance(err, EarsError) else MODEL_UNAVAILABLE
-                self._failed = self._failed or code
+            except Exception as err:
+                self._failed = self._failed or code_of(err)
         if self._failed:
             raise EarsError(self._failed)
 

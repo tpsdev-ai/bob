@@ -26,11 +26,12 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
      For a `say` whose playbackId is valid, a capture-on connection sends
-     `playback` lines on it: `started` just before the sound goes out, then
-     exactly one `ended` (the output confirmed its end) or `failed`. A `say`
-     that never starts to sound (refused, muted, or an error before that) gets
-     its `failed` alone. A capture-off connection sends none, and there the next
-     command waits until the line has played. Logs keep a digest of the id.
+     `playback` lines on it: `started` before the first write to the output,
+     then one `ended` (the output stopped and closed without an error) or
+     `failed`; a line can fail then without having sounded. A `say` that is
+     refused, muted or fails before `started` gets its `failed` alone. A
+     capture-off connection sends none, and there the next command waits until
+     the line has played. Logs keep a digest of the id.
   4. with capture on, each change of the ears or the mute sends a health line,
      and each utterance that gave a text sends one `transcript` line.
 
@@ -49,7 +50,8 @@ Listening (capture on):
     the copies that Python and the packages make are not.
 
 Speech (local text-to-speech with Piper, played from memory):
-  - the text is validated again here (one line, 1-500 characters);
+  - the text is validated again here (one line, 1-500 characters, no half of a
+    surrogate pair);
   - Piper is the entry script at --piper, run as sys.executable -I <--piper>
     --model M with --work-dir as its HOME and working directory; it reads the
     text on stdin and writes raw s16le mono PCM to stdout;
@@ -111,6 +113,8 @@ PROFILE = "voice"  # the device profile: a speakerphone, no body (V1 drives only
 MAX_LINE_BYTES = 64 * 1024
 WAKE_NAME = re.compile(r"^[a-z]+(?:[ -][a-z]+)*$")
 PLAYBACK_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
+# Half of a surrogate pair: JSON can carry it, UTF-8 (Piper's stdin) cannot.
+LONE_SURROGATE = re.compile(r"[\ud800-\udfff]")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 TTS_DIR_PREFIX = "tts-"
 SYNTH_TIMEOUT_S = 30
@@ -152,10 +156,14 @@ PLAYBACK_UNCERTAIN = "VOICE_PLAYBACK_UNCERTAIN"
 
 
 def log(event, **fields):
-    """One content-free log line on stderr."""
+    """Tries to write one content-free log line to stderr. When stderr refuses it the
+    line is lost and the sidecar goes on: what bob is told does not depend on the log."""
     parts = [event] + [f"{k}={v}" for k, v in sorted(fields.items())]
-    sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
-    sys.stderr.flush()
+    try:
+        sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
+        sys.stderr.flush()
+    except OSError:
+        pass
 
 
 def digest(value):
@@ -259,7 +267,7 @@ class Mouth:
 
     def speak(self, text, playback_id, started):
         """Speaks one line and returns its last phase, `ended` or `failed`, with
-        CERTAIN, UNCERTAIN or STUCK. Calls started() just before the sound."""
+        CERTAIN, UNCERTAIN or STUCK. Calls started() before the first write."""
         tag = digest(playback_id)
 
         def failed(event, end=CERTAIN, **fields):
@@ -281,24 +289,25 @@ class Mouth:
         # Not a with-block: sounddevice's __enter__ starts the stream, and a
         # start that raises skips __exit__, which would leave the native stream
         # open. Once the stream is constructed, close() is called in every case,
-        # including after start() or write() raises.
+        # including after start(), write() or stop() raises. Both stop() and
+        # close() hide the output's errors unless told not to.
         end = CERTAIN
         try:
             stream = self.output.RawOutputStream(samplerate=self.rate, channels=1, dtype="int16")
             try:
                 stream.start()
-                started()
+                started()  # before the first write, which can fail
                 stream.write(pcm)
                 end = UNCERTAIN
-                stream.stop()  # plays out what the stream accepted
+                stream.stop(ignore_errors=False)  # plays out what the stream accepted
                 end = CERTAIN
             finally:
                 before_close, end = end, STUCK
-                stream.close()
+                stream.close(ignore_errors=False)
                 end = before_close
         except Exception as err:  # sounddevice raises PortAudioError and others
             return failed("say.play_failed", end, error=type(err).__name__)
-        # stop() returned and close() succeeded: the output confirmed its end.
+        # The output stopped and closed without an error.
         log("say.spoken", playback=tag)
         return "ended", end
 
@@ -422,7 +431,7 @@ class Speaker:
                 phase, end = self._mouth.speak(
                     text, playback_id, lambda: self._started(link, playback_id)
                 )
-            except Exception as err:  # text that is no UTF-8, for one
+            except Exception as err:  # whatever it is, the next line gets its turn
                 log("say.error", playback=digest(playback_id), error=type(err).__name__)
                 phase, end = "failed", CERTAIN
             self._spoken(link, playback_id, phase, end, time.monotonic())
@@ -1020,7 +1029,7 @@ class Sidecar:
     def _say(self, args):
         text = args.get("text")
         playback_id = args.get("playbackId")
-        # Read the id first: every refusal after this point reports failed.
+        # The id first: a say without a valid one sends no report.
         if not isinstance(playback_id, str) or not PLAYBACK_ID.match(playback_id):
             log("say.refused", reason="playbackId")
             return
@@ -1032,6 +1041,7 @@ class Sidecar:
             or not (1 <= len(text) <= MAX_TEXT_CHARS)
             or "\r" in text
             or "\n" in text
+            or LONE_SURROGATE.search(text)
         ):
             refused = "say.refused", {"reason": "text"}
         elif self.muted:

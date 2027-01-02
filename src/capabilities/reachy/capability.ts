@@ -144,9 +144,9 @@ export interface WireOptions {
   /** Echo-guard seams (tests): the say-match window and the playback estimate. */
   echoWindowMs?: number;
   playbackMs?: (text: string) => number;
-  /** bob#356 V2b: the time a `say` may take to reach `started` (the device
-   *  qualification replaces the default), and the margin on top of it and on
-   *  top of a line's estimate before its terminal is due. Test seams. */
+  /** bob#356 V2b: the time a `say` may take to reach `started`, and the margin
+   *  on top of it and on top of a line's estimate before its terminal is due.
+   *  Test seams. */
   synthesisAllowanceMs?: number;
   playbackMarginMs?: number;
   /** bob#479: the monotonic duration clock the echo window and the voice
@@ -168,12 +168,14 @@ export type DecisionSummary =
   | { kind: "refused"; action: string; reason: string };
 
 /** bob#356 V2b: the one `say` bob sent on the current connection and is waiting
- *  on. `started` is set when the sidecar reports it; the timer closes the link
- *  when the report it waits for does not arrive. */
+ *  on. `started` is set when the sidecar reports it. The next report is due by
+ *  `deadlineMs`, on the monotonic clock: the timer closes the link when none
+ *  came, and so does a report that comes later. */
 interface PendingPlayback {
   id: string;
   estimateMs: number;
   started: boolean;
+  deadlineMs: number;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -245,8 +247,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
   const echo = new EchoGuard(opts.echoWindowMs, opts.playbackMs);
   const voiceUtterances = new Map<string, { addressed: boolean }>();
   // bob#356 V2b: the ONE `say` bob sent on this connection and awaits a
-  // `playback` report for; a second line is refused until its terminal. A
-  // capture-off link keeps none (see `capture`).
+  // `playback` report for; no second line is sent meanwhile. A capture-off link
+  // keeps none (see `capture`).
   let pending: PendingPlayback | undefined;
   /** bob#356 V2b: whether this link takes the sidecar's playback reports. */
   const capture = opts.capture === true;
@@ -348,9 +350,10 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     return { kind: "refused", action, reason };
   }
 
-  /** Forget everything the last connection said, its turns in flight and its
-   *  pending `say`. The echo guard is the caller's: a new connection also
-   *  starts its wait. */
+  /** Forget what the last connection said, its pending `say`, and the addressed
+   *  assertions of its voice turns: one that runs already can go on, but without
+   *  the leave to speak that it had.
+   *  The echo guard is the caller's: a new connection also starts its wait. */
   function forgetConnection(): void {
     link.held = undefined;
     link.epoch++;
@@ -369,22 +372,23 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     pending = undefined;
   }
 
-  /** Arm the timer that closes the link when the pending say's next report
-   *  (`started`, then a terminal) does not arrive in time. */
-  function armPlayback(ms: number): ReturnType<typeof setTimeout> {
+  /** Start the wait for the pending say's next report (`started`, then a
+   *  terminal): its deadline, and the timer that closes the link. */
+  function armPlayback(ms: number): Pick<PendingPlayback, "deadlineMs" | "timer"> {
     const timer = setTimeout(() => {
       void linkRefused(["PLAYBACK_UNCONFIRMED"], "playback");
     }, ms);
     // A timer must never keep the process alive.
     timer.unref?.();
-    return timer;
+    return { deadlineMs: monotonic() + ms, timer };
   }
 
   /** bob#356 V2b: a `playback` line for the one say of this connection. A
    *  capture-off link sends none: one that comes all the same is dropped with a
    *  fixed log and changes nothing. A line for any other id, or a second
-   *  `started`, is malformed and moves nothing. A terminal before `started`
-   *  means the line was never confirmed: the link is refused. */
+   *  `started` in time, is malformed and moves nothing. A terminal before
+   *  `started`, or a report for this id after its deadline, does not confirm the
+   *  line: the link is refused. */
   function handlePlayback(playback: {
     playbackId: string;
     phase: PlaybackPhase;
@@ -396,12 +400,16 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     if (pending?.id !== playback.playbackId) {
       return malformed("a playback line for an id that is not pending");
     }
+    // On a busy event loop the report can come before the overdue timer runs.
+    if (monotonic() > pending.deadlineMs) {
+      return linkRefused(["PLAYBACK_UNCONFIRMED"], "playback");
+    }
     if (playback.phase === "started") {
       if (pending.started) return malformed("a second started for a pending say");
-      pending.started = true;
       clearTimeout(pending.timer);
       echo.playsUntil(pending.id, monotonic() + pending.estimateMs);
-      pending.timer = armPlayback(pending.estimateMs + playbackMarginMs);
+      const wait = armPlayback(pending.estimateMs + playbackMarginMs);
+      pending = { ...pending, started: true, ...wait };
       return { kind: "none" };
     }
     if (!pending.started) return linkRefused(["PLAYBACK_UNCONFIRMED"], "playback");
@@ -511,8 +519,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     // bob#356: no action leaves bob without a ready, unmuted link (bob mute,
     // the sidecar-reported mute, or an unknown/disconnected link — all muted).
     if (effectiveMuted()) return { kind: "drop" };
-    // A capture-on link takes ONE `say` at a time: while one waits for its
-    // playback report, new speech is refused with PLAYBACK_PENDING.
+    // A capture-on link takes ONE `say` at a time: speech that gets this far
+    // while one waits for its playback report is refused.
     const isSpeech = action === "say" || action === "ask";
     if (pending !== undefined && isSpeech) {
       return refuse(action, "PLAYBACK_PENDING: a say is waiting for its playback");
@@ -540,8 +548,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         orgEventRecordId(decision.orgEvent),
       );
     }
-    // Two calls can wait in the audit together: the pending say is checked
-    // again, and this one is refused rather than sent into the same link.
+    // Two calls can wait in the audit together: when the other one's say is
+    // pending by now, this one is refused rather than sent into the same link.
     if (pending !== undefined && isSpeech) {
       return refuse(
         decision.action,
@@ -568,7 +576,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           id: playbackId,
           estimateMs: (opts.playbackMs ?? estimatedPlaybackMs)(text),
           started: false,
-          timer: armPlayback(synthesisAllowanceMs + playbackMarginMs),
+          ...armPlayback(synthesisAllowanceMs + playbackMarginMs),
         };
       }
     }
@@ -578,8 +586,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
     try {
       await commands.send(cmd, playbackId !== undefined ? { ...args, playbackId } : args);
     } catch {
-      // The say never left: no report can arrive, so drop its pending entry
-      // and timer. Another action's failed send leaves a pending say alone.
+      // The send is not confirmed: this say's pending entry and timer go.
+      // Another action's failed send leaves a pending say alone.
       if (pending?.id === playbackId) clearPending();
       // bob#479: fixed text, never the send error's.
       log(`reachy: command '${decision.action}' admitted but the sidecar send failed`);
