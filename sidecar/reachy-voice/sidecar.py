@@ -693,8 +693,11 @@ class Hearing:
                 self._no_input("input.no_device", err)
         if self.device == before:
             return False
-        self.fault = None  # another try; prepare() says when there is no device
-        self.drop(retry=True)
+        self.drop()
+        # Another try, also when the old input did not close: open() disposes of its
+        # queue first, and prepare() loads failed ears again. It says when there is no
+        # device.
+        self.fault = None
         self.silent = CAPTURE_INCONCLUSIVE
         return True
 

@@ -712,18 +712,33 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     },
   );
 
-  it.concurrent("another device takes the place of this one, and the disposal of the old queue fails: the code, and the next configure opens the other one", async () => {
-    const sc = await room("plug()");
-    const b = await client(sc);
-    await b.take(1);
-    await disposalFails(sc);
-    await sc.run("gate.shut() or audio.unplug(7) or plug(8)");
-    await settled(sc);
-    expect(await b.take(1)).toEqual([MISSING]);
-    expect(await sc.run("it._hearing.is_open()")).toBe(false);
-    await b.configure(2);
-    expect(await b.take(1)).toEqual([SILENT]);
-  });
+  const SWITCHED = `plug(8, "another") or open(sys.argv[-1], "w").write("another")`;
+  it.concurrent.each([
+    ["takes its place", "the disposal", "audio.unplug(7) or plug(8)", disposalFails],
+    ["takes its place", "the ears' reset", "audio.unplug(7) or plug(8)", resetFails],
+    ["is in the record at a configure", "the disposal", SWITCHED, disposalFails],
+    ["is in the record at a configure", "the ears' reset", SWITCHED, resetFails],
+  ] as [string, string, string, (sc: Started) => Promise<unknown>][])(
+    "another device %s, and %s fails for the old input: the other one opens, and the program gets only its sound",
+    async (_, __, change, fails) => {
+      const sc = await room("plug()");
+      const b = await client(sc);
+      await b.take(1);
+      await sc.run("gate.shut() or say_aloud(1.0, end=False)");
+      await fails(sc);
+      await sc.run(change);
+      if (change === SWITCHED) {
+        await b.configure(2);
+        await until(() => sc.run(COMMAND), "the configure");
+      }
+      await settled(sc);
+      // For bob nothing changed, but for the configure's own line.
+      expect(b.seen.splice(0)).toEqual(change === SWITCHED ? [SILENT] : []);
+      const sound = await sc.run("say_aloud()");
+      expect(await b.take(2)).toEqual(["listening", TEXT]);
+      expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([sound]);
+    },
+  );
 
   const REPLACED = "audio.unplug(7) or plug(8)";
   it.concurrent.each([

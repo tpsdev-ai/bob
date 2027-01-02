@@ -715,12 +715,12 @@ With capture on the health line can have one of these codes (`ears.code`):
 
 | Code | What to do |
 | --- | --- |
-| `VOICE_DEVICE_UNAVAILABLE` | No input. The log's `input.` or `microphone.` line has the reason. Plugging it in again or a new `configure` tries again. |
-| `VOICE_MIC_PERMISSION_REQUIRED` | No consent. Allow the microphone for `voice-launcher` at the sidecar account's screen (step 7). Plugging it in again or a new `configure` tries again. |
+| `VOICE_DEVICE_UNAVAILABLE` | No input. The log's `input.` line has the reason. After you corrected it, a new `configure` tries again; so does a microphone that was gone and is back. With `microphone.not_loaded` in the log repeat step 3 and start the sidecar's job again. |
+| `VOICE_MIC_PERMISSION_REQUIRED` | No consent yet, or a refusal. Look whether macOS asks at the sidecar account's screen, or allow `voice-launcher` in its settings (step 7). After a refusal a new `configure` tries again. Where the account may not use microphones at all, lift that restriction first. |
 | `VOICE_CAPTURE_INCONCLUSIVE` | No sound yet: speak. If the code stays, look at the microphone's button and at the consent (step 7). |
 | `VOICE_MUTE_UNREADABLE` | The device's mute cannot be read or watched. Use another microphone. |
 | `VOICE_MODEL_UNAVAILABLE` | No speech-to-text, or no ears. With `ears.failed` in the log repeat step 3. Else run `--check`, and when it is green start the sidecar's job again. |
-| `VOICE_WAKE_MODEL_MISMATCH` | Another wake word model than the pinned one. Repeat step 3. |
+| `VOICE_WAKE_MODEL_MISMATCH` | The wake word model does not fit this sidecar. Repeat step 3. |
 | `VOICE_PLAYBACK_UNCERTAIN` | The output did not stop or close cleanly. Look at the output device; if the code stays, start the sidecar's job again. |
 
 The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
