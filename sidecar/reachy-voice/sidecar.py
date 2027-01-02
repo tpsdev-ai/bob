@@ -156,8 +156,9 @@ PLAYBACK_UNCERTAIN = "VOICE_PLAYBACK_UNCERTAIN"
 
 
 def log(event, **fields):
-    """Tries to write one content-free log line to stderr. Whatever goes wrong there,
-    the sidecar goes on, and the line can be missing or come late."""
+    """Tries to write one content-free log line to stderr. No stderr, or an error of
+    its write or flush, does not stop the sidecar; the line can be missing or come
+    late. A stream that blocks holds up what follows, a report too."""
     parts = [event] + [f"{k}={v}" for k, v in sorted(fields.items())]
     try:
         sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
