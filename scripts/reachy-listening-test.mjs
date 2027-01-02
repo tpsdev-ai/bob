@@ -13,7 +13,7 @@
 import { randomInt } from "node:crypto";
 import { writeSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { listeningTest } from "./lib/reachy-listening-test.mjs";
+import { listeningTest, printable } from "./lib/reachy-listening-test.mjs";
 
 const USAGE =
   "usage: node scripts/reachy-listening-test.mjs --socket <path> --wake-name <name> " +
@@ -50,12 +50,11 @@ function parseArgs(argv) {
 const write = (line) => {
   writeSync(1, `${line}\n`);
 };
-
 let args;
 try {
   args = parseArgs(process.argv.slice(2));
 } catch (err) {
-  write(`listening test: ${err.message}`);
+  write(`listening test: ${printable(err.message)}`);
   write(USAGE);
   process.exit(2);
 }
@@ -78,7 +77,7 @@ const expect = {
   sttModelSha256: args.sttModelSha256,
 };
 
-write(`listening test on ${args.socket} for the wake name ${args.wakeName}`);
+write(`listening test on ${printable(args.socket)} for the wake name ${printable(args.wakeName)}`);
 write("Press Enter alone to skip the step that runs; Ctrl-C ends the run.");
 
 let result;
@@ -89,9 +88,10 @@ try {
     only: args.only,
     lines,
     out: write,
+    showText: process.stdout.isTTY === true,
   });
 } catch (err) {
-  write(`listening test: ${err instanceof Error ? err.message : String(err)}`);
+  write(`listening test: ${printable(err instanceof Error ? err.message : String(err))}`);
   process.exit(1);
 }
 rl.close();

@@ -105,11 +105,11 @@ export async function startStub(
     commands: [],
     write: (obj) => {
       const last = sockets[sockets.length - 1];
-      if (last) last.write(line(obj));
+      if (last && !last.destroyed) last.write(line(obj));
     },
     writeAll: (objs) => {
       const last = sockets[sockets.length - 1];
-      if (last) last.write(objs.map((obj) => line(obj)).join(""));
+      if (last && !last.destroyed) last.write(objs.map((obj) => line(obj)).join(""));
     },
     close: () => {
       const last = sockets[sockets.length - 1];
@@ -181,6 +181,7 @@ export async function runListening(
     lines?: AsyncIterable<string>;
     limits?: Record<string, number>;
     now?: () => number;
+    showText?: boolean;
     onOut?: (text: string) => void;
   } = {},
 ) {
@@ -196,6 +197,8 @@ export async function runListening(
     },
     limits: { ...TEST_LIMITS, ...(opts.limits ?? {}) },
     now: opts.now,
+    // The collector stands in for a terminal, unless a case says otherwise.
+    showText: opts.showText ?? true,
   });
   return { ...result, out, text: out.join("\n") };
 }
@@ -1064,5 +1067,120 @@ describe("bob#356 — bob's limits for a playback", () => {
       );
     }
     expect(result.exit).toBe(expected === "ok" ? 0 : 1);
+  });
+});
+
+const baseArgs = (socket: string) => [
+  "--socket",
+  socket,
+  "--wake-name",
+  "jarvis",
+  "--version",
+  TEST_SIDECAR_VERSION,
+  "--wake-model-sha256",
+  TEST_WAKE_PIN,
+  "--stt-model-sha256",
+  TEST_STT_PIN,
+];
+
+/** A stand-in that answers the handshake and then sends one transcript every
+ *  20 ms for a second and a half, so every prompt of `phrase` is answered. */
+async function talkingStub(text: string): Promise<Stub> {
+  return startStub((cmd, s) => {
+    if (cmd.command !== "configure") return;
+    const args = cmd.args as Record<string, unknown>;
+    s.write(healthLine({ generation: args.generation, wakeName: args.wakeName }));
+    for (let i = 0; i < 25; i++) {
+      setTimeout(() => s.write(transcript(text)), 20 * (i + 1));
+    }
+  });
+}
+
+describe("bob#356 — the words of a transcript only on a terminal", () => {
+  const SENTINEL = "the-words-of-the-person";
+
+  it("shows the words in the library only when it is asked to", async () => {
+    const stub = await talkingStub(`Hey jarvis, ${SENTINEL}`);
+    const hidden: string[] = [];
+    const shown: string[] = [];
+    const run = (out: string[], extra: Record<string, unknown>) =>
+      listeningTest({
+        socket: stub.path,
+        expect: TEST_EXPECT,
+        only: ["phrase"],
+        lines: noLines(),
+        out: (text: string) => out.push(text),
+        limits: TEST_LIMITS,
+        ...extra,
+      });
+    await run(hidden, {});
+    expect(hidden.some((line) => line.includes(SENTINEL))).toBe(false);
+    expect(hidden.some((line) => line.includes("characters, shown only on a terminal"))).toBe(true);
+    await run(shown, { showText: true });
+    expect(shown.some((line) => line.includes(SENTINEL))).toBe(true);
+  });
+
+  it("keeps a transcript out of a pipe", async () => {
+    const stub = await talkingStub(`Hey jarvis, ${SENTINEL}`);
+    const proc = Bun.spawn(["node", COMMAND, ...baseArgs(stub.path), "--only", "phrase"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const code = await proc.exited;
+    const text =
+      (await new Response(proc.stdout).text()) + (await new Response(proc.stderr).text());
+    expect(code).toBe(0);
+    expect(text).not.toContain(SENTINEL);
+    expect(text).toContain("characters, shown only on a terminal");
+  }, 20_000);
+
+  it("shows a transcript on a real terminal", async () => {
+    const stub = await talkingStub(`Hey jarvis, ${SENTINEL}`);
+    const proc = Bun.spawn(
+      [
+        "python3",
+        "-c",
+        "import pty, sys\nsys.exit(pty.spawn(sys.argv[1:]))",
+        "node",
+        COMMAND,
+        ...baseArgs(stub.path),
+        "--only",
+        "phrase",
+      ],
+      { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    );
+    const code = await proc.exited;
+    const text =
+      (await new Response(proc.stdout).text()) + (await new Response(proc.stderr).text());
+    expect(code).toBe(0);
+    expect(text).toContain(SENTINEL);
+  }, 20_000);
+
+  it("prints no escape character that was typed as an argument", async () => {
+    const stub = await startStub(() => {});
+    const unknown = Bun.spawn(["node", COMMAND, ...baseArgs(stub.path), "\u001b[31m--bogus"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const unknownCode = await unknown.exited;
+    const unknownText =
+      (await new Response(unknown.stdout).text()) + (await new Response(unknown.stderr).text());
+    expect(unknownCode).toBe(2);
+    expect(unknownText).toContain("--bogus");
+    expect(unknownText).not.toContain("\u001b");
+
+    const bannerArgs = baseArgs("/tmp/\u001b[31mno-such-socket.sock");
+    const banner = Bun.spawn(["node", COMMAND, ...bannerArgs, "--only", "listening"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const bannerCode = await banner.exited;
+    const bannerText = await new Response(banner.stdout).text();
+    expect(bannerCode).toBe(1);
+    expect(bannerText).toContain("for the wake name jarvis");
+    expect(bannerText).not.toContain("\u001b");
   });
 });

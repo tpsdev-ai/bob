@@ -220,7 +220,7 @@ class FatalRun extends Error {
 }
 
 /** A transcript is printed as one line; control characters are not printed. */
-function printable(text) {
+export function printable(text) {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
 }
 
@@ -253,7 +253,7 @@ async function settle() {
 
 /** The state each step shares: the expected handshake, the limits, the output,
  *  and a take that stops waiting when the person asks to skip. */
-function stepContext({ expect, lim, write, stream, skip, health, send, now }) {
+function stepContext({ expect, lim, write, stream, skip, health, send, now, showText }) {
   return {
     expect,
     lim,
@@ -298,8 +298,14 @@ function stepContext({ expect, lim, write, stream, skip, health, send, now }) {
     fatal(reason) {
       return new FatalRun(reason);
     },
+    /** A transcript, or how long it is: the words only on a terminal. */
     transcript(text) {
-      write(`heard: ${printable(text)}`);
+      write(`heard: ${showText ? printable(text) : `${text.length} characters, shown only on a terminal`}`);
+    },
+    /** What came after the name, or how long it is. */
+    after(text) {
+      if (text === undefined) return "(nothing)";
+      return showText ? printable(text) : `${text.length} characters, shown only on a terminal`;
     },
   };
 }
@@ -388,7 +394,7 @@ async function onePhrase(ctx, label, ms) {
   ctx.transcript(got.transcript);
   const after = afterName(got.transcript, ctx.expect.wakeName);
   const heard = saysSomething(after);
-  ctx.write(`after: ${heard ? printable(after) : "(nothing)"}`);
+  ctx.write(`after: ${ctx.after(heard ? after : undefined)}`);
   return { heard };
 }
 
@@ -753,7 +759,7 @@ async function handshake({ client, stream, expect, lim, now }) {
  * what the person types (Enter alone asks for a skip), `out` takes one line of
  * terminal output, `limits` replaces any wait. Returns `{ exit, rows }`.
  */
-export async function listeningTest({ socket, expect, only, lines, out, limits, now } = {}) {
+export async function listeningTest({ socket, expect, only, lines, out, limits, now, showText } = {}) {
   const clock = now ?? nowMs;
   const names = STEPS.map((step) => step.name);
   const unknown = (only ?? []).find((name) => !names.includes(name));
@@ -820,6 +826,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits, 
             health: opened.health,
             send: (command, args) => client.send(command, args),
             now: clock,
+            showText: showText === true,
           }),
         );
       } catch (err) {
