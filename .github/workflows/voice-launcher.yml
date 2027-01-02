@@ -144,6 +144,7 @@ jobs:
             test/capabilities/reachy/voice-ram-playback-356.test.ts \
             test/capabilities/reachy/voice-real-packages-356.test.ts \
             test/capabilities/reachy/voice-ears-python-356.test.ts \
+            test/capabilities/reachy/voice-microphone-356.test.ts \
             test/capabilities/reachy/runbook-install.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"

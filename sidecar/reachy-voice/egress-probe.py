@@ -9,7 +9,8 @@
 # register has no working control and proves nothing, so the proofs exclude it.
 # Prints one JSON object: {probe: {"ok": bool, "err": str}}. TCP/UDP probes
 # target loopback; UNIX probes target named socket paths. Mach probes only
-# LOOK UP a service name.
+# LOOK UP a service name, and the microphone probe only asks whether the sandbox
+# allows one.
 import ctypes
 import json
 import os
@@ -74,6 +75,15 @@ def mach(name):
         raise PermissionError(f"bootstrap_look_up rc={rc}")
 
 
+def microphone():
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    answer = libc.sandbox_check(os.getpid(), b"device-microphone", 0)
+    if answer == 1:
+        raise PermissionError("device-microphone")
+    if answer != 0:
+        raise RuntimeError(f"sandbox_check gave {answer}")  # no answer, so no denial
+
+
 def child_connect(port):
     code = (
         "import socket,sys\n"
@@ -119,6 +129,8 @@ if "mdns" in spec:
     record("mdns", lambda: unix(spec["mdns"]))
 for name in spec.get("mach", []):
     record(f"mach:{name}", lambda n=name: mach(n))
+if "microphone" in spec:
+    record("microphone", microphone)
 if "childTcp4" in spec:
     record("childTcp4", lambda: child_connect(spec["childTcp4"]))
 if "exec" in spec:

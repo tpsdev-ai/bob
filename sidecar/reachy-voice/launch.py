@@ -8,8 +8,9 @@ operator do that; nothing here bootstraps it); it is led by the signed voice-lau
 (bob#356 V2b 1a). With --stt it prints the speech-to-text job's definition, for
 the same domain: launchd holds its socket and starts stt.c's program for each
 connection. With --check, run as root, it verifies both deployed jobs, the
-launcher, the speech-to-text program, its model and its socket, and the domains
-launchd loaded the two labels in. It never bootstraps or installs anything.
+launcher, the speech-to-text program, its model and its socket, the microphone's
+record when there is one, and the domains launchd loaded the two labels in. It
+never bootstraps or installs anything.
 """
 
 import datetime
@@ -44,6 +45,10 @@ STT_PROGRAM = "/usr/local/libexec/bob/stt/reachy-stt"
 STT_RECORD = "/usr/local/libexec/bob/stt/reachy-stt.record"
 STT_MODEL = "/usr/local/libexec/bob/stt/ggml-small.en.bin"
 STT_MODEL_SHA256 = "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
+# The microphone's record: one line, the UID of its CoreAudio device
+# (microphone.py). The command names it whether or not it is there; RUNBOOK
+# step 5 writes it.
+MICROPHONE_RECORD = "/usr/local/libexec/bob/reachy-voice/microphone.record"
 # The Apple Team ID of the launcher's Developer ID certificate (its subject
 # OU), read by build-voice-launcher.sh too. Empty until the certificate is
 # imported: Developer ID mode refuses while it is not ten digits or capitals.
@@ -51,12 +56,12 @@ TEAM_ID = ""
 CODESIGN = "/usr/bin/codesign"
 LIPO = "/usr/bin/lipo"
 OTOOL = "/usr/bin/otool"
-# How the RUNBOOK installs the launcher, the speech-to-text program and its
-# model: root:wheel, so that no account but root can rewrite them, and the two
-# programs executable by the sidecar account.
+# How the RUNBOOK installs the launcher, the speech-to-text program, its model
+# and the microphone's record: root:wheel, for no other account to write, and the
+# two programs executable by the sidecar account.
 INSTALL_OWNER = 0
 PROGRAM_MODE = 0o755
-MODEL_MODE = 0o644
+FILE_MODE = 0o644
 # launchd loads the plists here for the system domain and for every GUI user.
 FORBIDDEN_DIRECTORIES = ("/Library/LaunchDaemons", "/Library/LaunchAgents")
 SIDECAR_USER = "jarvis-sidecar"
@@ -82,6 +87,7 @@ DEVELOPER_ID_RECORD = re.compile(
     r"notafter=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n?"
 )
 STT_BUILD_RECORD = re.compile(r"commit=([0-9a-f]{40})\nsha256=([0-9a-f]{64})\n?")
+MICROPHONE_UID = re.compile(r"([^\x00-\x1f\x7f]+)\n?")  # as RECORD in microphone.py
 # A library in `otool -L`: one tab, its name as the program holds it, its versions.
 LIBRARY_LINE = re.compile(r"\t(.*) \(compatibility version .*\)")
 
@@ -102,10 +108,10 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def read_record(path):
-    """An install record's text; empty when it cannot be read as ASCII."""
+def read_record(path, encoding="ascii"):
+    """An install record's text; empty when it cannot be read in this encoding."""
     try:
-        with open(path, encoding="ascii") as source:
+        with open(path, encoding=encoding) as source:
             return source.read()
     except (OSError, ValueError):
         return ""
@@ -236,6 +242,7 @@ def launch_spec():
     model = real(piper + "/voice.onnx")
     model_sha = file_sha256(model)
     stt_sock, stt_model = stt_socket(), real(STT_MODEL)
+    microphone = real(MICROPHONE_RECORD)
     args = [LAUNCHER, "/usr/bin/sandbox-exec", "-f", real(install + "/reachy-voice.sb")]
     for name, value in [
         ("PYTHON_PREFIX", prefix),
@@ -245,6 +252,7 @@ def launch_spec():
         ("SOCKET", socket),
         ("STT_SOCKET", stt_sock),
         ("STT_MODEL", stt_model),
+        ("MICROPHONE", microphone),
     ]:
         args.extend(["-D", name + "=" + value])
     args.extend([
@@ -254,6 +262,7 @@ def launch_spec():
         "--piper-model-sha256", model_sha,
         "--device-mute", "absent", "--socket-mode", "0660",
         "--stt-socket", stt_sock, "--stt-model", stt_model,
+        "--microphone", microphone,
     ])
     return {
         "Label": LABEL,
@@ -473,7 +482,7 @@ def check_stt_job(path):
         )
     check_stt_build()
     check_place(
-        STT_MODEL, stat.S_ISREG, INSTALL_OWNER, MODEL_MODE,
+        STT_MODEL, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
         ("LAUNCH_STT_MODEL_PATH", "LAUNCH_STT_MODEL_MODE"),
         "install it root:wheel mode 0644 (RUNBOOK step 3)",
     )
@@ -493,6 +502,32 @@ def check_stt_socket(uid):
         ("LAUNCH_STT_SOCKET_PATH", "LAUNCH_STT_SOCKET_MODE"),
         "boot " + STT_LABEL + " out and bootstrap it again (RUNBOOK step 5)",
     )
+
+
+def check_microphone():
+    """The UID in the microphone's record, or None when there is no record."""
+    try:
+        links = os.lstat(MICROPHONE_RECORD).st_nlink
+    except FileNotFoundError:
+        return None
+    except OSError:
+        links = 0  # check_place refuses it
+    check_place(
+        MICROPHONE_RECORD, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
+        ("LAUNCH_MICROPHONE_PATH", "LAUNCH_MICROPHONE_MODE"),
+        "write it root:wheel mode 0644 (RUNBOOK step 5)",
+    )
+    if links != 1:
+        raise LaunchCheckError(
+            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 5)"
+        )
+    uid = MICROPHONE_UID.fullmatch(read_record(MICROPHONE_RECORD, "utf-8"))
+    if uid is None:
+        raise LaunchCheckError(
+            "LAUNCH_MICROPHONE_RECORD",
+            MICROPHONE_RECORD + " must hold one line, the uid that microphone.py --list prints (RUNBOOK step 5)",
+        )
+    return uid.group(1)
 
 
 def run_launchctl(args):
@@ -645,6 +680,7 @@ def main(argv):
                 )
             interpreter = check_job(PLIST)
             stt = check_stt_job(STT_PLIST)
+            microphone = check_microphone()
             uid = sidecar_uid()
             absent, launcher = check_both_loaded(uid, directory_uids()), launcher_audit()
             if absent:  # the last refusal: the RUNBOOK's step 5 bootstraps what it names
@@ -654,7 +690,14 @@ def main(argv):
                     "RUNBOOK step 5",
                 )
             json.dump(
-                {"interpreter": interpreter, "domain": "gui/%d" % uid, "launcher": launcher, "stt": stt}, sys.stdout
+                {
+                    "interpreter": interpreter,
+                    "domain": "gui/%d" % uid,
+                    "launcher": launcher,
+                    "stt": stt,
+                    "microphone": microphone,
+                },
+                sys.stdout,
             )
         elif not argv:
             json.dump(launch_spec(), sys.stdout)

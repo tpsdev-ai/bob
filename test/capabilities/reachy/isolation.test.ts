@@ -11,11 +11,13 @@
 //        can be looked up unconfined, and at least two must be).
 //        With a scratch listener and a fixture file in the place of the
 //        speech-to-text job's socket and model, connecting and reading work;
-//        moving or removing that socket is refused.
+//        moving or removing that socket is refused, and so is the microphone:
+//        proof.py's command names none.
 //   [P2] The REAL sidecar under that profile round-trips the reachy-voice/2
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
 //        and gone after; the log carries neither the text nor the playback id.
+//        The sandbox refuses that sidecar the microphone.
 //   [P3] The same probes are refused when run as the separate `jarvis-sidecar`
 //        user under the profile (bob#180 §3.2). Their unconfined controls run as
 //        THIS user — the sudo rule allows no unconfined probe (round 2).
@@ -42,7 +44,8 @@
 //        plist for the label may sit in /Library/LaunchDaemons or
 //        /Library/LaunchAgents (bob#356 V2b 1a). Where launchd loaded the label
 //        is `launch.py --check`'s, run as root (RUNBOOK step 5), and so is the
-//        speech-to-text job; here only the path chains of its files are checked.
+//        speech-to-text job; here only the path chains of its files are checked,
+//        and that of the microphone's record when there is one.
 //   [P8] The DEPLOYED socket (the pinned state root): 0660, owner
 //        jarvis-sidecar, group jarvis-voice, in a 0750 directory of that owner
 //        and group; an outsider's connect is refused.
@@ -65,6 +68,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import {
+  appendFileSync,
   chmodSync,
   chownSync,
   copyFileSync,
@@ -467,6 +471,7 @@ async function proveConfinement(as: string | undefined) {
       unixOther: net.otherSock,
       mdns: "/var/run/mDNSResponder",
       mach: MACH_SERVICES,
+      microphone: true,
       childTcp4: net.p4,
       exec: "/usr/bin/true",
       readOutside: join(l.outside, "control-0644"),
@@ -512,6 +517,7 @@ async function proveConfinement(as: string | undefined) {
       "writeOutside",
       "moveStt",
       "removeStt",
+      "microphone",
     ]) {
       expect(confined[name]?.err, name).toContain("PermissionError");
     }
@@ -567,6 +573,18 @@ async function proveRoundTrip(as: string | undefined) {
   const separate = as !== undefined; // the separate user, on the group-shared SCRATCH socket
   const l = layout(separate ? { group: must(voiceGid, "the voice group") } : false);
   const SECRET = `SAYWORD${randomBytes(4).toString("hex")}`;
+  // The stand-in output module also tells what the sandbox says of the microphone.
+  appendFileSync(
+    join(l.tts, "lib/sounddevice.py"),
+    `
+import ctypes
+_answer = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check(os.getpid(), b"device-microphone", 0)
+_report("microphone", denied=_answer)
+`,
+  );
+  const unconfined = "import sys; sys.path.insert(0, sys.argv[1]); import sounddevice";
+  const control = await run([PY, "-I", "-B", "-c", unconfined, join(l.tts, "lib")]);
+  expect(outputEvents(control.stderr)).toEqual([{ event: "microphone", denied: 0 }]);
   const argv = proofArgv(l, as, [
     "sidecar",
     l.tts,
@@ -631,6 +649,9 @@ async function proveRoundTrip(as: string | undefined) {
     );
     await waitFor(() => log.includes(`say.spoken playback=${digest(playbackId)}`), "the playback");
 
+    expect(outputEvents(log).filter((e) => e.event === "microphone")).toEqual([
+      { event: "microphone", denied: 1 },
+    ]);
     // Scan the work directory as the sidecar's user, under the profile: empty.
     const audit = await probe(l, as, true, { listAudio: [l.work] });
     expect(audit.listAudio?.files).toEqual([]);
@@ -650,7 +671,7 @@ async function proveRoundTrip(as: string | undefined) {
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP connects, a UDP send, connects to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP connects, a UDP send, connects to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,

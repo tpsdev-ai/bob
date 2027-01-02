@@ -21,6 +21,7 @@ export function assertConfinementProbeKeys(control: object, confined: object): v
     "unixOther",
     "mdns",
     ...MACH_SERVICES.map((name) => `mach:${name}`),
+    "microphone",
     "childTcp4",
     "exec",
     "readOutside",

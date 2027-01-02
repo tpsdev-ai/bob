@@ -230,12 +230,12 @@ export const OVERSIZED_LINE: unique symbol = Symbol("reachy.oversized-line");
 export const UNRECOGNISED_LINE_REASON =
   "unrecognised line type (not transcript, proposal, presence, playback or health)";
 
-/** The phases a playback line may carry (bob#356 V2b). The sidecar tries to
- *  send them for a say with a valid id on a capture-on link, as long as the
- *  connection stands: `started` before the first write to the output, and then
- *  one `ended`, `failed` or `cancelled`. A line can fail after `started`
- *  without having sounded; one that fails before it gets its `failed` alone.
- *  The sidecar does not send `cancelled` yet. */
+/** The phases a playback line may carry (bob#356 V2b). The sidecar queues them
+ *  for a say with a valid id while its link has capture on: `started` (the
+ *  speaker tells the loop right before it tries the first write), and then one
+ *  `ended`, `failed` or `cancelled`. A line can fail after `started` without
+ *  having sounded; one that fails before it gets its `failed` alone. The
+ *  sidecar does not send `cancelled` yet. */
 export const PLAYBACK_PHASES = ["started", "ended", "failed", "cancelled"] as const;
 export type PlaybackPhase = (typeof PLAYBACK_PHASES)[number];
 
