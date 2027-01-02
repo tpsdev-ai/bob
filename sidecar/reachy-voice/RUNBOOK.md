@@ -677,7 +677,7 @@ executed or times out.
 | `LAUNCH_STT_PROGRAM_RECORD`, `LAUNCH_STT_PROGRAM_HASH` | a record not in the form of `build-stt.sh`'s `commit=` and `sha256=` lines; a program whose sha256 is not the recorded one (the commit is printed, not compared) |
 | `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for which `lipo -archs` fails or prints anything but `arm64`; a program that names a library outside `/System/Library` and `/usr/lib`, or for which `otool` lists none |
 | `LAUNCH_STT_MODEL_HASH` | a model whose sha256 is not the one pinned in `launch.py` |
-| `LAUNCH_MICROPHONE_PATH`, `LAUNCH_MICROPHONE_MODE`, `LAUNCH_MICROPHONE_RECORD` | a microphone's record that is no regular file at its pinned path, is behind a link or has a second hard link; one not owned by root or not mode exactly 0644; one that is not one line of text, or has an ASCII control character. No record is no refusal |
+| `LAUNCH_MICROPHONE_PATH`, `LAUNCH_MICROPHONE_MODE`, `LAUNCH_MICROPHONE_RECORD` | a microphone's record that is no regular file at its pinned path, is behind a link or has a second hard link; one not owned by root or not mode exactly 0644; one that is not one line of text, or has an ASCII control character before its line end. No record is no refusal |
 | `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, or a part of that path that cannot be inspected, loaded or not; with the speech-to-text job loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal, with each such label), in more than one, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
@@ -721,7 +721,7 @@ With capture on the health line can have one of these codes (`ears.code`):
 | Code | What to do |
 | --- | --- |
 | `VOICE_DEVICE_UNAVAILABLE` | No input. With `microphone.not_loaded` in the log repeat step 3 and start the sidecar's job again. Else look for an `input.` line with the reason, correct it and send a new `configure` with capture on. A microphone that was gone and is back can also open again by itself; after the reason `no-listener`, send a new `configure` even then. |
-| `VOICE_MIC_PERMISSION_REQUIRED` | A refusal, or no decision yet when the input was opened: the code can stay after the consent, until sound comes or the next `configure`. Look whether macOS asks at the sidecar account's screen, or allow `voice-launcher` in its settings (step 7). After a refusal a new `configure` tries again. Where the account may not use microphones at all, lift that restriction first. |
+| `VOICE_MIC_PERMISSION_REQUIRED` | A refusal, or no decision yet when the input was opened: the code can stay after the consent, until sound comes or the input is opened again. Look whether macOS asks at the sidecar account's screen, or allow `voice-launcher` in its settings (step 7). Then send a new `configure`: it opens the input again when the device's mute is off. Where the account may not use microphones at all, lift that restriction first. |
 | `VOICE_CAPTURE_INCONCLUSIVE` | No sound yet: speak. If the code stays, look at the microphone's button and at the consent (step 7). |
 | `VOICE_MUTE_UNREADABLE` | The device's mute cannot be read or watched. Use another microphone. |
 | `VOICE_MODEL_UNAVAILABLE` | No speech-to-text, or no ears. With `ears.failed` in the log repeat step 3. Else run `--check`, and when it is green start the sidecar's job again. |
@@ -843,8 +843,8 @@ does, the one request is the grant probe's.
 
 With capture on the sidecar reads the account's decision before each opening of the
 input. Refused, it opens nothing. Not decided, it tries to open, and macOS can ask. When
-the decision cannot be read it also tries to open; before any sound the code is then
-`VOICE_CAPTURE_INCONCLUSIVE`.
+the decision cannot be read it also tries to open; when that succeeds, the code before
+any sound is `VOICE_CAPTURE_INCONCLUSIVE`.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a

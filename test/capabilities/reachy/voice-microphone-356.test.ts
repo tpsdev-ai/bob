@@ -278,7 +278,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     ).toEqual([ASKED, 1]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
-    // No answer any more counts after sound too; then sound shows again that it works.
+    // A decision that is open again counts after sound too; then sound shows again that it works.
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
@@ -289,7 +289,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await b.take(4)).toEqual(["playing", "started", "ended", ASKED]);
     expect(await calls(sc)).toEqual(CLOSED);
     expect(await withStatus("put(permission=3)")).toEqual(["listening", 1]);
-    // After an opening without an answer it does not.
+    // After an opening before the decision it does not.
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
     expect(await withStatus("put(permission=3)")).toEqual([SILENT, 1]);
     // A refusal stays the code beside a mute that cannot be read.

@@ -47,10 +47,11 @@ something changed, and wake the loop.
 
 Listening (capture on):
   - macOS's answer about the microphone is read before each opening. With a refusal
-    the input stays closed (VOICE_MIC_PERMISSION_REQUIRED). Until sound comes the code
-    is the same after an opening before the decision, and else, also when the answer
-    could not be read, VOICE_CAPTURE_INCONCLUSIVE. Sound is a block that the loop
-    took, with a sample that is not 0; sound from an earlier opening can count;
+    the input stays closed (VOICE_MIC_PERMISSION_REQUIRED). Until sound comes,
+    and with no other fault, the code is the same after an opening before the decision,
+    and else, also when the answer could not be read, VOICE_CAPTURE_INCONCLUSIVE. Sound
+    is a block that the loop took, with a sample that is not 0; sound from an earlier
+    opening can count;
   - the device and its mute are read before each opening, and in the loop's next round
     when CoreAudio tells of a change. What was heard is dropped and the input closed
     when this device's mute or life changed, also when it is back by then, and when the
