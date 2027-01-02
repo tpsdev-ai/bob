@@ -1036,6 +1036,64 @@ connect, when no line arrives within the limit, or when the reply is not a
 `reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**
 
+## 9. The listening test on the real device
+
+Before bob may accept `voice.capture: true`, one person checks the listening
+sidecar on the real speakerphone once: the ears start listening, the wake name
+is heard with the question, also after a pause, a minute of talk without the
+name gives no transcript that holds it, the device's own speech does not come
+back as a transcript, and the mute button and the cable are reported. **The
+command only shows what the sidecar reports; the person judges it with the
+table below.** The transcripts are shown only on a terminal, and the command
+makes no file with them. **Stop bob's reachy capability first**: the sidecar
+serves one connection at a time. Run the command in bob's own session, as in
+step 8, from a built checkout:
+
+```sh
+export PATH=/path/to/bun:$PATH     # only to build
+bun run build
+node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
+  --version "$SIDECAR_VERSION" --wake-model-sha256 "$WAKE_SHA256" \
+  --stt-model-sha256 "$STT_SHA256"
+```
+
+The values come from the earlier steps:
+
+- `SOCKET` and `NAME`: `reachy.socket` and `voice.wakeName` in the agent's
+  `bob.yaml`, step 6.
+- `SIDECAR_VERSION`: `reachy.sidecarVersion` in that file, which must equal
+  `SIDECAR_VERSION` in `sidecar/reachy-voice/sidecar.py`.
+- `WAKE_SHA256`: the first field of the line for
+  `pymicro_wakeword/models/hey_jarvis.tflite` in
+  `sidecar/reachy-voice/wakeword.sha256`, whose files step 3 installs; the line
+  holds the file's name too.
+- `STT_SHA256`: the sha256 of the speech-to-text program's model, step 3's
+  `STT_MODEL_SHA256`.
+
+`--only mute,cable` runs the named exercises. When the first one is `playback`
+or `long-line`, the command waits for one Enter before it, because these speak
+at once. One Enter ends the exercise that runs, and the end of stdin before the
+last Enter ends the run with exit 1. It prints each transcript and each playback
+report, and the state of the ears when what it shows of it changes, with the
+seconds since the command started. Press Enter when the text says to, and judge
+each exercise by this table:
+
+| Exercise | Passes when |
+| --- | --- |
+| before the first one | say something, because the line is an `error` until the microphone gives its first sound; then the last `ears:` line is `listening`, without `muted` and without `not as this test needs it` |
+| `phrase` | at least 4 of 5 questions are shown after the name as they were said |
+| `pause` | the name, two seconds of silence, the question: at least 2 of 3 |
+| `talk` | a minute of talk without the name: no transcript with the name |
+| `playback`, `long-line` | `started` and `ended` come (no `playback started`, or `playback failed`, fails the exercise), and no `heard:` from the start of the sound until ten seconds after `ended` |
+| `mute` | after the first press `muted`, after the second `listening` without `muted` |
+| `cable` | pulled out: `error VOICE_DEVICE_UNAVAILABLE`; back in, and after you said something: `listening` |
+
+Once the ears are `listening`, any `ears: error` outside `cable` fails the
+exercise it came in. After the last Enter the command prints `the exercises were
+run; compare with the table in the RUNBOOK` and exits 0; exit 0 says only that
+the exercises were run. Step 5's table says what to do for each code of an
+`ears: error`. bob still accepts only `voice.capture: false`.
+
 ## The speech-to-text program
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. Step 3
