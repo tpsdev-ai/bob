@@ -44,8 +44,9 @@ class RecordingMemory implements MemoryWriter {
     this.last = w;
     return { id: "mem-written-1" };
   }
-  getMetadata(): { metadata?: Record<string, unknown> } | null {
-    return this.last ? { metadata: this.last.metadata } : null;
+  getMetadata(): { metadata?: string } | null {
+    // Flair gives metadata back as the JSON text that was written, not an object.
+    return this.last ? { metadata: JSON.stringify(this.last.metadata) } : null;
   }
 }
 
