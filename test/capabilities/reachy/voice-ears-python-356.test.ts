@@ -1026,7 +1026,7 @@ show([
     expect(seen).toEqual(Array(3).fill([UNAVAILABLE, UNAVAILABLE]));
   }, 30_000);
 
-  it("reset() checks the file that the package loads: the model's own, not the one that its name leads to since", () => {
+  it("reset() checks the file that the package loads, not the one that the model's name leads to since: it refuses a link out of the folder and another content", () => {
     const own = ownLib();
     const model = join(own, MODEL);
     const first = join(dirname(model), "first.tflite");
@@ -1039,15 +1039,22 @@ show([
 import os
 sys.path.insert(0, args[3])
 wake = ears.WakeWord(args[3])
-good = refused(wake.reset)
-name, first, second = args[4:]
+name, first, second, outside = args[4:]
+seen = [refused(wake.reset)]
 os.remove(name)
 os.symlink(second, name)
-open(first, "ab").write(b"x")
-show([good, refused(wake.reset)])`,
-      [own, model, first, second],
+seen.append(refused(wake.reset))
+os.rename(first, outside)
+os.symlink(outside, first)
+seen.append(refused(wake.reset))
+os.remove(first)
+with open(outside, "rb") as good, open(first, "wb") as changed:
+    changed.write(good.read() + b"x")
+show(seen + [refused(wake.reset)])`,
+      [own, model, first, second, join(folder(), "outside.tflite")],
     );
-    expect(seen).toEqual([null, [UNAVAILABLE, UNAVAILABLE]]);
+    const error = [UNAVAILABLE, UNAVAILABLE];
+    expect(seen).toEqual([null, null, error, error]);
   }, 30_000);
 
   it("WakeWord refuses a model whose tensors differ from the recorded ones in any value", () => {
