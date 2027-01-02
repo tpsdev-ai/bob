@@ -1189,8 +1189,7 @@ describe("soul.md that is no regular file (#674)", () => {
     const run = spawnSync(process.execPath, [probe, agentsRoot], {
       encoding: "utf8",
       timeout: CHILD_TIMEOUT_MS,
-      // SIGKILL: a child blocked in a FIFO read does not die on SIGTERM, and
-      // spawnSync would then wait for it past its own limit.
+      // SIGKILL when the child takes longer than that.
       killSignal: "SIGKILL",
     });
     return {
