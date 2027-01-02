@@ -46,6 +46,7 @@ import {
   type OrgEvent,
   type PolicyState,
   type ProposalAction,
+  saysSomething,
   type Transcript,
 } from "./policy.js";
 import {
@@ -955,7 +956,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           );
           return { kind: "none" };
         }
-        if (!/[\p{L}\p{N}]/u.test(rest)) {
+        if (!saysSomething(rest)) {
           log("reachy: dropped a transcript (nothing after the name); not admitted");
           return { kind: "none" };
         }
