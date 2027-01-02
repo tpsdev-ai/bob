@@ -985,6 +985,14 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
   return 1;
 }
 
+/** Whether the file has this top-level key as YAML reads it (so also in quotes), or a line that
+ *  begins with it in a file that YAML cannot read. */
+export function hasBlock(yamlText: string, blockKey: string): boolean {
+  return (
+    parseDocument(yamlText).has(blockKey) || new RegExp(`^${blockKey}\\s*:`, "m").test(yamlText)
+  );
+}
+
 /** Whether a top-level block has nothing after its colon: no keys, and no `null` or `~` either. */
 export function isEmptyBlock(yamlText: string, blockKey: string): boolean {
   const value = parseDocument(yamlText).get(blockKey, true);

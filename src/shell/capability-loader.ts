@@ -23,6 +23,7 @@ import {
 } from "../capabilities/reachy/config.js";
 import {
   BobYamlError,
+  hasBlock,
   isEmptyBlock,
   isOwnServerModel,
   lineOf,
@@ -211,12 +212,12 @@ const VOICE_KEYS = ["wakeName", "capture", "provider"] as const;
  *  keys in comments. Read as YAML, because `provider` is a mapping, which `readBlock`
  *  refuses. Throws on a key bob does not know. */
 function readVoiceBlock(yamlText: string): Record<string, unknown> {
-  if (!/^voice\s*:/m.test(yamlText)) return {};
+  if (!hasBlock(yamlText, "voice")) return {};
   const block = parseBobYamlBlock(yamlText, "voice");
   if (block === undefined || (block === null && isEmptyBlock(yamlText, "voice"))) return {};
   const supported = VOICE_KEYS.join(", ");
   if (block === null || typeof block !== "object" || Array.isArray(block)) {
-    const line = lineOf(yamlText, /^voice\s*:/);
+    const line = lineOfKey(yamlText, "voice", "");
     throw new BobYamlError("voice", line, `must be a mapping with the keys ${supported}.`);
   }
   for (const key of Object.keys(block)) {

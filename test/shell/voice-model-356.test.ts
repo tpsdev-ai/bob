@@ -884,6 +884,15 @@ describe("voice.provider at the start (#356)", () => {
     }
   });
 
+  it.each(['"voice":', "'voice':", "\uFEFFvoice:"])("reads the block under %s too", (key) => {
+    const block = ["agent:", "  id: a", key, ...entry("ollama", undefined, "m")];
+    if (key.startsWith("\uFEFF")) block.splice(0, 2);
+    expect(readVoiceProvider(block.join("\n"), registry())?.model).toBe("m:local");
+    expect(() => readVoiceProvider(`agent:\n  id: a\n${key.replace("\uFEFF", "")} 1\n`)).toThrow(
+      'bob.yaml "voice:" block, line 3: must be a mapping',
+    );
+  });
+
   it("starts with the README's example", async () => {
     const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
     const example = /The model of a voice turn[\s\S]*?```yaml\n([\s\S]*?)```/;
@@ -974,6 +983,40 @@ describe("bob models writes the voice provider's model (#356)", () => {
     const { handle } = await start();
     await handle.shutdown();
   }, 30_000);
+
+  it("refuses another address for the voice model when another model takes its address", async () => {
+    writeAgent(entry("ollama", LOCAL), OLLAMA);
+    const path = join(root, AGENT, ".pi-agent", "models.json");
+    const old = "http://localhost:11434/v1";
+    const write = (models: object[], baseUrl?: string) => {
+      const ollama = { api: "openai-completions", baseUrl, models };
+      const text = JSON.stringify({ providers: { ollama } });
+      writeFileSync(path, text);
+      return text;
+    };
+    const voice = { id: "voice-model:local", baseUrl: old };
+    const own = { id: "own-model:local" };
+    const before = write([voice, own]);
+    expect(await addresses(own.id)).toEqual([old]);
+    expect(scaffold).toThrow(
+      `bob models: ${path} has models of ollama without a baseUrl, which take the address of its first model. That is the voice model, and bob.yaml gives it another address. Give each of them a baseUrl there, then run the command again.`,
+    );
+    expect(readFileSync(path, "utf8")).toBe(before);
+
+    const accepted: [object[], string | undefined, string][] = [
+      [[voice, { ...own, baseUrl: old }], undefined, old],
+      [[{ id: "first:local", baseUrl: old }, own, voice], undefined, old],
+      [[voice, own], old, old],
+      [[{ ...voice, baseUrl: LOCAL }, own], undefined, LOCAL],
+      // pi refuses this list: no model in it has an address.
+      [[{ id: voice.id }, own], undefined, LOCAL],
+    ];
+    for (const [models, provider, address] of accepted) {
+      write(models, provider);
+      scaffold();
+      expect(await addresses(own.id, voice.id)).toEqual([address, LOCAL]);
+    }
+  });
 
   it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a voice base_url only the agent's own model is written here", () => {
     const own = [...OLLAMA, `  base_url: ${LOCAL}`];
