@@ -2487,4 +2487,22 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       `${base} --agents-root '${process.cwd()}/--folder'`,
     );
   });
+
+  it.each([
+    ["--a", "b"],
+    ["a", "--b"],
+    ["a", undefined],
+  ])("the command for agent %s and position %s reaches that agent in a shell", (agent, as) => {
+    for (const root of [join(home, "agents"), otherRoot]) {
+      const command = positionAdoptCommand(agent, as, join(root, agent));
+      const done = spawnSync("sh", ["-c", `bob() { "$BUN" "$CLI" "$@"; }; ${command}`], {
+        env: { ...process.env, BUN: process.execPath, CLI },
+        cwd: home,
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      const missing = join(root, agent, "bob.yaml");
+      expect(done.stderr).toContain(`cannot adopt ${agent}: ${missing} not found`);
+    }
+  });
 });

@@ -1207,7 +1207,7 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
     name,
     status: "fail",
     detail: err instanceof Error ? err.message : String(err),
-    fix: "correct what the message names, then run bob doctor again",
+    fix: "correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again",
   });
   let policy: ToolPolicy;
   try {

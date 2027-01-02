@@ -316,7 +316,7 @@ describe("runDoctor", () => {
     const check = report.checks.find((c) => c.name === "tool allowlist");
     expect(check?.status).toBe("fail");
     expect(check?.detail).toContain("unknown role: no-such-role");
-    expect(check?.fix).toBe("correct what the message names, then run bob doctor again");
+    expect(check?.fix).toBe("correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again");
   });
 
   it("OK on a bob.yaml whose tool allowlist is all real names the agent can have", () => {

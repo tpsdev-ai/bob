@@ -17,8 +17,15 @@ export function positionAdoptCommand(
   positionName: string | undefined,
   agentDir: string,
 ): string {
-  const base = `bob position adopt ${name} --as ${positionName ?? quoted("<position>")}`;
+  const position = positionName ?? quoted("<position>");
   const agentsRoot = resolve(dirname(agentDir));
-  if (agentsRoot === resolve(defaultPositionAgentsRoot())) return base;
-  return `${base} --agents-root ${quoted(agentsRoot)}`;
+  const root =
+    agentsRoot === resolve(defaultPositionAgentsRoot())
+      ? ""
+      : ` --agents-root ${quoted(agentsRoot)}`;
+  // A name can begin with a hyphen; only in this form bob does not take it for a flag.
+  if (name.startsWith("-") || position.startsWith("-")) {
+    return `bob position adopt --as=${position}${root} -- ${name}`;
+  }
+  return `bob position adopt ${name} --as ${position}${root}`;
 }
