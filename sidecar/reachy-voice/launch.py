@@ -82,6 +82,8 @@ DEVELOPER_ID_RECORD = re.compile(
     r"notafter=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n?"
 )
 STT_BUILD_RECORD = re.compile(r"commit=([0-9a-f]{40})\nsha256=([0-9a-f]{64})\n?")
+# A library in `otool -L`: one tab, its name as the program holds it, its versions.
+LIBRARY_LINE = re.compile(r"\t(.*) \(compatibility version .*\)")
 
 
 class LaunchCheckError(ValueError):
@@ -295,13 +297,24 @@ def check_no_player(args, where):
         )
 
 
+def look(path, code):
+    """os.lstat of path, or None when nothing is there. Any other error of looking
+    is a refusal with this code."""
+    try:
+        return os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        raise LaunchCheckError(code, path + " cannot be inspected: " + str(error.strerror))
+
+
 def read_job(path, label):
     """The deployed definition of the job with this label. Refused: a file named
     <label>.plist in FORBIDDEN_DIRECTORIES, a definition that is no dictionary,
     and one that names an account."""
     for directory in FORBIDDEN_DIRECTORIES:
         forbidden = directory + "/" + label + ".plist"
-        if os.path.lexists(forbidden):
+        if look(forbidden, "LAUNCH_DAEMON_PLIST") is not None:
             raise LaunchCheckError(
                 "LAUNCH_DAEMON_PLIST",
                 forbidden + " exists; boot it out and remove it: the job is configured only for the sidecar "
@@ -408,11 +421,13 @@ def check_stt_build():
             "LAUNCH_STT_PROGRAM_NOT_ARM64", STT_PROGRAM + " is not for arm64 alone; build it again (RUNBOOK step 3)"
         )
     status, out, _ = run_command([OTOOL, "-L", STT_PROGRAM])
-    libraries = [line.strip() for line in out.splitlines()[1:]]
+    lines = [LIBRARY_LINE.fullmatch(line) for line in out.splitlines()[1:]]
     if (
         status != 0
-        or not libraries
-        or not all(os.path.normpath(library).startswith(("/System/Library/", "/usr/lib/")) for library in libraries)
+        or not lines
+        or not all(
+            line and os.path.normpath(line.group(1)).startswith(("/System/Library/", "/usr/lib/")) for line in lines
+        )
     ):
         raise LaunchCheckError(
             "LAUNCH_STT_PROGRAM_LIBRARY",
@@ -426,7 +441,8 @@ def check_no_socket_link():
     not the job is loaded. An absent socket is no refusal here."""
     part = stt_socket()
     while part != "/":
-        if os.path.islink(part):
+        found = look(part, "LAUNCH_STT_SOCKET_PATH")
+        if found is not None and stat.S_ISLNK(found.st_mode):
             raise LaunchCheckError(
                 "LAUNCH_STT_SOCKET_PATH",
                 part + " is a link; boot " + STT_LABEL + " out, remove the link and do RUNBOOK steps 4 and 5 again",
@@ -578,11 +594,7 @@ def check_domains(label, plist, derived, uid, uids, runner=run_launchctl):
                 "launchctl print " + domain + "/" + label + " exited " + str(status) + "; run --check as root",
             )
     if not loaded:
-        raise LaunchCheckError(
-            "LAUNCH_NOT_LOADED",
-            label + " is loaded in no domain; after the sidecar account's GUI login run: "
-            "launchctl bootstrap " + expected + " " + plist,
-        )
+        raise LaunchCheckError("LAUNCH_NOT_LOADED", label + " is loaded in no domain")
     if len(loaded) > 1:
         raise LaunchCheckError(
             "LAUNCH_LOADED_TWICE",
@@ -604,6 +616,23 @@ def check_domains(label, plist, derived, uid, uids, runner=run_launchctl):
     return domain
 
 
+def check_both_loaded(uid, uids):
+    """Both jobs are loaded as check_domains wants it, and the speech-to-text job's
+    socket is as it has to be when that job is loaded. Returns the labels that are
+    loaded in no domain; every other refusal of either job is raised."""
+    absent = []
+    for label, plist, spec in ((LABEL, PLIST, launch_spec()), (STT_LABEL, STT_PLIST, stt_spec())):
+        try:
+            check_domains(label, plist, spec["ProgramArguments"], uid, uids)
+        except LaunchCheckError as error:
+            if error.code != "LAUNCH_NOT_LOADED":
+                raise
+            absent.append(label)
+    if STT_LABEL not in absent:
+        check_stt_socket(uid)
+    return absent
+
+
 def main(argv):
     """The command line: no argument prints the sidecar's derived job, --stt the
     speech-to-text job, --check checks the two deployed ones. A refusal exits 1
@@ -616,12 +645,16 @@ def main(argv):
                 )
             interpreter = check_job(PLIST)
             stt = check_stt_job(STT_PLIST)
-            uid, uids = sidecar_uid(), directory_uids()
-            domain = check_domains(LABEL, PLIST, launch_spec()["ProgramArguments"], uid, uids)
-            check_domains(STT_LABEL, STT_PLIST, stt_spec()["ProgramArguments"], uid, uids)
-            check_stt_socket(uid)
+            uid = sidecar_uid()
+            absent, launcher = check_both_loaded(uid, directory_uids()), launcher_audit()
+            if absent:  # the last refusal: the RUNBOOK's step 5 bootstraps what it names
+                raise LaunchCheckError(
+                    "LAUNCH_NOT_LOADED",
+                    " and ".join(absent) + " loaded in no domain; after the sidecar account's GUI login do "
+                    "RUNBOOK step 5",
+                )
             json.dump(
-                {"interpreter": interpreter, "domain": domain, "launcher": launcher_audit(), "stt": stt}, sys.stdout
+                {"interpreter": interpreter, "domain": "gui/%d" % uid, "launcher": launcher, "stt": stt}, sys.stdout
             )
         elif not argv:
             json.dump(launch_spec(), sys.stdout)

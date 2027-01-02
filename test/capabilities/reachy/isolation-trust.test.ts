@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -24,6 +25,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   ACL_UNCHECKED,
+  changedInstalledFiles,
+  INSTALLED_FILES,
   pinnedPiperVersion,
   pinnedPortAudio,
   pinnedWakeWord,
@@ -35,7 +38,6 @@ import {
 
 const DARWIN = process.platform === "darwin";
 const ME = process.getuid?.() ?? -1;
-const INSTALLED = ["sidecar.py", "reachy-voice.sb", "proof.py", "egress-probe.py"];
 // The pinned wheel set, as piper-requirements.txt names it.
 const PINNED: Array<[string, string]> = [
   ["piper-tts", "1.8.0"],
@@ -136,7 +138,7 @@ function fixture() {
   mkdirSync(join(f, "base/lib/python3.9/site-packages"), { mode: 0o755 });
   mkdirSync(join(f, "clt/usr/bin"), { recursive: true, mode: 0o755 });
   symlinkSync("../../../base/bin/python3.9", join(f, "clt/usr/bin/python3"));
-  for (const n of INSTALLED) file(join(f, "install", n));
+  for (const n of INSTALLED_FILES) file(join(f, "install", n));
   file(join(f, "piper/piper"), 0o755);
   file(join(f, "source/piper-entry.py"));
   file(join(f, "state/agent-user"), 0o644, "bob\n");
@@ -191,7 +193,7 @@ function fixture() {
   const args = {
     interp,
     installDir: join(f, "install"),
-    installedFiles: INSTALLED,
+    installedFiles: INSTALLED_FILES,
     piperDir: join(f, "piper"),
     record: join(f, "state/agent-user"),
     pinnedPython: join(f, "usr/bin/python3"),
@@ -239,6 +241,18 @@ describe("bob#356 [P7] — the release host's trusted paths, on fixture trees", 
     expect(problems).toContain(`${f}/usr/bin/python3 is not root-owned (uid ${ME})`);
     // and every entry of the base tree, not only the chains
     expect(problems).toContain(`${f}/base/Resources/Python is not root-owned (uid ${ME})`);
+  });
+
+  it("an installed file with other bytes than the checkout's is refused: the ears, the speech-to-text profile", () => {
+    const install = join(fixture().f, "install");
+    const source = join(import.meta.dirname, "../../../sidecar/reachy-voice");
+    for (const file of INSTALLED_FILES) copyFileSync(join(source, file), join(install, file));
+    expect(changedInstalledFiles(install)).toEqual([]);
+    for (const file of ["ears.py", "reachy-stt.sb"]) {
+      appendFileSync(join(install, file), "\n");
+      expect(changedInstalledFiles(install)).toEqual([file]);
+      copyFileSync(join(source, file), join(install, file));
+    }
   });
 
   it("a GROUP-WRITABLE parent anywhere is refused: the stdlib tree, the install directory, Piper, the record", () => {

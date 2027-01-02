@@ -14,7 +14,8 @@
 ;; Without the last two the profile still loads, and refuses what they allow.
 ;;
 ;; P1/P3 in test/capabilities/reachy/isolation.test.ts show each probed operation
-;; succeeding without this profile too (unregistered mach names are excluded).
+;; succeeding without this profile too; of the mach names only those count that
+;; can be looked up without it, and at least two must be.
 ;; P2/P4 round-trip a handshake and a `say` over the authorized socket under it.
 
 (version 1)

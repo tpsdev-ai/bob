@@ -136,12 +136,15 @@ this step and bootstrap them again with step 5: `--check` refuses a plist of the
 sidecar from before the speech-to-text job.
 
 ```sh
-sudo install -d -o root -g wheel -m 0755 $INSTALL $PIPER_DIR
-sudo install -o root -g wheel -m 0644 $REPO/sidecar/reachy-voice/sidecar.py \
-  $REPO/sidecar/reachy-voice/ears.py \
-  $REPO/sidecar/reachy-voice/reachy-voice.sb $REPO/sidecar/reachy-voice/reachy-stt.sb \
-  $REPO/sidecar/reachy-voice/proof.py \
-  $REPO/sidecar/reachy-voice/egress-probe.py $REPO/sidecar/reachy-voice/launch.py $INSTALL/
+# The sidecar's own files. Without all of them the block installs no Piper.
+SIDECAR_FILES=failed
+sudo install -d -o root -g wheel -m 0755 $INSTALL $PIPER_DIR &&
+  sudo install -o root -g wheel -m 0644 $REPO/sidecar/reachy-voice/sidecar.py \
+    $REPO/sidecar/reachy-voice/ears.py \
+    $REPO/sidecar/reachy-voice/reachy-voice.sb $REPO/sidecar/reachy-voice/reachy-stt.sb \
+    $REPO/sidecar/reachy-voice/proof.py \
+    $REPO/sidecar/reachy-voice/egress-probe.py $REPO/sidecar/reachy-voice/launch.py $INSTALL/ &&
+  SIDECAR_FILES=ok
 # Piper: piper-tts and its dependencies from the pinned wheel set, installed
 # into a fresh $PIPER_DIR/lib.new (wheels only, no dependency resolution, no
 # bytecode compiled), with the wake word packages, which nothing uses yet, plus
@@ -155,6 +158,8 @@ PIPER_INSTALL=failed
 # the Mac is checked here: Apple's chip, macOS 15 or later.
 if ! { [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; }; then
   PIPER_INSTALL=wrong-mac
+elif [ "$SIDECAR_FILES" != ok ]; then
+  PIPER_INSTALL=sidecar-failed
 elif sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
   sudo test -e "$PIPER_DIR/lib.old" || sudo test -L "$PIPER_DIR/lib.old"; then
   PIPER_INSTALL=swap-dir-present
@@ -233,6 +238,8 @@ if [ "$PIPER_INSTALL" = ok ]; then
 fi
 if [ "$PIPER_INSTALL" = swap-dir-present ]; then
   echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
+elif [ "$PIPER_INSTALL" = sidecar-failed ]; then
+  echo "reachy-voice: the sidecar's own files could not be installed (PIPER_INSTALL=sidecar-failed); $PIPER_DIR/lib was not replaced. Stop here and rerun this step." >&2
 elif [ "$PIPER_INSTALL" = wrong-mac ]; then
   echo "reachy-voice: the pinned wheels are for a Mac with Apple's chip and macOS 15 or later (PIPER_INSTALL=wrong-mac); pip did not run and $PIPER_DIR/lib was not replaced. Stop here." >&2
 elif [ "$PIPER_INSTALL" = wakeword-unverified ]; then
@@ -551,9 +558,10 @@ fi
 ```
 
 **After each GUI login of `$SIDECAR_USER`**, an operator bootstraps both jobs into
-that session's domain. The block does it only when `--check` says
-`LAUNCH_NOT_LOADED`; otherwise it loads nothing and prints what `--check` said.
-After the bootstrap `--check` must be green and print
+that session's domain. The block bootstraps only the jobs that `--check` names with
+`LAUNCH_NOT_LOADED`. `--check` says that last, when it has nothing else to refuse
+in either job; whatever else it says, the block prints it and loads nothing. The
+block stops at a bootstrap that fails. At its end `--check` must be green and print
 `{"interpreter": ..., "domain": "gui/<uid>", "launcher": ..., "stt": ...}`:
 
 ```sh
@@ -564,9 +572,9 @@ check_jobs() {
 CHECK=$(check_jobs 2>&1)
 case $CHECK in
 "launch.py --check: LAUNCH_NOT_LOADED: "*)
-  sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST
-  sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST
-  check_jobs
+  { [[ $CHECK != *dev.tps.reachy-voice* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST; } &&
+    { [[ $CHECK != *dev.tps.reachy-stt* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST; } &&
+    check_jobs
   ;;
 *)
   printf '%s\n' "$CHECK" >&2
@@ -584,12 +592,12 @@ in step 4's folder `$STATE/run`, mode 0750. It is no boundary against that accou
 which can connect to it at any time.
 
 To take the job out again, boot it out and remove its plist, and the socket,
-which launchd leaves behind. The sidecar speaks without it; `--check` fails,
-because it requires both jobs:
+which launchd leaves behind. When the bootout fails, both stay. The sidecar speaks
+without the job; `--check` fails, because it requires both jobs:
 
 ```sh
-sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-stt
-sudo rm $STT_PLIST $STATE/run/stt.sock
+sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-stt &&
+  sudo rm $STT_PLIST $STATE/run/stt.sock
 ```
 
 A root helper may automate the bootstrap only after the host measures that the
@@ -607,7 +615,7 @@ executed or times out.
 
 | Code | Refused |
 | --- | --- |
-| `LAUNCH_DAEMON_PLIST` | a file `dev.tps.reachy-voice.plist` or `dev.tps.reachy-stt.plist` in `/Library/LaunchDaemons` or `/Library/LaunchAgents` |
+| `LAUNCH_DAEMON_PLIST` | a file `dev.tps.reachy-voice.plist` or `dev.tps.reachy-stt.plist` in `/Library/LaunchDaemons` or `/Library/LaunchAgents`, or such a path that cannot be inspected |
 | `LAUNCH_USER_KEY` | a plist carrying `UserName` or `GroupName` |
 | `LAUNCH_NOT_LAUNCHER_LED` | a job whose executable is not the launcher's pinned path (a `Program` key, or another `ProgramArguments[0]`) |
 | `LAUNCH_LAUNCHER_PATH` | no regular file at the pinned path, or a path that resolves elsewhere (a link) |
@@ -623,8 +631,8 @@ executed or times out.
 | `LAUNCH_STT_PROGRAM_RECORD`, `LAUNCH_STT_PROGRAM_HASH` | a record not in the form of `build-stt.sh`'s `commit=` and `sha256=` lines; a program whose sha256 is not the recorded one (the commit is printed, not compared) |
 | `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for another processor than Apple's, or for more than one; a program that names a library outside `/System/Library` and `/usr/lib`, or for which `otool` lists none |
 | `LAUNCH_STT_MODEL_HASH` | a model whose sha256 is not the one pinned in `launch.py` |
-| `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, loaded or not; with both jobs loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
-| `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains, in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
+| `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, or a part of that path that cannot be inspected, loaded or not; with the speech-to-text job loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
+| `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal of either job, with each such label), in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
 | `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them, differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
 | `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
@@ -913,7 +921,8 @@ other-UNIX-socket connects, a forked child's TCP connect, an exec of
 outside the sidecar's directories (the profile allows fork and its named exec
 paths, so a child is not itself denied; its network call is) — each probed denial shown
 to succeed unconfined — as THIS user, since the sudo rule allows no
-unconfined probe; with a scratch listener and a fixture file in the place of the
+unconfined probe; of the mach names only those count that can be looked up
+unconfined, and at least two must be; with a scratch listener and a fixture file in the place of the
 speech-to-text job's socket and model, a connect and a read work, and moving or
 removing that socket is denied; [P2]/[P4] the real sidecar's handshake and `say` over the
 authorized socket with no speech artifact left in the work directory — [P4] as `jarvis-sidecar` on a SCRATCH
@@ -934,8 +943,8 @@ for bytecode), the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the library and the model pymicro-wakeword bundles match
 `wakeword.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
-with the sha256 and the signing its record holds, and Python's `os.path.lexists`
-finds nothing at `/Library/LaunchDaemons/dev.tps.reachy-voice.plist` or
+with the sha256 and the signing its record holds, and there is nothing at
+`/Library/LaunchDaemons/dev.tps.reachy-voice.plist` or
 `/Library/LaunchAgents/dev.tps.reachy-voice.plist` (where launchd loaded the
 label is step 5's `--check`, run as root before this check; it must be green.
 `--check` also reads the speech-to-text job: its plist against the derivation,

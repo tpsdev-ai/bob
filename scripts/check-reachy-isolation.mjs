@@ -79,6 +79,27 @@ export const STT_FILES = [
   "/usr/local/libexec/bob/stt/ggml-small.en.bin",
 ];
 
+// The files RUNBOOK step 3 installs from sidecar/reachy-voice into the install root.
+export const INSTALLED_FILES = [
+  "sidecar.py",
+  "ears.py",
+  "reachy-voice.sb",
+  "reachy-stt.sb",
+  "proof.py",
+  "egress-probe.py",
+  "launch.py",
+];
+
+/** [P7] Those of INSTALLED_FILES whose bytes in `installDir` are not the checkout's. */
+export function changedInstalledFiles(installDir) {
+  return INSTALLED_FILES.filter(
+    (f) =>
+      !readFileSync(join(installDir, f)).equals(
+        readFileSync(join(ROOT, "sidecar/reachy-voice", f)),
+      ),
+  );
+}
+
 export function checkLaunchJob({
   python = PINNED_PYTHON,
   launchPath = join(ROOT, "sidecar/reachy-voice/launch.py"),
