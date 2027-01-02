@@ -23,12 +23,14 @@
 // this gate unchanged, under its own turn's policy.
 
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
+import { ROOMS, roomOf } from "./rooms.js";
 import type { ToolRefusal } from "./trail/extension.js";
 import { boundOrigin, getSessionOrigin, getTurnAdmission } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
-/** The tools a voice-origin turn may reach (bob#356 rev 2.1 D1). */
-export const VOICE_TOOL_ALLOWLIST: readonly string[] = Object.freeze(["reachy_say"]);
+/** The tools a voice-origin turn may reach (bob#356 rev 2.1 D1). The voice room names this
+ *  list (rooms.ts); it stays exported here for the callers that already read it. */
+export { VOICE_TOOL_ALLOWLIST } from "./rooms.js";
 
 /** The audit classes named by the spec. They are labels for reporting, NOT the
  *  enforcement set: enforcement is the allowlist above (Kern N2). */
@@ -66,14 +68,16 @@ export function admitToolCall(
   toolName: string,
   origin: TurnOrigin | undefined,
 ): ToolAdmissionDecision {
-  if (origin === undefined || origin.kind !== "voice") return { allow: true };
-  if (VOICE_TOOL_ALLOWLIST.includes(toolName)) return { allow: true };
+  // bob#613: the room says which tools pass here; without an origin all pass.
+  const row = ROOMS[roomOf(origin)];
+  if (row.tools === undefined) return { allow: true };
+  if (row.tools.includes(toolName)) return { allow: true };
   if (isGrantTool(toolName)) {
     return { allow: false, grant: true, reason: VOICE_GRANT_REFUSAL };
   }
   return {
     allow: false,
-    reason: `a voice-origin turn may use only ${VOICE_TOOL_ALLOWLIST.join(", ")}; ${toolName} is not reachable from the room`,
+    reason: `a voice-origin turn may use only ${row.tools.join(", ")}; ${toolName} is not reachable from the room`,
   };
 }
 
