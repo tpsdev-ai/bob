@@ -29,7 +29,8 @@ const moved = (source: string, mac: string) =>
 
 // launchd: a job that is loaded is a file `launchd/<domain>/<label>` with what `launchctl print` says of it, and
 // an account that is logged in a folder `launchd/gui/<uid>`. A call that has the text in the file `broken` does
-// nothing and ends with the status in `status`.
+// nothing and ends with the status in `status`. Like macOS 26 and 27 it does not load the job files by their
+// usual path, and it says that path of one that it loaded by its name below /System/Volumes/Data.
 const LAUNCHCTL = `#!/bin/sh
 echo "launchctl $*" >>AT/calls
 if [ -e AT/broken ]; then case "$*" in *"$(cat AT/broken)"*) exit "$(cat AT/status)" ;; esac; fi
@@ -42,6 +43,7 @@ case $1 in
   bootout) [ -f "AT/launchd/$2" ] || exit 3; rm "AT/launchd/$2" ;;
   bootstrap)
     [ -d "AT/launchd/$2" ] || exit 125
+    case $3 in AT/mac/usr/local/lib*) echo "Bootstrap failed: 5: Input/output error" >&2; exit 5 ;; esac
     exec /usr/bin/python3 -I -c '
 import os, plistlib, sys
 folder, path = sys.argv[1:]
@@ -50,7 +52,7 @@ with open(path, "rb") as source:
 args = job["ProgramArguments"]
 with open(folder + "/" + job["Label"], "x") as out:
     out.write("x = {\\n\\tpath = %s\\n\\tstate = %s\\n\\n\\tprogram = %s\\n\\targuments = {\\n" % (
-        path, open("AT/state").read(), args[0]))
+        path.removeprefix("/System/Volumes/Data"), open("AT/state").read(), args[0]))
     out.writelines("\\t\\t" + arg + "\\n" for arg in args)
     out.write("\\t}\\n}\\n")
 if "Sockets" in job:

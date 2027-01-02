@@ -733,6 +733,17 @@ describe.skipIf(process.platform !== "darwin")(
         expect(start()).toEqual([1, "", noLogin, []]);
         expect(machine(at)).toEqual(fresh);
         login();
+        // The stand-in refuses the usual path, as macOS does, so `start` has to name the other one.
+        for (const label of [VOICE, STT]) {
+          const usual = join(at, `mac/usr/local/libexec/bob/reachy-voice/${label}.plist`);
+          expect(existsSync(usual)).toBe(true);
+          const refused = run([join(at, "bin/launchctl"), "bootstrap", GUI, usual], {});
+          expect(refused).toMatchObject({
+            code: 5,
+            err: expect.stringContaining("Bootstrap failed: 5"),
+          });
+        }
+        expect(loaded()).toEqual([""]);
         expect(start()).toEqual([0, green, "", [`${VOICE}.plist`, `${STT}.plist`]]);
         waited();
         expect(loaded()).toEqual([`${GUI}/${STT}`, `${GUI}/${VOICE}`]);

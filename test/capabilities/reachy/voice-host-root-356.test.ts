@@ -2,7 +2,8 @@
 // (GitHub's). It makes the account and the group of the RUNBOOK's step 1 and a version from before, so it runs
 // with BOB_VOICE_HOST_PROOFS=1 only. Stand-ins in the folder: the wheel, the speech-to-text program, the voice,
 // the models and the list of the microphones. The sidecar's account does not log in at the screen, so `start` ends
-// there. Its lines that would then ask whether the job runs, and read the log, are tried here on their own.
+// there. Its lines that would then load the jobs, ask whether the job runs, and read the log, are tried here on
+// their own.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -109,8 +110,31 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
           code: 1,
           err: expect.stringContaining("another install, start or back is still at work"),
         });
-        // The script's own lines, on a log in the folder of the sidecar's account (0700), and on a job that runs.
+        // The script's own lines: its command that loads a job, with a job file of root's next to the real ones
+        // and in the runner's login at the screen; then on a log in the folder of the sidecar's account (0700),
+        // and on a job that runs.
         const own = readFileSync(join(ROOT, "scripts/voice-host.sh"), "utf8");
+        const load =
+          /^ *(launchctl bootstrap "gui\/\$uid" "[^"]*") \|\|$/m.exec(own)?.[1] ?? "exit 99";
+        const uid = userInfo().uid;
+        const trial = (label: string) => {
+          const plist = `${BOB}/reachy-voice/${label}.plist`;
+          writeFileSync(
+            join(at, "trial.plist"),
+            `<plist version="1.0"><dict><key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array><string>/bin/sleep</string><string>3600</string></array></dict></plist>\n`,
+          );
+          done(`install -o root -g wheel -m 644 ${at}/trial.plist ${plist}`);
+          return plist;
+        };
+        const plist = trial("bob.trial");
+        done(`BOB=${BOB} uid=${uid} label=bob.trial; ${load}`);
+        expect(done(`launchctl print gui/${uid}/bob.trial`)).toContain(`\tpath = ${plist}\n`);
+        // Why the command does not name the usual path. Where macOS takes that one again, this fails, and the
+        // script can name it.
+        const usual = trial("bob.usual");
+        expect(root(`launchctl bootstrap gui/${uid} ${usual}`).code).toBe(5);
+        done(`rm ${plist} ${usual}`);
         const runs = /^runs\(\) .*$/m.exec(own)?.[0] ?? "exit 99";
         const log = /^ *last=.*$/m.exec(own)?.[0] ?? "exit 99";
         done(`sudo -u jarvis-sidecar sh -c 'printf "first\\nlast\\n" >${STATE}/log/sidecar.log'`);
@@ -128,6 +152,9 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
 
     afterAll(() => {
       root(`launchctl bootout system/${VOICE}`);
+      for (const label of ["bob.trial", "bob.usual"]) {
+        root(`launchctl bootout gui/${userInfo().uid}/${label}`);
+      }
       rmSync(at, { recursive: true, force: true });
     });
   },

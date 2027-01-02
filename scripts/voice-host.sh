@@ -282,7 +282,8 @@ start() {
     for label in "$VOICE" "$STT"; do
       case $missing in
         *"$label"*)
-          launchctl bootstrap "gui/$uid" "$BOB/reachy-voice/$label.plist" ||
+          # macOS 26 and 27 do not load the job files by their usual path. This is the same file by its other name.
+          launchctl bootstrap "gui/$uid" "/System/Volumes/Data$BOB/reachy-voice/$label.plist" ||
             stop "macOS says that it did not load $label (see the line above): log $WHO out and in again, and type the same command again."
           ;;
       esac

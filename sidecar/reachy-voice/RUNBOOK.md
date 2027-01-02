@@ -303,25 +303,64 @@ loads nothing that is loaded, and checks both jobs.
 **Fail-closed default.** This installation has no automatic bootstrap. `--check`
 verifies the loaded domain, plist path and command, not who loaded it. Step 1
 creates the account hidden, without a password, login shell or writable home,
-so as created it has no session; how it gets one, and whether anything may
-replace the operator's `start` across reboots, is the OQ1 host measurement
-(step 7).
+so as created it has no session. Whether anything may replace the operator's
+`start` across reboots is the OQ1 host measurement (step 7).
 
-**The login itself is not measured yet.** As step 1 makes the account, a login should
-fail: it has no password, and on macOS 27.2 the PAM service `authorization` asks
-`pam_opendirectory`, which refuses an account whose shell is `/usr/bin/false`
-([Apple's source](https://github.com/apple-oss-distributions/pam_modules/blob/pam_modules-217.100.6/common/Common.c#L489)).
-That the login at the screen uses this service is an assumption. So the smallest change
-to try is a password, which `passwd` asks for, and a shell. `voice-host.sh` does neither:
+**The account's login.** As step 1 makes the account, macOS refuses its login at the screen
+("Your account has been disabled"). `voice-host.sh` does not change that; the commands below
+let it in there. They are for a Mac whose sshd settings have no `Match` block and on which
+neither the rule nor the two settings of the login window are there yet. Look first:
 
 ```sh
-sudo passwd $SIDECAR_USER
-sudo dscl . -create /Users/$SIDECAR_USER UserShell /bin/zsh
+RULE=/etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
+sudo grep -ri '^ *match' /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+ls $RULE
+defaults read /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
+defaults read /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
 ```
 
-With them the account can also log in through Remote Login, where that is open to all
-users. Whether the home `/var/empty`, which the account cannot write, holds a session
-and the microphone's grant is open, too.
+The first prints nothing, and each of the other three says that it found nothing. Otherwise
+stop: the commands do not fit this Mac. They first keep the
+account out of Remote Login, and go on only when sshd reads that rule:
+
+```sh
+echo "DenyUsers $SIDECAR_USER" | sudo tee $RULE && sudo sshd -t &&
+sudo sshd -T -C user=$SIDECAR_USER,host=localhost,addr=127.0.0.1 | grep -ix "denyusers $SIDECAR_USER" &&
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /Users/$SIDECAR_USER &&
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/true &&
+sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true &&
+sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true &&
+sudo passwd $SIDECAR_USER && echo SET
+```
+
+- **Home:** macOS makes the folder at the first login. With `/var/empty` that login stopped
+  at the wallpaper.
+- **Shell:** the login window accepts `/usr/bin/true`, and a login shell ends at once.
+  Terminal gives no prompt in that login either, so the grant probe (step 7) was not run there.
+- **Remote Login:** without the rule, and where it is open to all users, it accepted the
+  password with that shell: no shell and no command, but a tunnel.
+- **Login window:** the account is hidden, so the window has to ask for a name
+  (`SHOWFULLNAME`). With `MultipleSessionEnabled` another account can stay logged in. From
+  its screen the way is the user icon in the menu bar, then **Login Window…**. To have the
+  icon there, search that account's System Settings for "Fast User Switching".
+
+**Leave `$SIDECAR_USER` on the screen.** Measured with a made sound device and a client that
+asks for the microphone: the sidecar heard while the account was on the screen, also locked
+and with the display asleep. With another account on the screen it spoke, and macOS gave it
+silence in place of the microphone. After a log out or a restart the jobs were gone, so log
+the account in and type `start` again; the microphone's grant was still there.
+
+These are measurements of 2027-01-02 in a virtual Mac with macOS 27.2, not yet at the device.
+To take the account's login back, log it out at the screen after `back`, and then:
+
+```sh
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false &&
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty &&
+sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME &&
+sudo defaults delete /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
+```
+
+The password, the rule for Remote Login and the folder `/Users/$SIDECAR_USER` stay.
 
 ### The launcher
 
