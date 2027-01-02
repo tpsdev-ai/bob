@@ -1423,9 +1423,9 @@ policy lists when the session is built. bob does not know what the server at tha
 the text. Ollama can pass it on for some models, so bob refuses a model with the tag `cloud` or one
 that ends in `-cloud`, and asks the `ollama` and `ollama-newton` providers for `<model>:local`, with
 which Ollama (0.18.0 or later) serves the model itself or refuses. Without the setting a voice turn is
-refused. An agent with the `reachy` capability does not start while `provider.fallbacks` is set; bob
-does not support the two together yet. The setting has the form of one `provider.fallbacks` entry. For a
-local Ollama:
+refused. A turn that runs on a listed `provider.fallbacks` provider can speak with `reachy_say`
+through the one sidecar link the resident session holds; a voice turn keeps `voice.provider` and never
+falls back. The setting has the form of one `provider.fallbacks` entry. For a local Ollama:
 
 ```yaml
 voice:

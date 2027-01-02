@@ -1,0 +1,1 @@
+- **An agent with the `reachy` capability starts with `provider.fallbacks`, and a turn on a listed fallback speaks through the one sidecar link.** A voice turn keeps `voice.provider` and never falls back.

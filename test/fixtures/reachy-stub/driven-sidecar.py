@@ -39,8 +39,25 @@ def main() -> int:
         os.unlink(sock_path)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(sock_path)
-    server.listen(1)
+    server.listen(8)
     conn, _ = server.accept()
+    print("CONNECT 1", flush=True)
+
+    # A sidecar serves ONE connection. Every further connection is accepted only
+    # so the test can count it (`CONNECT n`), and then closed without a health
+    # line: bob sees the end of the stream and retries.
+    def count_extra_connections() -> None:
+        count = 1
+        while True:
+            try:
+                extra, _ = server.accept()
+            except OSError:
+                return
+            count += 1
+            print("CONNECT %d" % count, flush=True)
+            extra.close()
+
+    threading.Thread(target=count_extra_connections, daemon=True).start()
 
     current = {}
     configured = threading.Event()

@@ -934,23 +934,34 @@ describe("prepareFallbacks at start (#579)", () => {
     expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
   });
 
-  it("refuses a reachy agent, naming it", async () => {
+  it("starts a reachy agent with its listed fallback", async () => {
     setKeys();
-    const err = await startError(
-      PRIMARY,
-      {
-        sections: [
-          "capabilities:",
-          "  - reachy",
-          "reachy:",
-          `  socket: ${join(root, "reachy.sock")}`,
-          '  sidecarVersion: "1"',
-        ],
-      },
-      [`    - name: ${SECOND}`, "      model: fallback-model", "      context_window: 65536"],
+    writeAgent(PRIMARY, {
+      sections: [
+        "capabilities:",
+        "  - reachy",
+        "reachy:",
+        `  socket: ${join(root, "reachy.sock")}`,
+        '  sidecarVersion: "1"',
+      ],
+      fallbacks: fallbacksBlock([
+        `    - name: ${SECOND}`,
+        "      model: fallback-model",
+        "      context_window: 65536",
+      ]),
+    });
+    const logs: string[] = [];
+    const handle = await startPersistent({
+      name: PRIMARY,
+      agentsRoot: root,
+      registry: registry(),
+      sessionFactory: async () => fakeSession(),
+      log: (line) => logs.push(line),
+    });
+    await handle.shutdown();
+    expect(logs).toContain(
+      "[bob] provider.fallbacks: 1 checked; a refused turn runs on the next listed provider",
     );
-    expect(err.message).toContain("provider.fallbacks[0]");
-    expect(err.message).toContain("reachy capability is not supported");
   });
 
   it("refuses an env key of two spaces, naming the variable", async () => {
