@@ -748,16 +748,17 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     await until(() => sc.log().includes("ears.blocks_dropped count=2\n"), "the second one");
   });
 
-  it.concurrent("a block that is dropped while the microphone opens is counted, though the opening fails then", async () => {
+  it.concurrent("blocks that are dropped while the microphone opens are counted, though the opening fails then", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
+    // One for which there is no room, and one right before the closing takes effect.
     await sc.run(
-      "setattr(microphone, 'open', lambda take: [take(b'{' * 1920) for _ in range(101)] and raises())",
+      "setattr(microphone, 'open', lambda take: [take(b'{' * 1920) for _ in range(101)] and setattr(it._hearing._input, 'close', lambda close=it._hearing._input.close: take(bytes(48002)) or close()) or raises())",
     );
     await b.configure(2);
     expect(await b.take(1)).toEqual(["error VOICE_DEVICE_UNAVAILABLE"]);
-    await until(() => sc.log().includes("ears.blocks_dropped count=1\n"), "the counter");
+    await until(() => sc.log().includes("ears.blocks_dropped count=2\n"), "the counter");
     expect(await sc.run("dirty()")).toBe(0);
   });
 
