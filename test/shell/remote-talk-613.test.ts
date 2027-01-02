@@ -21,7 +21,11 @@ import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Secret } from "../../src/shell/google-broker/keychain.js";
-import { readGoogleGrant, writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import {
+  MAX_CALENDARS,
+  readGoogleGrant,
+  writeGooglePolicy,
+} from "../../src/shell/google-broker/policy.js";
 import { basePolicy } from "./google-fake-478.js";
 import { terminal, until } from "./terminal-613.js";
 
@@ -88,8 +92,15 @@ interface Options {
   exit?: number;
   /** How long after its last line the command there ends, whatever it is told. */
   lateMs?: number;
+  /** How long the other machine waits before its first line, and before its last one. */
+  openMs?: number;
+  lineMs?: number;
+  /** How long the other machine keeps its connection open after its address. */
+  holdMs?: number;
   /** The browser makes the folder for the app's id unusable before it passes on the code. */
   spoil?: boolean;
+  /** The other machine logs the port that the talk names. */
+  hearPort?: boolean;
 }
 
 /** What the stand-in logs: its arguments, what the talk has as its terminal, a line of the sign-in. */
@@ -97,7 +108,7 @@ interface Entry {
   role: string;
   argv?: string[];
   terminal?: boolean[];
-  line?: { open?: string };
+  line?: { open?: string; port?: number };
 }
 
 /** A home of its own, an agent's host root, and a PATH whose ssh, open and xdg-open are the stand-in. */
@@ -146,10 +157,14 @@ function setUp(options: Options = {}) {
     after: options.after,
     exit: options.exit,
     lateMs: options.lateMs,
+    holdMs: options.holdMs,
+    openMs: options.openMs,
+    lineMs: options.lineMs,
     spoil: options.spoil && dirname(signIns),
+    hearPort: options.hearPort,
   };
   writeFileSync(join(state, "codes.json"), JSON.stringify(options.codes ?? [0]));
-  const env = {
+  const env: Record<string, string> = {
     PATH: `${bin}:${process.env.PATH ?? ""}`,
     HOME: home,
     TMPDIR: root,
@@ -184,6 +199,19 @@ const browserCalls = (t: Fixture) => t.log().filter(({ role }) => role.endsWith(
 const askedFor = (t: Fixture) => t.log().find(({ line }) => line?.open !== undefined)?.line?.open;
 /** The files that keep the app of a login, and what a sign-in left beside them. */
 const keptFiles = (t: Fixture) => readdirSync(join(t.home, ".bob", "host", "sign-ins"));
+const MODULE = fileURLToPath(
+  new URL("../../dist/shell/google-broker/remote-talk.js", import.meta.url),
+);
+/** A program that calls the built `talkOverSsh` itself: the command ends with process.exit at once. */
+function driver(t: Fixture, name: string, limitMs?: number): string {
+  const path = join(t.root, name);
+  const limit = limitMs === undefined ? "" : `, signInLimitMs: ${limitMs}`;
+  writeFileSync(
+    path,
+    `import { talkOverSsh } from ${JSON.stringify(MODULE)};\nprocess.exitCode = await talkOverSsh({ login: ${JSON.stringify(LOGIN)}, hostRoot: ${JSON.stringify(t.host)}${limit} });\n`,
+  );
+  return path;
+}
 const SSH_ARGS = [
   "-a",
   "-x",
@@ -560,6 +588,51 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     );
   }
 
+  for (const [what, refusedLine] of [
+    ["-1 calendars", { ...DONE, calendars: -1 }],
+    ["one calendar more than a policy can have", { ...DONE, calendars: MAX_CALENDARS + 1 }],
+    ["1.5 calendars", { ...DONE, calendars: 1.5 }],
+    ["a text for calendars", { ...DONE, calendars: "2" }],
+    ["-1 days", { ...DONE, days: -1 }],
+  ] as ReadonlyArray<readonly [string, object]>) {
+    it(
+      `not-done: a machine with ${what} has not confirmed the sign-in`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).not.toContain("Signed in as");
+        expect(talk.screen()).toContain("may have worked all the same");
+        expect(existsSync(t.signIns)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "done: the most calendars a policy can have is confirmed",
+    async () => {
+      const refusedLine = { ...DONE, calendars: MAX_CALENDARS };
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: ${MAX_CALENDARS}.`);
+    },
+    LIMIT,
+  );
+
+  it(
+    "done: no calendar and no day is confirmed",
+    async () => {
+      const refusedLine = { ...DONE, calendars: 0, days: 0 };
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 0.`);
+    },
+    LIMIT,
+  );
+
   it(
     "not-done: a command that ends too late is not believed when the timer here is late as well",
     async () => {
@@ -596,6 +669,50 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       );
       expect(sshCalls(t)).toHaveLength(2);
       expect(existsSync(t.signIns)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  for (const [what, reason] of [
+    ["an object with no usable toString", { toString: 1 }],
+    ["a number", 42],
+    ["a list", ["hello"]],
+  ] as const) {
+    it(
+      `plain: ${what} in refused is one fixed line`,
+      async () => {
+        const refusedLine = { refused: reason };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("Not signed in: (no readable reason)");
+      },
+      LIMIT,
+    );
+
+    it(
+      `plain: ${what} in unconfirmed is one fixed line`,
+      async () => {
+        const refusedLine = { unconfirmed: reason };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine });
+        const talk = t.open();
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain(
+          "Not confirmed: (no readable reason). Run the same command again.",
+        );
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "plain: the JSON escapes of the two line breaks of Unicode in a reason are blanks",
+    async () => {
+      const lines = [String.raw`{"refused":"one\u2028two\u2029three"}`];
+      const t = setUp({ codes: [77, 0], mode: "lines", lines });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("Not signed in: one two three");
     },
     LIMIT,
   );
@@ -701,6 +818,67 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
     LIMIT,
   );
 
+  it(
+    "browser: an error after the sign-in has its answer prints nothing into the talk",
+    async () => {
+      const t = setUp({
+        codes: [77, 0],
+        mode: "refused-line",
+        browser: "late-error",
+        refusedLine: DONE,
+        lateMs: 1000,
+      });
+      const talk = t.open();
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain("Signed in as");
+      expect(talk.screen()).not.toContain("The browser program did not start");
+    },
+    LIMIT,
+  );
+
+  it(
+    "browser: one that ends with 1 while the sign-in waits still says so",
+    async () => {
+      const t = setUp({
+        codes: [77, 0],
+        mode: "refused-line",
+        browser: "exit1",
+        refusedLine: DONE,
+      });
+      const talk = t.open();
+      await until(
+        () => talk.screen().includes("The browser program did not start or ended with an error."),
+        () => talk.screen(),
+      );
+      expect(talk.screen()).toContain("on this computer:\r\n");
+      talk.type("\u0003");
+      expect(await talk.ends()).toBe("SIGINT");
+    },
+    LIMIT,
+  );
+
+  it(
+    "browser: a refusal read before the missing program's error leaves no stack trace",
+    async () => {
+      const t = setUp({
+        codes: [77],
+        mode: "open-refused",
+        refusedLine: { refused: "the other machine has no such login" },
+      });
+      // Only the stand-in ssh and node: a search that goes on would find the real browser program.
+      for (const opener of ["open", "xdg-open"]) rmSync(join(t.bin, opener));
+      symlinkSync(Bun.which("node") ?? "", join(t.bin, "node"));
+      t.env.PATH = t.bin;
+      const talk = terminal(cleanups, ["node", driver(t, "driver-browser.mjs")], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      const screen = talk.screen();
+      expect(screen).toContain("Not signed in: the other machine has no such login");
+      expect(screen).not.toContain("node:events");
+      expect(screen).not.toContain("ENOENT");
+    },
+    LIMIT,
+  );
+
   for (const [what, browser] of [
     ["cannot start", "ok"],
     ["ends with 1", "exit1"],
@@ -745,6 +923,374 @@ describe("bob talk --ssh: the sign-in (bob#613)", () => {
       LIMIT,
     );
   }
+
+  it(
+    "kept-app: a file that disappears between linking and reading it again is named as gone",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "signin", browser: "ok" });
+      const hook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const link = fs.linkSync;
+fs.linkSync = (from, to) => { link(from, to); fs.rmSync(to, { force: true }); };
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(hook)}`;
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(talk.screen()).toContain(
+        `Nothing is kept in ${t.signIns} any more. Run the same command again.`,
+      );
+      expect(existsSync(t.signIns)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
+    "limit: a login that connects and never writes ends with one line after the limit",
+    async () => {
+      const t = setUp({
+        codes: [77],
+        mode: "lines",
+        lines: [],
+        stay: true,
+        surviveMs: 2000,
+        hearPort: true,
+      });
+      const module = fileURLToPath(
+        new URL("../../dist/shell/google-broker/remote-talk.js", import.meta.url),
+      );
+      const driver = join(t.root, "driver-limit.mjs");
+      writeFileSync(
+        driver,
+        `import { talkOverSsh } from ${JSON.stringify(module)};\nprocess.exitCode = await talkOverSsh({ login: ${JSON.stringify(LOGIN)}, hostRoot: ${JSON.stringify(t.host)}, signInLimitMs: 800 });\n`,
+      );
+      const talk = terminal(cleanups, ["node", driver], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      expect(
+        talk
+          .screen()
+          .trim()
+          .split(/[\r\n]+/),
+      ).toEqual([
+        "Not signed in: the sign-in was not finished within ten minutes. Run the same command again.",
+      ]);
+      const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+      expect(await reach(port)).toBe(false);
+      // The stand-in would write this two seconds after it read the line with the port.
+      await Bun.sleep(1500);
+      expect(existsSync(join(t.state, "survived"))).toBe(false);
+    },
+    LIMIT,
+  );
+
+  for (const [what, browser, sent] of [
+    ["the wait for Google's answer", "none", false],
+    ["the wait for the last line", "ok", true],
+    ["the wait for the last line after a refusal at Google", "deny", false],
+  ] as const) {
+    it(
+      `limit: ${what} is given up after the limit, and what it says is true then`,
+      async () => {
+        const t = setUp({
+          codes: [77],
+          mode: "open-hold",
+          browser,
+          holdMs: 5_000,
+          hearPort: true,
+        });
+        const talk = terminal(cleanups, ["node", driver(t, "driver-wait.mjs", 800)], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        const screen = talk.screen();
+        expect(screen).toContain("Not signed in: the sign-in was not finished within ten minutes.");
+        expect(
+          screen.includes("Google's code was already sent, so it may have worked all the same"),
+        ).toBe(sent);
+        // bob did not wait until the other machine ended the connection.
+        expect(t.log().some(({ role }) => role === "held")).toBe(false);
+        const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+        expect(await reach(port)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  for (const [what, said, slow] of [
+    [
+      "reading the kept app again",
+      false,
+      // The second time that bob reads the file, it stands still for 2.5 seconds.
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const real = fs.readFileSync;
+let times = 0;
+fs.readFileSync = (path, ...rest) => {
+  if (String(path).includes("/sign-ins/") && ++times === 2)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+  return real(path, ...rest);
+};
+syncBuiltinESMExports();`,
+    ],
+    [
+      "a terminal that took bob's line late",
+      true,
+      `const real = process.stdout.write.bind(process.stdout);
+process.stdout.write = (text, ...rest) => {
+  if (String(text).includes("bob tries to open"))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2500);
+  return real(text, ...rest);
+};`,
+    ],
+  ] as const) {
+    it(
+      `limit: no page opens after the limit, also when the time passed in ${what}`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+        t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
+        const path = driver(t, "driver-read.mjs", 2_000);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
+        expect(talk.screen().includes("bob tries to open your browser")).toBe(said);
+        expect(browserCalls(t)).toEqual([]);
+      },
+      LIMIT,
+    );
+  }
+
+  for (const [what, limitMs, waits, lastLine, preload] of [
+    [
+      "two waits that are shorter, but together longer, than the limit",
+      ...([3_000, [2_000, 2_000], false, ""] as const),
+    ],
+    [
+      "a last line that comes after the limit, while the timer here is late as well",
+      4_000,
+      [0, 4_200],
+      true,
+      // bob's own program stands still from 3.5 to 5.5 seconds after the start.
+      `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 4000) real(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000), 3500);
+  return real(run, ms, ...rest);
+};`,
+    ],
+  ] as const) {
+    it(
+      `limit: ${what}: no sign-in, and nothing is kept`,
+      async () => {
+        const [openMs, lineMs] = waits;
+        const more = { browser: "ok", refusedLine: DONE, openMs, lineMs };
+        const t = setUp({ codes: [77, 0], mode: "refused-line", ...more });
+        if (preload)
+          t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+        const path = driver(t, "driver-clock.mjs", limitMs);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        expect(talk.screen()).toContain("was not finished within ten minutes. Google's code was");
+        expect(talk.screen()).not.toContain("Signed in as");
+        expect(sshCalls(t)).toHaveLength(2);
+        // Whether the other machine came to its last line before bob gave up.
+        expect(t.log().some(({ role }) => role === "last-line")).toBe(lastLine);
+        expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "limit: the time begins before ssh starts",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      // bob's own program stands still for 1.4 seconds while it gets ready for the connection. The
+      // timer runs late as well, so that the clock has to decide.
+      const slow = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+const later = globalThis.setTimeout;
+let timer = "no timer";
+globalThis.setTimeout = (work, ms, ...rest) => {
+  if (ms === 900) timer = "the timer";
+  return later(work, ms === 900 ? 6000 : ms, ...rest);
+};
+childProcess.spawn = (command, args, ...rest) => {
+  const child = real(command, args, ...rest);
+  if (command === "ssh" && args.includes("-T")) {
+    console.log("before ssh: " + timer);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1400);
+  }
+  return child;
+};
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(slow)}`;
+      const talk = terminal(cleanups, ["node", driver(t, "driver-start.mjs", 900)], t.env, t.root);
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain("before ssh: the timer");
+      expect(talk.screen()).toContain("was not finished within ten minutes. Run the same");
+      expect(talk.screen()).not.toContain("Signed in as");
+      expect(browserCalls(t)).toEqual([]);
+      expect(sshCalls(t)).toHaveLength(2);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
+    "when ssh cannot even be started, nothing stays open and no limit ends later",
+    async () => {
+      const t = setUp({ codes: [77, 0] });
+      const broken = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, args, ...rest) => {
+  if (command === "ssh" && args.includes("-T")) throw new Error("no more processes");
+  return real(command, args, ...rest);
+};
+syncBuiltinESMExports();`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(broken)}`;
+      const path = driver(t, "driver-broken.mjs", 900);
+      const caught = `.catch((err) => console.log("caught: " + err.message));`;
+      writeFileSync(path, readFileSync(path, "utf8").replace(/;\n$/, caught));
+      const talk = terminal(cleanups, ["node", path], t.env, t.root);
+      // The program ends by itself: the address on this machine is closed, the timer is gone.
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain("caught: no more processes");
+      expect(talk.screen()).not.toContain("TooLong");
+    },
+    LIMIT,
+  );
+
+  /** A hook for node: what the callback of bob's second line to ssh (Google's code) is. */
+  const secondWrite = (took: string): string => {
+    const preload = `import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const real = childProcess.spawn;
+childProcess.spawn = (command, ...rest) => {
+  const child = real(command, ...rest);
+  if (command === "ssh") {
+    const write = child.stdin.write.bind(child.stdin);
+    let lines = 0;
+    child.stdin.write = (line, done) => write(line, ++lines === 2 ? ${took} : done);
+  }
+  return child;
+};
+syncBuiltinESMExports();`;
+    return `--import=data:text/javascript,${encodeURIComponent(preload)}`;
+  };
+
+  it(
+    "done: the last line may come before bob learns that ssh took Google's code",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      t.env.NODE_OPTIONS = secondWrite("(err) => setTimeout(() => done(err), 1500)");
+      const path = driver(t, "driver-early.mjs", 20_000);
+      const talk = terminal(cleanups, ["node", path], t.env, t.root);
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(true);
+    },
+    LIMIT,
+  );
+
+  for (const [what, took, sent] of [
+    ["ssh never says that it took Google's code", "() => {}", false],
+    [
+      "ssh took Google's code, and bob learns it after the limit",
+      "() => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); done(); }",
+      true,
+    ],
+  ] as const) {
+    it(
+      `limit: ${what}: given up after the limit, and what it says is true then`,
+      async () => {
+        const t = setUp({ codes: [77, 0], mode: "open-hold", browser: "ok", hearPort: true });
+        t.env.NODE_OPTIONS = secondWrite(took);
+        const path = driver(t, "driver-write.mjs", 2_500);
+        const talk = terminal(cleanups, ["node", path], t.env, t.root);
+        expect(await talk.ends()).toBe(1);
+        const screen = talk.screen();
+        expect(screen).toContain("Not signed in: the sign-in was not finished within ten minutes.");
+        expect(screen.includes("Google's code was already sent")).toBe(sent);
+        const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+        expect(await reach(port)).toBe(false);
+      },
+      LIMIT,
+    );
+  }
+
+  it(
+    "limit: the command itself sets a limit of ten minutes on a sign-in",
+    async () => {
+      const t = setUp({
+        codes: [77],
+        mode: "lines",
+        lines: [],
+        stay: true,
+        surviveMs: 2000,
+        hearPort: true,
+      });
+      // The hook shortens the timer of ten minutes, and no other, and says so.
+      const sooner = `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 600000) console.log("a timer of ten minutes");
+  return real(run, ms === 600000 ? 500 : ms, ...rest);
+};`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(sooner)}`;
+      const talk = t.open();
+      expect(await talk.ends()).toBe(1);
+      expect(talk.screen()).toContain(
+        "Not signed in: the sign-in was not finished within ten minutes. Run the same command again.",
+      );
+      expect(talk.screen()).toContain("a timer of ten minutes");
+      const port = Number(t.log().find(({ role }) => role === "port")?.line?.port);
+      expect(await reach(port)).toBe(false);
+    },
+    LIMIT,
+  );
+
+  it(
+    "limit: a sign-in whose code was taken and confirmed in time is not given up while the command there ends, within its five seconds",
+    async () => {
+      const t = setUp({
+        codes: [77, 0],
+        mode: "refused-line",
+        browser: "ok",
+        refusedLine: DONE,
+        lateMs: 1_500,
+      });
+      const says = `const real = globalThis.setTimeout;
+globalThis.setTimeout = (run, ms, ...rest) => {
+  if (ms === 5000) console.log("a timer of five seconds");
+  return real(run, ms, ...rest);
+};`;
+      t.env.NODE_OPTIONS = `--import=data:text/javascript,${encodeURIComponent(says)}`;
+      const talk = terminal(cleanups, ["node", driver(t, "driver-over.mjs", 900)], t.env, t.root);
+      expect(await talk.ends()).toBe(0);
+      expect(talk.screen()).toContain("a timer of five seconds");
+      expect(talk.screen()).toContain(`Signed in as ${ACCOUNT}. Calendars: 2.`);
+      expect(existsSync(join(t.host, "sign-ins", LOGIN))).toBe(true);
+    },
+    LIMIT,
+  );
+
+  it(
+    "limit: a sign-in in time ends without waiting for the limit",
+    async () => {
+      const t = setUp({ codes: [77, 0], mode: "refused-line", browser: "ok", refusedLine: DONE });
+      const module = fileURLToPath(
+        new URL("../../dist/shell/google-broker/remote-talk.js", import.meta.url),
+      );
+      const driver = join(t.root, "driver-time.mjs");
+      writeFileSync(
+        driver,
+        `import { talkOverSsh } from ${JSON.stringify(module)};\nprocess.exitCode = await talkOverSsh({ login: ${JSON.stringify(LOGIN)}, hostRoot: ${JSON.stringify(t.host)}, signInLimitMs: 60000 });\n`,
+      );
+      const talk = terminal(cleanups, ["node", driver], t.env, t.root);
+      const started = Date.now();
+      expect(await talk.ends()).toBe(0);
+      expect(Date.now() - started).toBeLessThan(20_000);
+    },
+    LIMIT,
+  );
 
   it(
     "once: a talk that ends with 77 again after the sign-in ends with 1, and never signs in twice",
@@ -915,4 +1461,20 @@ describe("bob talk --ssh: arguments (bob#613)", () => {
       LIMIT,
     );
   }
+});
+
+describe("bob talk: the provider registry (bob#669)", () => {
+  it(
+    "registry: talk --ssh works with a providers.yaml that is no YAML, and talk <agent> stops",
+    async () => {
+      const t = setUp({ codes: [0] });
+      mkdirSync(join(t.home, ".config", "bob"), { recursive: true });
+      writeFileSync(join(t.home, ".config", "bob", "providers.yaml"), "provider: [\n");
+      expect(await t.open().ends()).toBe(0);
+      const agent = terminal(cleanups, ["node", BOB, "talk", AGENT], t.env, t.root);
+      expect(await agent.ends()).toBe(1);
+      expect(agent.screen()).toContain("provider registry");
+    },
+    LIMIT,
+  );
 });

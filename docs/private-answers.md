@@ -129,9 +129,11 @@ On macOS, with the grant and the settings from above. The agent need not run.
 
 ```
 $ bob talk agent-a
-Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.
+Private talk with agent-a (bob 0.2.0). bob saves no question and no answer. It remembers the last three until the talk ends. "exit" ends the talk.
 > what is on tomorrow?
   Tomorrow at 15:00: dentist.
+> and on thursday?
+  Thursday at 12:30: lunch with Kim.
 > exit
 ```
 
@@ -238,7 +240,17 @@ each question that the trail has; the README has the details.
   the grant's `limits.task.windowDays`, but at least one day. Then it asks again.
   So a greeting reads the calendars too, and counts towards the grant's daily limits.
 - One UTC day: the `limits.daily` of the grant. Lookups past it are refused until the next day.
-- Each question is answered by itself: the model does not see earlier ones.
+- With a question the model gets up to three before it in the same talk, each with its answer as
+  cleaned for the terminal, before the lines are wrapped, and without a reason in brackets. They are
+  there for a question like "and on thursday?". Each is cut, a question after 500 and an answer after
+  1,000 characters, with "…" for the rest, and the oldest are left out until what is left takes no
+  more characters than a quarter of `context_window`; that can leave none. A character is a UTF-16
+  code unit here; where the cut would leave half of a pair, it comes one earlier. bob holds them in
+  memory only, until the talk ends. They do not replace a lookup: when any are handed over, bob does
+  not show the model's text until a lookup for the question itself was made and not refused. Without
+  one, bob looks up the coming days as above, once, when the grant allows `events.list` and a model
+  call and a lookup are left, and asks again. When there is still no such lookup, the question ends
+  without an answer.
 
 ## Mail
 
