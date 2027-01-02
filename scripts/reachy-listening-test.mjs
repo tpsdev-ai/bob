@@ -148,7 +148,7 @@ function healthText(health, expect) {
   return text;
 }
 
-/** Connect, configure and take the first line. Returns null, or the reason the
+/** Connect, configure and take the client's first line (it skips blank ones). Returns null, or the reason the
  *  handshake failed. */
 async function handshake(client, expect, state) {
   const opened = await bounded(client.connect(), 5_000).catch((err) => err);
@@ -160,7 +160,7 @@ async function handshake(client, expect, state) {
   if (sent === TIMEOUT) return "the configure write did not complete within 5 s";
   if (sent instanceof Error) return "the configure write failed";
   const first = await bounded(state.first, 5_000);
-  if (first === TIMEOUT) return "no line arrived within 5 s";
+  if (first === TIMEOUT) return "the client delivered no line within 5 s";
   return state.reason;
 }
 
@@ -228,7 +228,7 @@ export async function runListeningTest({
         endRun(
           decoded.kind === "malformed"
             ? `the decoder refused a line: ${decoded.reason}`
-            : "the first line is not a health line",
+            : "the client's first line is not a health line",
         );
       } else {
         const bad = checkMouthHealth(decoded.health, expect);

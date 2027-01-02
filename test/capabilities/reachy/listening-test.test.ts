@@ -218,13 +218,13 @@ describe("the handshake", () => {
     expect(configure.args.generation as number).toBeGreaterThanOrEqual(1);
   }, 20_000);
 
-  it("exits 1 when the first line is not a health line", async () => {
+  it("exits 1 when the client's first line is not a health line", async () => {
     const side = await standIn((command, sock) => {
       if (command.command === "configure") send(sock, [transcript("hello there")]);
     });
     const run = launch(baseArgs(side.socket));
     expect(await run.done).toBe(1);
-    expect(run.output()).toContain("the first line is not a health line");
+    expect(run.output()).toContain("the client's first line is not a health line");
   }, 20_000);
 
   it("names the fields the first health line failed, never their values", async () => {
