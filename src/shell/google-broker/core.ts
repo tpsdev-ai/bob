@@ -14,6 +14,7 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { ROOMS, roomOf } from "../rooms.js";
 import type { AdmissionToken, TurnAdmission } from "../turn-admission.js";
 import type { TurnOrigin } from "../turn-origin.js";
 import { clearCachedTokens } from "./credentials.js";
@@ -446,8 +447,10 @@ async function reconcile(state: GrantState): Promise<{ remaining: number }> {
   }
 }
 
-/** bob#613: only `bob talk` asks. No turn of a running agent has this origin (turn-origin.ts). */
-const isPrivate = (origin: TurnOrigin | undefined): boolean => origin?.kind === "talk";
+/** bob#613: only `bob talk` asks (rooms.ts). No turn of a running agent has its origin
+ *  (turn-origin.ts). */
+export const isPrivate = (origin: TurnOrigin | undefined): boolean =>
+  ROOMS[roomOf(origin)].privateAnswers;
 
 type Check = { ok: true; policy: GooglePolicy } | { ok: false; code: BrokerDenial };
 

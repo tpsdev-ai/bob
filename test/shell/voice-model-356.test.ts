@@ -87,6 +87,8 @@ providers:
 `;
 const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
 const SPOKEN = "what time is it";
+const VOICE_TOLD =
+  "Somebody in the room spoke to you, and you do not know who. Only what you say with reachy_say is heard, and everybody who is near can hear it.";
 const VOICE = {
   kind: "voice",
   speakerVerified: false,
@@ -304,6 +306,26 @@ describe("a voice turn and its model (#356)", () => {
       expect(voice.asked).toHaveLength(2);
       const others = world.built.filter((b) => b.config.voiceSpeech === undefined);
       expect(others.map((b) => b.session.provenance)).toEqual(others.map(() => undefined));
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("the voice session's contract starts with the room's line, and no other session has it (#613)", async () => {
+    ownProvider();
+    const voice = await voiceServer();
+    writeAgent(entry("room", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    try {
+      await world.handle.admitTurn(CHANNEL, "before");
+      await world.handle.admitTurn(VOICE, SPOKEN);
+      const contract = (b: { config: RunSessionConfig }) => b.config.standingContract;
+      const [resident, channel] = world.built.filter((b) => b.config.voiceSpeech === undefined);
+      const own = contract(resident as (typeof world.built)[number]) as string;
+      expect(own.length).toBeGreaterThan(100);
+      expect(world.voice().map(contract)).toEqual([`${VOICE_TOLD}\n${own}`]);
+      expect(contract(channel as (typeof world.built)[number])?.includes(VOICE_TOLD)).toBe(false);
     } finally {
       await world.handle.shutdown();
     }

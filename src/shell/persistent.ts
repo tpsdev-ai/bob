@@ -55,6 +55,7 @@ import {
 } from "./provider-fallbacks.js";
 import type { ProviderRefusedError } from "./provider-refusal.js";
 import { type ProviderRegistry, resolveRuntimeProviderName } from "./provider-registry.js";
+import { ROOMS, type Room, roomOf } from "./rooms.js";
 import {
   attachFlairBootstrap,
   createPiRunSession,
@@ -72,6 +73,15 @@ import {
   type TurnAdmission,
 } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
+
+// bob#613: tells the agent in which room this session is, in the first line of its standing
+// contract: the contract's cap cuts from the end. With a line it returns a new config, so the
+// other sessions keep the contract that they have.
+function toldConfig(own: RunSessionConfig, room: Room): RunSessionConfig {
+  const told = ROOMS[room].told;
+  if (told === undefined || own.standingContract === undefined) return own;
+  return { ...own, standingContract: `${told}\n${own.standingContract}` };
+}
 
 export interface RunPersistentOptions {
   // Agent name. Config lives at <agentsRoot>/<name>/.
@@ -330,16 +340,21 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     const reachySources = config.extensionSources.filter(
       (source) => config.capabilityBySource?.[source] === "reachy",
     );
-    return buildBeside({
-      ...base,
-      extensionSources: reachySources,
-      capabilityBySource: Object.fromEntries(reachySources.map((source) => [source, "reachy"])),
-      privateSession: "voice-transcript",
-      tools: ["reachy_say"],
-      excludeTools: [],
-      turnAdmission: admission,
-      voiceSpeech: speak,
-    });
+    return buildBeside(
+      toldConfig(
+        {
+          ...base,
+          extensionSources: reachySources,
+          capabilityBySource: Object.fromEntries(reachySources.map((source) => [source, "reachy"])),
+          privateSession: "voice-transcript",
+          tools: ["reachy_say"],
+          excludeTools: [],
+          turnAdmission: admission,
+          voiceSpeech: speak,
+        },
+        "voice",
+      ),
+    );
   }
   // bob#234: a conversation and a scheduled job's run have sessions of their own, built
   // from the finished config, one for each provider they ask. The set holds how to stop
@@ -350,12 +365,15 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
     // In a file: a job's history, and a server channel's on the primary. A
     // direct message is kept in memory only.
     const inServer = origin.kind === "discord" && origin.guildId !== undefined;
-    const own: RunSessionConfig = {
-      ...(entry === undefined ? config : fallbackSessionConfig(config, entry, opts.registry)),
-      persistent: false,
-      sessionFile: origin.kind === "cron" || (inServer && entry === undefined),
-      borrower: entry === undefined ? "primary" : "fallback",
-    };
+    const own: RunSessionConfig = toldConfig(
+      {
+        ...(entry === undefined ? config : fallbackSessionConfig(config, entry, opts.registry)),
+        persistent: false,
+        sessionFile: origin.kind === "cron" || (inServer && entry === undefined),
+        borrower: entry === undefined ? "primary" : "fallback",
+      },
+      roomOf(origin),
+    );
     const session = await buildBeside(own);
     // Steering queues the "what remains" note and starts no request of its own. pi sends it
     // inside the turn's prompt while that runs; `beginTurn` drops one that is in the queue
