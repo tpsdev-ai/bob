@@ -1,8 +1,8 @@
 // bob#674 — a named pipe in the place of .pi-agent/models.json or .pi-agent/auth.json
-// is refused by everything in bob that reads them or lets pi read them.
+// is refused before bob or pi waits for it, and so is what is no regular file.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,7 @@ const run = {
   "bob models": async () => (await import(src + "/models.ts")).applyModelScaffold(name, root),
 };
 run["a start with fallbacks"] = run["a start"];
+run["a voice model beside a stored key"] = run["a voice model"];
 const said = [];
 const login = {
   name,
@@ -63,35 +64,57 @@ const notRegular = (path: string, file: string) =>
 const notProven = (path: string) =>
   `bob: refusing to start a session — bob cannot prove ${path} carries no reserved provider entry (could not read it).`;
 
-describe("a named pipe in place of models.json or auth.json", () => {
-  const cases: Array<[string, string, (path: string, file: string) => string]> = [
-    ["a start", "models.json", notRegular],
-    ["a start", "auth.json", notRegular],
-    ["a start with fallbacks", "models.json", notRegular],
-    ["a start with fallbacks", "auth.json", notRegular],
-    ["a voice model", "models.json", notRegular],
-    ["a voice model", "auth.json", notRegular],
-    ["bob login", "models.json", notRegular],
-    ["bob login", "auth.json", (p) => `bob login agent-a: cannot read ${p} (not a regular file)`],
-    ["bob logout", "models.json", notRegular],
-    ["bob logout", "auth.json", (p) => `bob logout agent-a: cannot read ${p} (not a regular file)`],
-    ["bob onboard --force", "models.json", notProven],
-    ["bob onboard --force", "auth.json", notProven],
+const noLook = (path: string) =>
+  `bob: cannot tell whether ${path} is a regular file (ELOOP). Remedy: repair or remove it, then run the command again.`;
+const notRead = (what: string) => (path: string) =>
+  `${what} agent-a: cannot read ${path} (not a regular file)`;
+
+const PUT: Record<string, (path: string) => void> = {
+  "a named pipe": (path) => expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0),
+  "a folder": (path) => mkdirSync(path),
+  "a link to /dev/null": (path) => symlinkSync("/dev/null", path),
+  "a link to itself": (path) => symlinkSync(path, path),
+};
+
+describe("models.json or auth.json is no regular file", () => {
+  const cases: Array<[string, string, string, (path: string, file: string) => string]> = [
+    ["a start", "models.json", "a named pipe", notRegular],
+    ["a start", "auth.json", "a named pipe", notRegular],
+    ["a start with fallbacks", "models.json", "a named pipe", notRegular],
+    ["a start with fallbacks", "auth.json", "a named pipe", notRegular],
+    ["a voice model", "models.json", "a named pipe", notRegular],
+    ["a voice model", "auth.json", "a named pipe", notRegular],
+    ["a voice model beside a stored key", "auth.json", "a named pipe", notRegular],
+    ["bob login", "models.json", "a named pipe", notRegular],
+    ["bob login", "auth.json", "a named pipe", notRead("bob login")],
+    ["bob logout", "models.json", "a named pipe", notRegular],
+    ["bob logout", "auth.json", "a named pipe", notRead("bob logout")],
+    ["bob onboard --force", "models.json", "a named pipe", notProven],
+    ["bob onboard --force", "auth.json", "a named pipe", notProven],
     [
       "bob models",
       "models.json",
+      "a named pipe",
       (p) => `bob models: refusing non-file, symlink, or hard-linked ${p}`,
     ],
-    ["bob models", "auth.json", notProven],
+    ["bob models", "auth.json", "a named pipe", notProven],
+    ["a start", "models.json", "a folder", notRegular],
+    ["a start", "auth.json", "a folder", notRegular],
+    ["bob login", "models.json", "a folder", notRegular],
+    ["bob login", "auth.json", "a folder", notRead("bob login")],
+    ["bob logout", "auth.json", "a link to /dev/null", notRead("bob logout")],
+    ["a start", "auth.json", "a link to itself", noLook],
+    ["bob login", "models.json", "a link to itself", noLook],
   ];
-  // In a child process with a limit: a read by path would wait for a writer.
+  // In a child process with a limit: a read by path would wait for a pipe's writer.
   it.each(cases)(
-    "%s refuses %s",
-    (what, file, refusal) => {
+    "%s: %s is %s",
+    (what, file, there, refusal) => {
       const agent = join(root, "agent-a");
       const piDir = join(agent, ".pi-agent");
       mkdirSync(join(agent, "work"), { recursive: true });
       mkdirSync(piDir);
+      const storedKey = what === "a voice model beside a stored key";
       writeFileSync(
         join(agent, "bob.yaml"),
         [
@@ -99,10 +122,10 @@ describe("a named pipe in place of models.json or auth.json", () => {
           "  id: agent-a",
           "  role: coder",
           "provider:",
-          "  name: ollama",
+          `  name: ${storedKey ? "openai" : "ollama"}`,
           "  model: m1",
           "  context_window: 65536",
-          "  base_url: http://127.0.0.1:9/v1",
+          ...(storedKey ? [] : ["  base_url: http://127.0.0.1:9/v1"]),
           ...(what === "a start with fallbacks"
             ? [
                 "  fallbacks:",
@@ -119,7 +142,7 @@ describe("a named pipe in place of models.json or auth.json", () => {
         ].join("\n"),
       );
       const path = join(piDir, file);
-      expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0);
+      PUT[there]?.(path);
       const probe = join(root, "probe.ts");
       writeFileSync(probe, PROBE);
       const src = fileURLToPath(new URL("../../src/shell", import.meta.url));

@@ -548,15 +548,21 @@ export function assertNoReservedProviderEntries(
 /**
  * Refuse a `models.json` or `auth.json` that is there but no regular file, for example a
  * named pipe. Call it before pi reads them: pi reads by path and would wait for a pipe's
- * writer. A file that stat cannot look at is left to the reader that comes next.
+ * writer. An error of stat other than ENOENT is a refusal, too: a pipe may be there.
  */
 export function assertPiFilesRegular(piAgentDir: string): void {
   for (const file of ["models.json", "auth.json"]) {
     const path = join(piAgentDir, file);
-    let regular = true;
+    let regular: boolean;
     try {
       regular = statSync(path).isFile();
-    } catch {}
+    } catch (err) {
+      const { code, message } = err as NodeJS.ErrnoException;
+      if (code === "ENOENT") continue;
+      throw new Error(
+        `bob: cannot tell whether ${path} is a regular file (${code ?? message}). Remedy: repair or remove it, then run the command again.`,
+      );
+    }
     if (!regular) {
       throw new Error(
         `bob: ${path} is not a regular file. Remedy: put the agent's ${file} there, or remove it, then run the command again.`,
