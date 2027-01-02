@@ -436,13 +436,14 @@ class Ears:
 
     def _reset(self, *parts):
         """Attempts every reset and reports the first failure as an EarsError, using
-        MODEL_UNAVAILABLE when it has no code."""
+        MODEL_UNAVAILABLE when it has no code. A failure overwrites the buffers."""
         self._failed = None
         for part in parts:
             try:
                 part.reset()
             except Exception as err:
                 self._failed = self._failed or code_of(err)
+                self._forget()  # before another part is tried
         if self._failed:
             raise EarsError(self._failed)
 
