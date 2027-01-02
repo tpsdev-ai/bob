@@ -7,7 +7,7 @@
 //
 // The command SHOWS what the sidecar reports and one person judges it with the
 // table in sidecar/reachy-voice/RUNBOOK.md, section 9. Exit 0 says only that
-// every exercise was run.
+// the exercises were run.
 import { randomInt, randomUUID } from "node:crypto";
 import { writeSync } from "node:fs";
 import { Value } from "typebox/value";
