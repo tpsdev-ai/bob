@@ -3,7 +3,14 @@
 // the run non-zero, one short of the limit does not, a different call resets
 // the run, and an abort that fails, is missing or does not settle is reported.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
@@ -129,6 +136,20 @@ describe("runAgent loop breaker", () => {
     expect(res.aborted).toBeUndefined();
     expect(res.failed).toBe(true);
     expect(fake.aborts()).toBeGreaterThanOrEqual(1);
+  }, 15_000);
+
+  it("takes the limit from run.tool_loop_limit in bob.yaml", async () => {
+    appendFileSync(join(agentsRoot, "testbot", "bob.yaml"), "run:\n  tool_loop_limit: 2\n");
+    const fake = makeSession({ calls: [editCall, editCall], resolve: true });
+    const res = await runAgent({
+      name: "testbot",
+      prompt: "hi",
+      agentsRoot,
+      sessionFactory: factoryReturning(fake.session),
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.loopBreaker).toEqual({ toolName: "edit", count: 2 });
+    expect(fake.aborts()).toBe(1);
   }, 15_000);
 
   it("prints the repeated call; for a private session without the arguments, and without a name that is none of its tools", async () => {

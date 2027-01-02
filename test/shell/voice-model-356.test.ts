@@ -185,7 +185,7 @@ interface Asked {
 const sse = (delta: object, finish: string) =>
   `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
 
-/** The voice model says a line: it calls reachy_say. */
+/** A streamed tool call, of reachy_say unless the test names another tool. */
 const say = (text: string, name = "reachy_say") => {
   const call = { name, arguments: JSON.stringify({ text }) };
   return sse(
@@ -975,7 +975,7 @@ describe("bob models writes the voice provider's model (#356)", () => {
     await handle.shutdown();
   }, 30_000);
 
-  it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a base_url the entry is skipped, and the agent's own model is written when the provider block has one", () => {
+  it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a voice base_url only the agent's own model is written here", () => {
     const own = [...OLLAMA, `  base_url: ${LOCAL}`];
     const file = join(writeAgent(entry("undeclared", LOCAL), own), ".pi-agent", "models.json");
     writeFileSync(file, "{}");
