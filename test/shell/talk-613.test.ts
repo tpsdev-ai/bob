@@ -75,11 +75,14 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-type Body = { model: string; messages: Array<{ role: string; content: string }> };
+type Message = { role: string; content: string; tool_call_id?: string };
+type Body = { model: string; messages: Message[] };
 type Said = { text?: string; calls?: Array<[string, unknown]> };
 const DAY = { start: "2026-12-23T00:00:00", end: "2026-12-24T00:00:00" };
 const LOOKUP: Said = { calls: [["calendar_events", DAY]] };
-const lookedUp = ({ messages }: Body) => messages.some(({ role }) => role === "tool");
+/** Whether the question has a lookup's result: what bob hands over of earlier questions is none. */
+const lookedUp = ({ messages }: Body) =>
+  messages.some((m) => m.role === "tool" && m.tool_call_id !== "earlier_in_this_talk");
 const asked = ({ messages }: Body) => messages.find(({ role }) => role === "user")?.content;
 const echo = (body: Body): Said => (lookedUp(body) ? { text: `re: ${asked(body)}` } : LOOKUP);
 const says = (text: string) => (body: Body) => (lookedUp(body) ? { text } : LOOKUP);
@@ -233,7 +236,7 @@ const change = (t: Agent, over: object) =>
 
 describe("bob talk: questions and answers (bob#613)", () => {
   it(
-    "two-questions: a question is answered without a running agent and does not know the one before",
+    "two-questions: questions are answered without a running agent, and the second comes with the first",
     async () => {
       const t = setUp();
       const talk = t.open();
@@ -241,7 +244,7 @@ describe("bob talk: questions and answers (bob#613)", () => {
       const { stdout } = Bun.spawnSync(["node", BOB, "--version"]);
       const version = /^Running (bob [^,]+),/.exec(stdout.toString())?.[1];
       expect(talk.screen()).toStartWith(
-        `Private talk with agent-a (${version}). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.\r\n`,
+        `Private talk with agent-a (${version}). bob saves no question and no answer. It remembers the last three until the talk ends. "exit" ends the talk.\r\n`,
       );
       talk.type("\r");
       talk.type("first question\r");
@@ -252,7 +255,8 @@ describe("bob talk: questions and answers (bob#613)", () => {
       expect(await talk.ends()).toBe(0);
       const [one, two] = ["first question", "second question"];
       expect(t.requests.map(asked)).toEqual([one, one, two, two]);
-      expect(JSON.stringify(t.requests.slice(2))).not.toContain("first question");
+      const given = (n: number) => JSON.stringify(t.requests[n]?.messages);
+      expect([0, 2].map((n) => given(n).includes("re: first question"))).toEqual([false, true]);
       const home = join(t.root, "home");
       const read = auditTrail(AGENT, home);
       expect(read.findings).toHaveLength(0);
@@ -304,8 +308,11 @@ describe("bob talk: questions and answers (bob#613)", () => {
     async () => {
       const t = setUp({ program: "answers", title: "mark-title" });
       const talk = t.open();
+      // The second question comes with the first and its answer.
       talk.type("mark-question\r");
       await talk.shows("own: mark-question");
+      talk.type("mark-second\r");
+      await talk.shows("own: mark-second, after mark-question");
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
       const files = (readdirSync(t.root, { recursive: true }) as string[])
@@ -320,24 +327,30 @@ describe("bob talk: questions and answers (bob#613)", () => {
   it(
     "nothing-saved: no file holds a word of the question, the mail or the answer",
     async () => {
-      const marks = ["mark-question", "mark-title", "mark-mail", "mark-answer"];
-      const [question = "", title = "", mail = "", text = ""] = marks;
+      const marks = ["mark-question", "mark-title", "mark-mail", "mark-answer", "mark-second"];
+      const [question = "", title = "", mail = "", text = "", second = ""] = marks;
       const t = setUp({
         title,
         mails: [{ id: "m1", subject: mail, text: mail }],
         policy: { operations: ["events.list", "events.get", "messages.list", "messages.get"] },
         say: (body) => {
-          if (lookedUp(body)) return { text };
+          if (lookedUp(body)) return { text: `${text} to ${asked(body)}` };
           return { calls: [...(LOOKUP.calls ?? []), ["mail_search", { query: "mark" }]] };
         },
       });
       const talk = t.open();
-      talk.type(`${question}\r`);
-      await talk.shows(text);
+      for (const typed of [question, second]) {
+        talk.type(`${typed}\r`);
+        await talk.shows(`${text} to ${typed}`);
+      }
       talk.type("exit\r");
       expect(await talk.ends()).toBe(0);
       const seen = JSON.stringify(t.requests.at(-1));
-      for (const mark of [question, title, mail]) expect(seen).toContain(mark);
+      for (const mark of [second, title, mail]) expect(seen).toContain(mark);
+      const given = t.requests
+        .at(-1)
+        ?.messages.find((m) => m.tool_call_id === "earlier_in_this_talk");
+      for (const mark of [question, text]) expect(given?.content).toContain(mark);
       const files = (readdirSync(t.root, { recursive: true }) as string[])
         .map((file) => join(t.root, file))
         .filter((file) => statSync(file).isFile());
