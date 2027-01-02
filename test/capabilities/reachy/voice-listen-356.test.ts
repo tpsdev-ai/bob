@@ -533,7 +533,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(await sc.run("dirty()")).toBe(0);
     });
 
-    it.concurrent("after bob's end of the connection the rest of a text does not go, also when the connection takes it", async () => {
+    it.concurrent("once the loop reads bob's end of the connection the rest of a text does not go, also when the connection takes it", async () => {
       const sc = await start({ manner: { answer: "\u{1f600}".repeat(1000) } });
       const b = await bob(sc);
       await b.take(1);
@@ -1178,7 +1178,7 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
     },
   );
 
-  it.concurrent("the program's socket file is looked for at each configure, and only there", async () => {
+  it.concurrent("when the rest is there, each configure with capture on looks for the program's socket file again; a state request leaves the result", async () => {
     const sc = await start();
     const gone = "os.unlink(it._hearing._stt_socket)";
     await sc.run(gone);
