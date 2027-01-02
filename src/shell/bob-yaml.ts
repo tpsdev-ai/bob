@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
@@ -7,6 +7,7 @@ import {
   type ProviderRegistry,
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
+import { readRegularFile } from "./regular-file.js";
 import { MAX_TIMER_MS, type RunLimitsBlock } from "./run-bounds.js";
 import {
   ModelBudgetError,
@@ -18,7 +19,10 @@ import {
 /** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation, in
  *  spaces, that the whole file has in common. */
 export function readBobYamlText(path: string): string {
-  const text = readFileSync(path, "utf8");
+  const text = readRegularFile(
+    path,
+    `bob: ${path} is not a regular file. Put the agent's bob.yaml there as a text file, then run the command again.`,
+  );
   const lines = text.split(/\r?\n/);
   // The lines that are not blank and no comment: only spaces and tabs may stand before its "#",
   // and a byte order mark at the start of the file.

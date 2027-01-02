@@ -1,0 +1,1 @@
+- **A named pipe where an agent's bob.yaml or provider-refusal.json belongs no longer stops bob.** bob refuses it with a message naming the path, as it already does for soul.md; a regular file, or a link to one, is read as before.

@@ -181,8 +181,12 @@ describe("repository evidence in the completion gate and exploration budget", ()
         { toolName: "read" },
       ]);
       expect(result.exitCode).toBe(0);
-      const soul = fs.statSync(join(agentsRoot, "builder", "soul.md"), { bigint: true }).ino;
-      expect(reads.filter((ino) => ino !== soul)).toHaveLength(4);
+      // soul.md and bob.yaml are read through a descriptor as well.
+      const ignored = [
+        join(agentsRoot, "builder", "soul.md"),
+        join(agentsRoot, "builder", "bob.yaml"),
+      ].map((path) => fs.statSync(path, { bigint: true }).ino);
+      expect(reads.filter((ino) => !ignored.includes(ino))).toHaveLength(4);
       for (const [name, count] of [
         ["tracked", 2],
         ["other", 1],

@@ -2,6 +2,7 @@
 // try, which provider takes the next turn, and the notice texts, without a
 // session. The clock is passed; nothing here depends on the real date.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createProviderEpisode, readProviderEpisode } from "../../src/shell/provider-episode.js";
 import { formatResetAt, ProviderRefusedError } from "../../src/shell/provider-refusal.js";
 
@@ -642,6 +644,32 @@ describe("createProviderEpisode (#579 slice 4)", () => {
         expect(notices).toEqual([]);
       }
     });
+
+    // In a child process with a limit: a read of the pipe would wait for ever.
+    it("starts without a refusal when the file is a named pipe", () => {
+      expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0);
+      const probe = join(dir, "episode-probe.ts");
+      const module = fileURLToPath(new URL("../../src/shell/provider-episode.ts", import.meta.url));
+      writeFileSync(
+        probe,
+        `import { createProviderEpisode } from ${JSON.stringify(module)};
+const logs = [];
+const episode = createProviderEpisode({ path: ${JSON.stringify(path)}, providers: ${JSON.stringify(PROVIDERS)}, log: (m) => logs.push(m), now: () => new Date(${JSON.stringify(NOW.toISOString())}) });
+console.log(JSON.stringify({ logs, choose: episode.choose() }));
+`,
+      );
+      const run = spawnSync(process.execPath, [probe], {
+        encoding: "utf8",
+        timeout: 10_000,
+        killSignal: "SIGKILL",
+      });
+      expect([run.status, run.signal, run.stderr]).toEqual([0, null, ""]);
+      expect(JSON.parse(run.stdout)).toEqual({
+        logs: ["[bob] the provider refusal file is unreadable; removing it"],
+        choose: { index: 0, probe: false },
+      });
+      expect(existsSync(path)).toBe(false);
+    }, 20_000);
 
     it("tries to remove a file that cannot be read, and starts without a refusal", () => {
       mkdirSync(path);

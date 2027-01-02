@@ -11,9 +11,10 @@
 // change a turn's result. The file is one small synchronous write; a notice is
 // never awaited.
 
-import { readFileSync, unlinkSync } from "node:fs";
+import { unlinkSync } from "node:fs";
 import { writeFileReplacing } from "./init.js";
 import { formatResetAt, type ProviderRefusedError } from "./provider-refusal.js";
+import { readRegularFile } from "./regular-file.js";
 
 export type ProviderEpisodeClass = "limit" | "payment" | "down";
 
@@ -361,7 +362,7 @@ export function createProviderEpisode(opts: ProviderEpisodeOptions): ProviderEpi
   // lists; clear what cannot be one.
   let text: string | undefined;
   try {
-    text = readFileSync(path, "utf8");
+    text = readRegularFile(path, `${path} is not a regular file`);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       // No episode yet.
