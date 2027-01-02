@@ -199,8 +199,8 @@ class WakeWord:
 
     def __init__(self, lib_dir):
         self._lib_dir = os.path.realpath(lib_dir)
-        library = self._checked(WAKE_LIBRARY, WAKE_LIBRARY_SHA256)
-        model = self._checked(WAKE_MODEL, WAKE_MODEL_SHA256)
+        library = self._checked(os.path.join(self._lib_dir, WAKE_LIBRARY), WAKE_LIBRARY_SHA256)
+        model = self._checked(os.path.join(self._lib_dir, WAKE_MODEL), WAKE_MODEL_SHA256)
         try:
             # The package makes its library's symbols visible to everything that
             # is loaded later, so the features extension is loaded first.
@@ -242,8 +242,8 @@ class WakeWord:
             raise EarsError(WAKE_MODEL_MISMATCH)
         self.model_sha256 = WAKE_MODEL_SHA256
 
-    def _checked(self, name, sha256):
-        path = os.path.join(self._lib_dir, name)
+    def _checked(self, path, sha256):
+        """The path, when it leads to a file in the lib folder with this SHA-256."""
         if not inside(path, self._lib_dir):
             raise EarsError(MODEL_UNAVAILABLE)
         checked_bytes(path, sha256)
@@ -275,7 +275,7 @@ class WakeWord:
         this, from the real path that it found at the start, so the file at that
         path is checked again."""
         self._features.reset()
-        checked_bytes(self._model.model_path, WAKE_MODEL_SHA256)
+        self._checked(os.fsdecode(self._model.model_path), WAKE_MODEL_SHA256)
         self._model.reset()
 
 
