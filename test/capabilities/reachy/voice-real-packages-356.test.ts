@@ -4,7 +4,8 @@
 // $BOB_REACHY_PIPER_LANE: `piper` (the entry), `lib`, `voice.onnx` and
 // `voice.onnx.json`. These tests run the REAL piper-entry.py on that voice, the
 // REAL sounddevice with the PortAudio library its wheel bundles, and the REAL
-// sidecar's startup. Without the lane they skip; the macOS job fails a skip.
+// sidecar's startup; its speak runs on that sounddevice with the native stream
+// calls replaced. Without the lane they skip; the macOS job fails a skip.
 // A child first opens and closes a real output stream at the voice's rate,
 // writing nothing: when that opens, the sidecar's startup must listen; when it
 // does not, the sidecar must refuse to start. Only in that job; physical output
@@ -124,6 +125,48 @@ print(json.dumps({
     const bytes = readFileSync(seen.libname);
     expect(createHash("sha256").update(bytes).digest("hex")).toBe(pin?.sha256 as string);
   }, 60_000);
+
+  it.each([
+    ["no native call fails", "", "ended", "say.spoken"],
+    ["the native stop fails", "Pa_StopStream", "failed", "say.play_failed"],
+    ["the native close fails", "Pa_CloseStream", "failed", "say.play_failed"],
+  ])(
+    "the real sounddevice's stream in the sidecar's speak, its native stream calls replaced: %s",
+    (_name, fails, last, event) => {
+      const work = workDir();
+      const r = py(
+        `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[1])
+sidecar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sidecar)
+output = sidecar.load_output(sys.argv[2])
+real, calls, phases = output._lib, [], []
+class Native:
+    def __getattr__(self, name):
+        if name not in ("Pa_StartStream", "Pa_WriteStream", "Pa_StopStream", "Pa_CloseStream"):
+            return getattr(real, name)
+        calls.append(name)
+        return lambda *args: real.paInternalError if name == sys.argv[3] else real.paNoError
+class Stream(output.RawOutputStream):
+    def __init__(self, **kwargs):  # opens no device
+        self._channels, self._samplesize = 1, 2
+output._lib, output.RawOutputStream = Native(), Stream
+mouth = sidecar.Mouth(sys.argv[4], "", "", 16000, output)
+mouth.synthesize = lambda text: (bytes(320), None)
+mouth.speak("hello", "play_1", phases.append)
+print(json.dumps({"calls": calls, "phases": phases}))`,
+        [SIDECAR, join(lane, "piper"), fails, work],
+        work,
+      );
+      expect(r.status, r.stderr.toString()).toBe(0);
+      expect(JSON.parse(r.stdout.toString())).toEqual({
+        calls: ["Pa_StartStream", "Pa_WriteStream", "Pa_StopStream", "Pa_CloseStream"],
+        phases: ["started", last],
+      });
+      expect(r.stderr.toString()).toStartWith(`reachy-voice: ${event} `);
+    },
+    60_000,
+  );
 
   it("the real sidecar's startup through the real module: when a probe child opens and closes a real output stream at the voice's rate, the sidecar listens; when it cannot, the sidecar refuses with its fixed message", async () => {
     const work = workDir();
