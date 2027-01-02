@@ -21,9 +21,10 @@
 # the output path: it must be for arm64 alone and link no library from outside
 # the system. It prints the sha256 line.
 #
-# A build needs cmake; both need the Xcode command-line tools. Each refusal
-# exits 1 with a fixed code on stderr. The move to the output path is the last
-# step: a refusal before it leaves no output file.
+# A build needs cmake; both need the Xcode command-line tools. usage() below
+# prints the two forms and exits 2; refuse() exits 1 with a fixed code on stderr.
+# The move to the output path is the last step: a failure before it creates no
+# output file.
 set -eu
 umask 022
 LC_ALL=C
