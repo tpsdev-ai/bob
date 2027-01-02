@@ -712,7 +712,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     },
   );
 
-  const SWITCHED = `plug(8, "another") or open(sys.argv[-1], "w").write("another")`;
+  const SWITCHED = `open(sys.argv[-1], "w").write("another")`;
   it.concurrent.each([
     ["takes its place", "the disposal", "audio.unplug(7) or plug(8)", disposalFails],
     ["takes its place", "the ears' reset", "audio.unplug(7) or plug(8)", resetFails],
@@ -721,7 +721,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
   ] as [string, string, string, (sc: Started) => Promise<unknown>][])(
     "another device %s, and %s fails for the old input: the other one opens, and the program gets only its sound",
     async (_, __, change, fails) => {
-      const sc = await room("plug()");
+      // For the record both devices are there from the start: no notification, only the configure.
+      const sc = await room(change === SWITCHED ? 'plug() or plug(8, "another")' : "plug()");
       const b = await client(sc);
       await b.take(1);
       await sc.run("gate.shut() or say_aloud(1.0, end=False)");
@@ -965,6 +966,14 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       const next = await client(sc);
       expect(await next.take(1), selector).toEqual([MISSING]);
       expect(await reasons(sc)).toEqual(Array(at + 1).fill("no-listener"));
+      // Plugged in again it stays closed when nobody could be told of it; a configure opens it.
+      if (selector === "dev#") {
+        await sc.run("put(refuses_listener=0) or audio.unplug(7) or plug()");
+        await settled(sc);
+        expect(next.seen).toEqual([]);
+        await next.configure(2);
+        expect(await next.take(1)).toEqual([SILENT]);
+      }
       next.conn.destroy();
       await until(() => sc.log().split("disconnected").length === at + 3, "the end");
     }
