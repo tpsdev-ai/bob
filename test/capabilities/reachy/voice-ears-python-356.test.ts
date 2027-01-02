@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pinnedWakeWord } from "../../../scripts/check-reachy-isolation.mjs";
 
 const PYTHON = "/usr/bin/python3";
@@ -74,15 +74,16 @@ def show(value):
     print(json.dumps(value))
 `;
 
-/** The JSON value the snippet shows; it may print nothing else and leave no file. */
-function python(code: string, args: string[] = [], lib = "") {
+/** The JSON value the snippet shows; it may print nothing else, but for what `errors`
+ *  names, and leave no file. */
+function python(code: string, args: string[] = [], lib = "", errors = /^$/) {
   const cwd = folder();
   const r = spawnSync(
     PYTHON,
     ["-I", "-c", LOAD + code, join(SIDECAR_DIR, "ears.py"), lib, ...args],
     { cwd, env: { PATH: "/usr/bin:/bin", HOME: cwd }, encoding: "utf8", timeout: 120_000 },
   );
-  expect(r.stderr).toBe("");
+  expect(r.stderr).toMatch(errors);
   expect(r.status).toBe(0);
   expect(readdirSync(cwd)).toEqual([]);
   return JSON.parse(r.stdout);
@@ -459,15 +460,25 @@ show([
     expect(seen).toEqual([refusals(UNAVAILABLE, 1), plain, refusals("OWN", 0), plain, plain]);
   });
 
-  it("a stop() in which a reset fails has overwritten the buffers too, and feed() refuses after it", () => {
-    const seen = ears(`${FAILING}
+  it.each(["_downsampler", "_end_of_speech", "_wake"])(
+    "a stop() in which the reset of %s fails has overwritten the buffers and tried every part, and feed() refuses until a stop() that works",
+    (part) => {
+      const seen = ears(`${FAILING}
 listener = made()
-breaks(listener._wake, "reset", ears.EarsError("OWN"))
+parts = [listener._downsampler, listener._end_of_speech, listener._wake]
+breaks(listener.${part}, "reset", ears.EarsError("OWN"))
 feed(listener, sound(25000, hits=[20000]))
-before = memory(listener)
-show([holds(before), refused(listener.stop), holds(before), refused(lambda: listener.feed(bytes(960)))])`);
-    expect(seen).toEqual([true, ["OWN", "OWN"], false, ["OWN", "OWN"]]);
-  });
+before, resets = memory(listener), [part.resets for part in parts]
+def block():
+    return refused(lambda: listener.feed(bytes(960)))
+seen = [holds(before), refused(listener.stop), holds(before), block()]
+seen.append([part.resets - first for part, first in zip(parts, resets)])
+vars(listener.${part}).pop("reset")
+show(seen + [refused(listener.stop), block()])`);
+      const own = ["OWN", "OWN"];
+      expect(seen).toEqual([true, own, false, own, [1, 1, 1], null, null]);
+    },
+  );
 
   it("a block of 500 ms is taken, in bytes or as a view of 16-bit samples, with the same utterance; a longer one, half a sample and a view with gaps are refused before anything hears them", () => {
     const seen = ears(`
@@ -495,7 +506,7 @@ show([run(bytes), run(samples), refusal(bytes(48002)), refusal(samples(bytes(480
 // A lib folder with stand-ins for the two packages. Their library object reads
 // tensors that are plain tuples, and a feature frame is its own score.
 const STAND_IN_PACKAGE = `
-import sys, types
+import os, sys, types
 seen = []
 class MicroWakeWordFeatures:
     def process_streaming(self, sound):
@@ -518,6 +529,7 @@ class MicroWakeWord:
             raise FAILS[0]("a text with /a/path")
         seen.append(arguments)
         self.lib = Library()
+        self.model_path = os.path.realpath(arguments["tflite_model"]).encode()
         self.probability_cutoff = arguments["probability_cutoff"]
         self.input_tensor = (9, (1, 3, 40), 0.10196078568696976, -128)
         self.output_tensor = (3, (1, 1), 0.00390625, 0)
@@ -751,8 +763,8 @@ def speech_frames(sound_16k):
         found.append(bool(score[0][0] >= 0.5))
     return found
 `;
-  const real = (code: string, args: string[] = []) =>
-    python(REAL + code, [FIXTURES, silero, lib, ...args], lib);
+  const real = (code: string, args: string[] = [], errors?: RegExp) =>
+    python(REAL + code, [FIXTURES, silero, lib, ...args], lib, errors);
 
   it("Downsampler passes 1 and 6 kHz, loses little at 7 kHz, and holds back what 16-kHz sound cannot carry", () => {
     const gains = real(`
@@ -843,7 +855,7 @@ def compare(change=lambda wake: None, reset=True):
     expect(seen["hey-travis"].highest).toBeLessThan(0.5);
   });
 
-  it("the comparison fails for an input scale 10% off, a stride of 1, no reset between the recordings, and features every 20 ms", () => {
+  it("the comparison fails for an input scale 10% off, no reset between the recordings, and features every 20 ms, and the library refuses a stride of 1", () => {
     const seen = real(`${SCORES}
 def scale(wake):
     wake._model.input_scale *= 1.1
@@ -852,8 +864,9 @@ def stride(wake):
 def slower(wake):
     every = wake._features.process_streaming
     wake._features.process_streaming = lambda sound: list(every(sound))[::2]
-show({"scale": compare(scale), "stride": compare(stride), "no reset": compare(reset=False), "20 ms": compare(slower)})`);
-    for (const change of ["scale", "stride", "no reset", "20 ms"]) {
+show({"scale": compare(scale), "stride": refused(lambda: compare(stride)), "no reset": compare(reset=False), "20 ms": compare(slower)})`);
+    expect(seen.stride).toEqual([UNAVAILABLE, UNAVAILABLE]);
+    for (const change of ["scale", "no reset", "20 ms"]) {
       const worst = Math.max(...["hey-jarvis", "hey-travis"].map((n) => seen[change][n].worst));
       expect(worst, change).toBeGreaterThan(5 * STEP);
     }
@@ -942,6 +955,100 @@ gc.collect()
 show(got)`);
     expect(seen).toEqual([UNAVAILABLE, UNAVAILABLE]);
   });
+
+  // Each of these makes the real library itself report the failure.
+  it.each([
+    ["the sound's copy to the model", "model.lib = Short('TfLiteTensorCopyFromBuffer')", undefined],
+    ["the score's copy from it", "model.lib = Short('TfLiteTensorCopyToBuffer')", undefined],
+    [
+      "the run of a model without memory",
+      "model.interpreter = model.lib.TfLiteInterpreterCreate(model.model, None)",
+      /^ERROR: Invoke called on model that is not ready\.\n$/,
+    ],
+  ])(
+    "when the TensorFlow Lite library refuses %s, a phrase gives no utterance, the buffers hold only zeros and feed() refuses; after stop() the next phrase is heard",
+    (_, breaks, errors) => {
+      const seen = real(
+        `
+listener = ears.Ears(ears.Downsampler(), ears.WakeWord(args[2]), ears.EndOfSpeech(args[1]))
+model, own = listener._wake._model, [listener._frames._frame, listener._ring._buffer, listener._utterance]
+class Short:
+    """The library, with one copy that gives it a byte too few."""
+    def __init__(self, name, lib=model.lib):
+        self._name, self._lib = name, lib
+    def __getattr__(self, name):
+        call = getattr(self._lib, name)
+        return call if name != self._name else lambda tensor, data, size: call(tensor, data, size - 1)
+heard = []
+def talk(after):
+    for at, block in enumerate(blocks(recording("hey-jarvis") + quiet(1))):
+        if at == after:
+            held.append(any(listener._ring._buffer))
+            exec(args[3])
+        heard.append(listener.feed(block))
+held, lib = [], model.lib
+errors = [refused(lambda: talk(20)), refused(lambda: listener.feed(bytes(960)))]
+zeros = [any(b) for b in own]
+model.lib = lib
+first = [u for u in heard if u]
+del heard[:]
+errors.append(refused(listener.stop))
+talk(-1)
+show([held, errors, zeros, len(first), len([u for u in heard if u])])`,
+        [breaks],
+        errors,
+      );
+      const error = [UNAVAILABLE, UNAVAILABLE];
+      expect(seen).toEqual([[true], [error, error, null], [false, false, false], 0, 1]);
+    },
+    30_000,
+  );
+
+  it("a model that the TensorFlow Lite library cannot read, an interpreter without a model and tensors that get no memory are refused", () => {
+    const own = ownLib();
+    writeFileSync(join(own, MODEL), "no model");
+    const seen = real(
+      `
+import ctypes, hashlib
+wake = ears.WakeWord(args[2])
+lib, interpreter = wake._model.lib, wake._model.interpreter
+wrong = (ctypes.c_int * 3)(1, 3, 41)
+assert lib.TfLiteInterpreterResizeInputTensor(interpreter, 0, wrong, 3) == 0
+ears.WAKE_MODEL_SHA256 = hashlib.sha256(b"no model").hexdigest()
+show([
+    refused(lambda: lib.TfLiteInterpreterCreate(None, None)),
+    refused(lambda: lib.TfLiteInterpreterAllocateTensors(interpreter)),
+    refused(lambda: ears.WakeWord(args[3])),
+])`,
+      [own],
+      /^ERROR: .*reshape\.cc.*\nERROR: Node number \d+ \(RESHAPE\) failed to prepare\.\n/,
+    );
+    expect(seen).toEqual(Array(3).fill([UNAVAILABLE, UNAVAILABLE]));
+  }, 30_000);
+
+  it("reset() checks the file that the package loads: the model's own, not the one that its name leads to since", () => {
+    const own = ownLib();
+    const model = join(own, MODEL);
+    const first = join(dirname(model), "first.tflite");
+    const second = join(dirname(model), "second.tflite");
+    renameSync(model, first);
+    cpSync(first, second);
+    symlinkSync(first, model);
+    const seen = real(
+      `
+import os
+sys.path.insert(0, args[3])
+wake = ears.WakeWord(args[3])
+good = refused(wake.reset)
+name, first, second = args[4:]
+os.remove(name)
+os.symlink(second, name)
+open(first, "ab").write(b"x")
+show([good, refused(wake.reset)])`,
+      [own, model, first, second],
+    );
+    expect(seen).toEqual([null, [UNAVAILABLE, UNAVAILABLE]]);
+  }, 30_000);
 
   it("WakeWord refuses a model whose tensors differ from the recorded ones in any value", () => {
     const seen = real(`

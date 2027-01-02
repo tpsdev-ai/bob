@@ -10,7 +10,8 @@ Ears takes the device's sound in blocks and gives back one utterance at a time:
 
 Sound is 16-bit little-endian PCM with one channel, in bytes or a bytearray;
 Ears.feed also takes a buffer of samples. The classes start no Python thread, log
-and print nothing and write no file. They load nothing for sound devices: from
+and print nothing and write no file; the TensorFlow Lite library can write a line of
+its own to stderr when it refuses a call. They load nothing for sound devices: from
 the lib folder only numpy, onnxruntime and WAKE_PACKAGES, and through ctypes only
 WAKE_LIBRARY. Buffers of their own hold the sound that they keep between two
 calls, and those are overwritten where this file says so. What the packages keep,
@@ -167,6 +168,31 @@ class Downsampler:
         self._seen = 0
 
 
+def status_ok(result, call, arguments):
+    """Refuses a status of the TensorFlow Lite library that is not its 0 for success."""
+    if result != 0:
+        raise EarsError(MODEL_UNAVAILABLE)
+    return result
+
+
+def pointer_ok(result, call, arguments):
+    """Refuses a null pointer of the TensorFlow Lite library."""
+    if not result:
+        raise EarsError(MODEL_UNAVAILABLE)
+    return result
+
+
+# The package does not look at what these calls of the library return. Each has its
+# check here; a model that could not be read makes no interpreter.
+WAKE_CALLS = {
+    "TfLiteInterpreterCreate": pointer_ok,
+    "TfLiteInterpreterAllocateTensors": status_ok,
+    "TfLiteTensorCopyFromBuffer": status_ok,
+    "TfLiteInterpreterInvoke": status_ok,
+    "TfLiteTensorCopyToBuffer": status_ok,
+}
+
+
 class WakeWord:
     """Hears "Hey Jarvis", with the library and the model in the install's lib folder.
     Both files are checked before the library is loaded."""
@@ -189,6 +215,11 @@ class WakeWord:
                 # The package's __del__ reads both, also when its constructor
                 # failed before it set them.
                 model = interpreter = None
+
+                def _load_model(self):
+                    for name, check in WAKE_CALLS.items():
+                        getattr(self.lib, name).errcheck = check
+                    super()._load_model()
 
             self._features = MicroWakeWordFeatures()
             self._model = Model(
@@ -241,9 +272,10 @@ class WakeWord:
 
     def reset(self):
         """Forgets the sound so far. The package reads the model's file again for
-        this, so the file is checked again."""
+        this, from the real path that it found at the start, so the file at that
+        path is checked again."""
         self._features.reset()
-        self._checked(WAKE_MODEL, WAKE_MODEL_SHA256)
+        checked_bytes(self._model.model_path, WAKE_MODEL_SHA256)
         self._model.reset()
 
 
