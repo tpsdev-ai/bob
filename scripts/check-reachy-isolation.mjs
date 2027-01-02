@@ -405,7 +405,7 @@ export const WAKEWORD_RECORD = join(ROOT, "sidecar/reachy-voice/wakeword.sha256"
 
 /**
  * A record of `count` bundled files, one `<sha256>  <path relative to lib>` per
- * line (the `shasum -a 256` format RUNBOOK step 3 checks with `-c`): a list of
+ * line (RUNBOOK step 3 compares it with what `shasum -a 256` prints): a list of
  * { sha256, path }, or undefined when it cannot be read or holds anything else.
  */
 function pinnedFiles(record, count) {
