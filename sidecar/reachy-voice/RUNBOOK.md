@@ -574,18 +574,21 @@ check_jobs() {
   sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
     /usr/bin/python3 -I $INSTALL/launch.py --check
 }
-CHECK=$(check_jobs 2>&1)
-case $CHECK in
-"launch.py --check: LAUNCH_NOT_LOADED: "*)
-  { [[ $CHECK != *dev.tps.reachy-voice* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST; } &&
-    { [[ $CHECK != *dev.tps.reachy-stt* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST; } &&
-    check_jobs
-  ;;
-*)
-  printf '%s\n' "$CHECK" >&2
-  false
-  ;;
-esac
+if CHECK=$(check_jobs 2>&1); then
+  printf '%s\n' "$CHECK" # green already: nothing to load
+else
+  case $CHECK in
+  "launch.py --check: LAUNCH_NOT_LOADED: "*)
+    { [[ $CHECK != *dev.tps.reachy-voice* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST; } &&
+      { [[ $CHECK != *dev.tps.reachy-stt* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST; } &&
+      check_jobs
+    ;;
+  *)
+    printf '%s\n' "$CHECK" >&2
+    false
+    ;;
+  esac
+fi
 ```
 
 **The speech-to-text job.** launchd holds the socket `$STATE/run/stt.sock` and

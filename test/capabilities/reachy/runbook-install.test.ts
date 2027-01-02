@@ -926,7 +926,8 @@ describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => 
 // launch.py fails for the arguments in the file `fails`. Its --check refuses with
 // the text in `refusal` until the log has as many bootstrap calls as that text
 // names jobs, and at least one; a bootstrap that failed is in the log too. After
-// that it refuses with the text in `last`, if there is one. The stand-in launchctl
+// that, or from the start when `refusal` is empty, it refuses with the text in
+// `last`, if there is one. The stand-in launchctl
 // fails for a call with the text in `broken`.
 describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
   const LAUNCH = `
@@ -938,7 +939,7 @@ if given == "--check":
         calls.write("--check\\n")
         calls.seek(0)
         refusal = open(at + "refusal").read()
-        if calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
+        if refusal and calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
             sys.exit(refusal)
     last = open(at + "last").read()
     if last:
@@ -1072,6 +1073,13 @@ else:
       ...plists.map((plist) => `bootstrap gui/4242 ${plist}`),
       "--check",
     ]);
+  });
+
+  it("loads nothing when --check is green already, and prints what it says", () => {
+    const { sh, calls } = step5({ refusal: "" });
+    const r = sh(one(BOOTSTRAP));
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, "green\n", ""]);
+    expect(calls()).toEqual(["--check"]);
   });
 
   it("loads nothing when --check refuses with another code, and prints the refusal", () => {
