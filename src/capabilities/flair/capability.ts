@@ -76,7 +76,7 @@ const DURABILITY_VALUES: Durability[] = ["ephemeral", "standard", "persistent", 
 
 // bob#609: in the descriptions of the three reading tools, with `private_memories`.
 const LEFT_OUT =
-  " In a channel or a job, your own memories marked as from direct messages or mail are left out.";
+  " In a channel or a job, your own memories marked as from direct messages, mail or the microphone are left out, and so are your private ones that do not say where they came from.";
 
 // bob#609: the fields of a memory that flair_get shows with `private_memories`. Not among them:
 // ids of other memories, and `updatedAt` and `validTo`, which Flair sets when another memory
