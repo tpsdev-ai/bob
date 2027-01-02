@@ -449,8 +449,22 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     expectUnverified(run(inject), ["portaudio.sha256", "portaudio-mismatch"]);
   });
 
-  it("runs pip with --no-compile", () => {
-    expect(run().pipArgs).toContain("--no-compile");
+  it("gives pip this checkout's requirements and these options, and nothing else", () => {
+    const r = run();
+    expect(r.pipArgs).toEqual([
+      "install",
+      "--no-deps",
+      "--only-binary=:all:",
+      "--require-hashes",
+      "--platform",
+      "macosx_15_0_arm64",
+      "--no-compile",
+      "--target",
+      join(r.piper, "lib.new"),
+      "-r",
+      join(ROOT, "sidecar/reachy-voice/piper-requirements.txt"),
+      "",
+    ]);
   });
 
   it("a failed pip install leaves lib and the entry install alone", () => {

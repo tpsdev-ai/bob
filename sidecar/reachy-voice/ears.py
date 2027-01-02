@@ -205,7 +205,9 @@ class WakeWord:
             # is loaded later, so the features extension is loaded first.
             import pymicro_features  # noqa: F401
             from pymicro_wakeword import MicroWakeWord, MicroWakeWordFeatures
-
+        except Exception:  # a package can fail to load in any way
+            raise EarsError(MODEL_UNAVAILABLE) from None
+        try:
             modules = [m for n, m in sys.modules.items() if n.partition(".")[0] in WAKE_PACKAGES]
             if not all(inside(getattr(m, "__file__", None), self._lib_dir) for m in modules):
                 raise EarsError(MODEL_UNAVAILABLE)
@@ -230,7 +232,7 @@ class WakeWord:
                 trained_languages=["en"],
                 libtensorflowlite_c_path=library,
             )
-        except (ImportError, OSError):
+        except OSError:
             raise EarsError(MODEL_UNAVAILABLE) from None
         except (RuntimeError, ValueError):  # no tensor, or one of an unknown type
             raise EarsError(WAKE_MODEL_MISMATCH) from None
