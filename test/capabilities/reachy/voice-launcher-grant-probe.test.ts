@@ -50,7 +50,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 // ─── Source pins (every platform) ───────────────────────────────────────────
 
-/** The profile's top-level forms, comments removed. */
+/** The profile's rules, comments removed, those inside a `(when <condition> …)` included. */
 function forms(profile: string): string[] {
   const text = profile.replace(/;[^\n]*/g, "");
   const out: string[] = [];
@@ -66,7 +66,10 @@ function forms(profile: string): string[] {
     }
   }
   expect(depth).toBe(0);
-  return out;
+  // A `when`'s first form is its condition.
+  return out.flatMap((form) =>
+    form.startsWith("(when") ? forms(form.slice("(when".length, -1)).slice(1) : [form],
+  );
 }
 /** An allow rule's operations: the symbols before its first filter. */
 function operations(form: string): string[] {
@@ -99,6 +102,7 @@ describe("bob#356 V2b 1a — the grant probe's production values and the sidecar
       .map((form, i) => ({ form, i }))
       .filter(({ form }) => form.startsWith("(allow"));
     expect(allows.length).toBeGreaterThan(0);
+    expect(allows.filter(({ form }) => form.includes("STT_"))).toHaveLength(2);
     for (const { form, i } of allows) {
       expect(form).not.toContain(LAUNCHER);
       if (operations(form).some((op) => /^(default|process\*|process-exec)/.test(op))) {
