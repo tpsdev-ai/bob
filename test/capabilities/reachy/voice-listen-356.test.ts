@@ -1097,7 +1097,13 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
   it.concurrent.each([
     ["no microphone", { microphone: false }, "VOICE_DEVICE_UNAVAILABLE", 0, []],
     ["a missing package or model of ears.py", { ears: "real" }, unavailable, 1, []],
-    ["wake word model tensors that are not the recorded ones", { ears: "mismatch" }, "VOICE_WAKE_MODEL_MISMATCH", 1, []],
+    [
+      "wake word model tensors that are not the recorded ones",
+      { ears: "mismatch" },
+      "VOICE_WAKE_MODEL_MISMATCH",
+      1,
+      [],
+    ],
     ["no socket of the program", { socket: "none.sock" }, unavailable, 0, []],
     ["a file in the place of the program's socket", { socket: "stt.bin" }, unavailable, 0, []],
     ["no model of the program", { noModel: true }, unavailable, 0, noHash],
