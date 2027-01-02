@@ -1016,6 +1016,12 @@ describe("bob models writes the voice provider's model (#356)", () => {
       scaffold();
       expect(await addresses(own.id, voice.id)).toEqual([address, LOCAL]);
     }
+
+    // The same list, when the address is that of the agent's own model: as before.
+    writeAgent([], [...OLLAMA, `  base_url: ${LOCAL}`]);
+    write([{ id: own.id, baseUrl: old }, { id: "other:local" }]);
+    scaffold();
+    expect(await addresses(own.id, "other:local")).toEqual([LOCAL, LOCAL]);
   });
 
   it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a voice base_url only the agent's own model is written here", () => {

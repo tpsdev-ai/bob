@@ -985,8 +985,8 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
   return 1;
 }
 
-/** Whether the file has this top-level key as YAML reads it (so also in quotes), or a line that
- *  begins with it in a file that YAML cannot read. */
+/** Whether the file has this top-level key as YAML reads it, so also in quotes, or any line that
+ *  begins with it: YAML can miss the key in a file with an error. */
 export function hasBlock(yamlText: string, blockKey: string): boolean {
   return (
     parseDocument(yamlText).has(blockKey) || new RegExp(`^${blockKey}\\s*:`, "m").test(yamlText)
