@@ -388,54 +388,81 @@ function statSafe(p) {
 }
 
 // The reviewed Piper entry script, its pinned wheel set, and the sha256 of the
-// PortAudio library the pinned sounddevice wheel bundles.
+// files those wheels bundle: sounddevice's PortAudio library, and the
+// TensorFlow Lite library and wake word model of pymicro-wakeword.
 export const PIPER_ENTRY_SOURCE = join(ROOT, "sidecar/reachy-voice/piper-entry.py");
 export const PIPER_REQUIREMENTS = join(ROOT, "sidecar/reachy-voice/piper-requirements.txt");
 export const PORTAUDIO_RECORD = join(ROOT, "sidecar/reachy-voice/portaudio.sha256");
+export const WAKEWORD_RECORD = join(ROOT, "sidecar/reachy-voice/wakeword.sha256");
 
 /**
- * The PortAudio pin, `<sha256>  <path relative to lib>` on one line (the
- * `shasum -a 256` format RUNBOOK step 3 checks with `-c`): { sha256, path },
- * or undefined when the record cannot be read or holds anything else.
+ * A record of `count` bundled files, one `<sha256>  <path relative to lib>` per
+ * line (RUNBOOK step 3 compares it with what `shasum -a 256` prints): a list of
+ * { sha256, path }, or undefined when it cannot be read or holds anything else.
  */
-export function pinnedPortAudio(record = PORTAUDIO_RECORD) {
+function pinnedFiles(record, count) {
   let text;
   try {
     text = readFileSync(record, "utf8");
   } catch {
     return undefined;
   }
-  const m = /^([0-9a-f]{64}) {2}([^\s/][^\s]*)\n?$/.exec(text);
-  if (!m || m[2].split("/").includes("..")) return undefined;
-  return { sha256: m[1], path: m[2] };
+  const lines = text.replace(/\n$/, "").split("\n");
+  if (lines.length !== count) return undefined;
+  const pins = [];
+  for (const line of lines) {
+    const m = /^([0-9a-f]{64}) {2}([^\s/][^\s]*)$/.exec(line);
+    if (!m || m[2].split("/").includes("..")) return undefined;
+    pins.push({ sha256: m[1], path: m[2] });
+  }
+  return pins;
 }
 
-/** The installed PortAudio library against its pin: problems, none when it matches. */
-function portAudioProblems(lib, record) {
-  const pin = pinnedPortAudio(record);
-  if (!pin) return [`the PortAudio pin cannot be read from ${record}`];
-  const library = join(lib, pin.path);
+/** The PortAudio pin: the one line of portaudio.sha256, or undefined. */
+export function pinnedPortAudio(record = PORTAUDIO_RECORD) {
+  return pinnedFiles(record, 1)?.[0];
+}
+
+/** The two pins of wakeword.sha256, or undefined unless it names the library and the model. */
+export function pinnedWakeWord(record = WAKEWORD_RECORD) {
+  const pins = pinnedFiles(record, 2);
+  const named = pins?.map((pin) => pin.path) ?? [];
+  const both =
+    named.includes("pymicro_wakeword/lib/libtensorflowlite_c.dylib") &&
+    named.includes("pymicro_wakeword/models/hey_jarvis.tflite");
+  return both ? pins : undefined;
+}
+
+/** One installed file under `lib` against its pin: problems, none when it matches. */
+function pinnedFileProblems(lib, pin, record) {
+  const file = join(lib, pin.path);
   let realLib;
-  let realLibrary;
+  let realFile;
   try {
     realLib = realpathSync(lib);
-    realLibrary = realpathSync(library);
+    realFile = realpathSync(file);
   } catch {
-    return [`${library} cannot be read`];
+    return [`${file} cannot be read`];
   }
-  if (!realLibrary.startsWith(realLib + sep)) {
-    return [`${library} resolves outside ${lib} (${realLibrary})`];
+  if (!realFile.startsWith(realLib + sep)) {
+    return [`${file} resolves outside ${lib} (${realFile})`];
   }
   let bytes;
   try {
-    bytes = readFileSync(realLibrary);
+    bytes = readFileSync(realFile);
   } catch {
-    return [`${library} cannot be read`];
+    return [`${file} cannot be read`];
   }
   if (createHash("sha256").update(bytes).digest("hex") !== pin.sha256) {
-    return [`${library} does not match the sha256 in ${record}`];
+    return [`${file} does not match the sha256 in ${record}`];
   }
   return [];
+}
+
+/** The files of one record against the installed ones; `what` names the record's pins. */
+function bundledFileProblems(lib, what, pins, record) {
+  if (!pins) return [`${what} cannot be read from ${record}`];
+  return pins.flatMap((pin) => pinnedFileProblems(lib, pin, record));
 }
 
 /** The pinned piper-tts version from the requirements file, or undefined. */
@@ -638,15 +665,16 @@ function recordProblems(lib, distInfo) {
  * hashless row — a path listed there without a hash is accepted only for the
  * distribution's own RECORD or for that bytecode. A RECORD that resolves
  * outside `lib` or has no line for its own path is refused, as is a RECORD entry
- * inside `lib` whose real path resolves outside it. The PortAudio library at
- * the path portaudio.sha256 names under `lib` must resolve inside `lib` and
- * match that sha256. `owners` is a seam for tests.
+ * inside `lib` whose real path resolves outside it. The files that
+ * portaudio.sha256 and wakeword.sha256 name under `lib` must each resolve inside
+ * `lib` and match their sha256. `owners` is a seam for tests.
  */
 export function piperInstallProblems({
   piperDir = "/usr/local/libexec/bob/piper",
   entrySource = PIPER_ENTRY_SOURCE,
   requirements = PIPER_REQUIREMENTS,
   portaudioRecord = PORTAUDIO_RECORD,
+  wakewordRecord = WAKEWORD_RECORD,
   owners = [0],
 } = {}) {
   // Resolve once: a relative piperDir would leave `lib` relative while every
@@ -744,7 +772,12 @@ export function piperInstallProblems({
       }
     }
     for (const { dir } of installedDists.values()) problems.push(...recordProblems(lib, dir));
-    problems.push(...portAudioProblems(lib, portaudioRecord));
+    const portaudio = pinnedFiles(portaudioRecord, 1);
+    const wakeword = pinnedWakeWord(wakewordRecord);
+    problems.push(
+      ...bundledFileProblems(lib, "the PortAudio pin", portaudio, portaudioRecord),
+      ...bundledFileProblems(lib, "the wake word pins", wakeword, wakewordRecord),
+    );
   }
   return problems;
 }
