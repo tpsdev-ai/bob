@@ -836,10 +836,14 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
 
   async function handleLine(raw: unknown): Promise<DecisionSummary> {
     const decoded: DecodedLine = decodeLine(raw);
-    // bob#356 V2b: a `playback` line is status traffic for a say bob sent, so
-    // bob's own mute (which drops the room's input) must not swallow the report
-    // that ends the wait for the line and sets the end that the guard counts from.
-    if (state.mute && decoded.kind !== "playback") return { kind: "drop" };
+    // bob#356 V2b: bob's own mute drops the room's input, not the sidecar's status: a
+    // `playback` line ends the wait for a say and sets the end that the guard counts
+    // from, and a health line says whether a question that waits may still start.
+    const status =
+      decoded.kind === "playback" ||
+      decoded.kind === "health" ||
+      (decoded.kind === "malformed" && decoded.protocol === true);
+    if (state.mute && !status) return { kind: "drop" };
     // A line with no live connection behind it (it raced a disconnect) is
     // dropped: nothing it says is current, and dropping it bounds the audit.
     if (link.phase === "disconnected") return { kind: "drop" };

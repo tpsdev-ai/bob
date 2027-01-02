@@ -804,6 +804,14 @@ describe("bob#356 V2a — a malformed line dropped by a mute or before the hands
     expect(w.traces()).toEqual({ audits: 0, logs: 0 });
   });
 
+  it("under bob's mute while handshaking: dropped, and the link goes on", async () => {
+    const w = recorderWorld();
+    await w.wired.connected();
+    w.state.mute = true;
+    expect((await w.wired.handleLine(BAD)).kind).toBe("drop");
+    expect(w.wired.link().phase).toBe("handshaking");
+  });
+
   it("while handshaking, before the first health line: the LINK is refused instead", async () => {
     const w = recorderWorld();
     await w.wired.connected();
@@ -1670,6 +1678,24 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       expect(world.voicePrompts).toEqual([]);
     },
   );
+
+  it("ears that report error while bob is muted refuse the voice turn after the mute, too", async () => {
+    const { world, result } = await queuedThenRestored(async (w) => {
+      w.state.mute = true;
+      await earsReport(w, "error");
+      w.state.mute = false;
+    });
+    expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
+    expect(world.voicePrompts).toEqual([]);
+  });
+
+  it("a malformed health line ends the connection while bob is muted, too", async () => {
+    const world = queuedWorld();
+    await readyVoiceLink(world.wired, world.state, world.clock);
+    world.state.mute = true;
+    await world.wired.handleLine({ type: "health" });
+    expect(world.wired.link().phase).toBe("disconnected");
+  });
 
   it.each(["error", "off"])(
     "mute, and the limit on the wait, come before ears that report %s",
