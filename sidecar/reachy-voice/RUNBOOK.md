@@ -719,7 +719,7 @@ With capture on the health line can have one of these codes (`ears.code`):
 
 | Code | What to do |
 | --- | --- |
-| `VOICE_DEVICE_UNAVAILABLE` | No input. With `microphone.not_loaded` in the log repeat step 3 and start the sidecar's job again. Else look for an `input.` line with the reason, correct it and send a new `configure` with capture on. A microphone that was gone and is back can also open again by itself, but not after the reason `no-listener`. |
+| `VOICE_DEVICE_UNAVAILABLE` | No input. With `microphone.not_loaded` in the log repeat step 3 and start the sidecar's job again. Else look for an `input.` line with the reason, correct it and send a new `configure` with capture on. A microphone that was gone and is back can also open again by itself; after the reason `no-listener`, send a new `configure` even then. |
 | `VOICE_MIC_PERMISSION_REQUIRED` | No consent yet, or a refusal. Look whether macOS asks at the sidecar account's screen, or allow `voice-launcher` in its settings (step 7). After a refusal a new `configure` tries again. Where the account may not use microphones at all, lift that restriction first. |
 | `VOICE_CAPTURE_INCONCLUSIVE` | No sound yet: speak. If the code stays, look at the microphone's button and at the consent (step 7). |
 | `VOICE_MUTE_UNREADABLE` | The device's mute cannot be read or watched. Use another microphone. |
