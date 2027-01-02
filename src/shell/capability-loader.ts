@@ -210,14 +210,19 @@ const VOICE_KEYS = ["wakeName", "capture", "provider"] as const;
 /** The `voice:` block, {} when absent: then an error elsewhere in the file is not reported
  *  as one of this block. {} too for a `voice:` with nothing under it, for example with its
  *  keys in comments. Read as YAML, because `provider` is a mapping, which `readBlock`
- *  refuses. Throws on a key bob does not know. */
+ *  refuses. Throws on a key bob does not know, and when `voice` itself is in quotes: the other
+ *  blocks' reader does not take that either. */
 function readVoiceBlock(yamlText: string): Record<string, unknown> {
-  if (!hasBlock(yamlText, "voice")) return {};
+  if (!/^\uFEFF?voice\s*:/m.test(yamlText)) {
+    if (!hasBlock(yamlText, "voice")) return {};
+    const line = lineOfKey(yamlText, "voice", "");
+    throw new BobYamlError("voice", line, "write this key without quotes, at the start of a line.");
+  }
   const block = parseBobYamlBlock(yamlText, "voice");
   if (block === undefined || (block === null && isEmptyBlock(yamlText, "voice"))) return {};
   const supported = VOICE_KEYS.join(", ");
   if (block === null || typeof block !== "object" || Array.isArray(block)) {
-    const line = lineOfKey(yamlText, "voice", "");
+    const line = lineOf(yamlText, /^\uFEFF?voice\s*:/);
     throw new BobYamlError("voice", line, `must be a mapping with the keys ${supported}.`);
   }
   for (const key of Object.keys(block)) {

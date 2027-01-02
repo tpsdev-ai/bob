@@ -181,7 +181,7 @@ export function applyModelScaffold(
     const update = { baseUrl: target.baseUrl, api };
     const rows = models as Record<string, unknown>[];
     const found = rows.some((item) => item.id === target.model);
-    // When the provider has no address, pi gives a model without one that of the first model.
+    // When the provider has no address, pi can give a model without one that of the first model.
     const first = rows[0]?.baseUrl;
     if (
       target.beside &&
@@ -192,7 +192,7 @@ export function applyModelScaffold(
       rows.some((item) => item.baseUrl === undefined)
     ) {
       throw new Error(
-        `bob models: ${path} has models of ${target.provider} without a baseUrl, which take the address of its first model. That is the voice model, and bob.yaml gives it another address. Give each of them a baseUrl there, then run the command again.`,
+        `bob models: ${path} has models of ${target.provider} without a baseUrl, which can take the address of its first model. That is the voice model, and bob.yaml gives it another address. Give each of them a baseUrl there, then run the command again.`,
       );
     }
     const updated = models.map((item) =>

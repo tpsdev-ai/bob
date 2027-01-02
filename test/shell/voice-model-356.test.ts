@@ -884,13 +884,22 @@ describe("voice.provider at the start (#356)", () => {
     }
   });
 
-  it.each(['"voice":', "'voice':", "\uFEFFvoice:"])("reads the block under %s too", (key) => {
-    const block = ["agent:", "  id: a", key, ...entry("ollama", undefined, "m")];
-    if (key.startsWith("\uFEFF")) block.splice(0, 2);
-    expect(readVoiceProvider(block.join("\n"), registry())?.model).toBe("m:local");
-    expect(() => readVoiceProvider(`agent:\n  id: a\n${key.replace("\uFEFF", "")} 1\n`)).toThrow(
-      'bob.yaml "voice:" block, line 3: must be a mapping',
-    );
+  it("refuses a voice key in quotes with its line, in the reader and at the start; with a BOM before it the key counts", async () => {
+    const remedy = "write this key without quotes, at the start of a line.";
+    const block = entry("ollama", undefined, "m").join("\n");
+    for (const key of ['"voice"', "'voice'"]) {
+      expect(() => readVoiceProvider(`agent:\n  id: a\n${key}:\n${block}\n`)).toThrow(
+        `bob.yaml "voice:" block, line 3: ${remedy}`,
+      );
+      writeAgent(entry("ollama", "http://127.0.0.1:11434/v1"));
+      const path = join(root, AGENT, "bob.yaml");
+      const text = readFileSync(path, "utf8");
+      const voice = /^voice:\n(?: .*\n?)*/m.exec(text)?.[0] ?? "";
+      writeFileSync(path, `${voice.replace("voice", key)}\n${text.replace(voice, "")}`);
+      await expect(start()).rejects.toThrow(`bob.yaml "voice:" block, line 1: ${remedy}`);
+    }
+    expect(readVoiceProvider(`\uFEFFvoice:\n${block}\n`, registry())?.model).toBe("m:local");
+    expect(() => readVoiceProvider("\uFEFFvoice: 1\n")).toThrow("line 1: must be a mapping");
   });
 
   it("starts with the README's example", async () => {
@@ -999,7 +1008,7 @@ describe("bob models writes the voice provider's model (#356)", () => {
     const before = write([voice, own]);
     expect(await addresses(own.id)).toEqual([old]);
     expect(scaffold).toThrow(
-      `bob models: ${path} has models of ollama without a baseUrl, which take the address of its first model. That is the voice model, and bob.yaml gives it another address. Give each of them a baseUrl there, then run the command again.`,
+      `bob models: ${path} has models of ollama without a baseUrl, which can take the address of its first model. That is the voice model, and bob.yaml gives it another address. Give each of them a baseUrl there, then run the command again.`,
     );
     expect(readFileSync(path, "utf8")).toBe(before);
 
