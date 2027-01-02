@@ -570,12 +570,15 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(opens).toBe(2);
   });
 
-  it.concurrent("lines wait their turn, each with its own end: a failed one, text that is no UTF-8, and the sixth, which is refused", async () => {
+  it.concurrent("lines wait their turn, each with its own end: a failed one, one that raises, and the sixth, which is refused", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
     await sc.run("output.plays.clear()");
-    for (const text of ["one", "fail", "\ud800", "four", "five"]) await b.say(text);
+    await sc.run(
+      'setattr(it._speaker._mouth, "synthesize", lambda text, works=it._speaker._mouth.synthesize: 1 / 0 if text == "raise" else works(text))',
+    );
+    for (const text of ["one", "fail", "raise", "four", "five"]) await b.say(text);
     await b.say("six");
     expect(await b.take(3).then((lines) => lines.sort())).toEqual(["failed", "playing", "started"]);
     expect(sc.log()).toMatch(/say\.refused playback=[0-9a-f]{16} reason=waiting/);
@@ -584,7 +587,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       ...["ended", "failed", "failed"],
       ...["started", "ended", "started", "ended", "listening"],
     ]);
-    expect(sc.log()).toMatch(/say\.error error=UnicodeEncodeError playback=[0-9a-f]{16}/);
+    expect(sc.log()).toMatch(/say\.error error=ZeroDivisionError playback=[0-9a-f]{16}/);
   });
 
   it.concurrent("the text of an utterance is in no log and in no file", async () => {

@@ -55,6 +55,11 @@ describe("bob#356 V2b — the playback line is strict", () => {
     for (const bad of [
       { ...line, extra: true },
       { ...line, playbackId: "play_1" },
+      { ...line, playbackId: id },
+      { ...line, playbackId: `play_${id}\n` },
+      { ...line, playbackId: `play_${id.replace("4333", "433g")}` },
+      { ...line, playbackId: `play_${id.replace("8333", "A333")}` },
+      { ...line, playbackId: `play_${id.replace("3-4", "-34")}` },
       { ...line, phase: "begun" },
     ]) {
       expect(decodeLine(bad)).toEqual({
@@ -89,17 +94,21 @@ async function until(cond: () => boolean, what: string, ms = 5_000): Promise<voi
   }
 }
 
-/** A sidecar stand-in on a real UNIX socket: it answers `configure` with a
- *  capture-on, trained, listening health line, records every `say`, and lets a
- *  test write a `playback` line to the current connection. */
+/** A sidecar stand-in on a real UNIX socket: it answers `configure` (by default
+ *  with a capture-on, trained, listening health line under the `voice`
+ *  profile), records every `say`, counts its open connections, and lets a test
+ *  write a line to the current one. */
 async function standIn(capture = true, profile = "voice") {
   const dir = mkdtempSync(join(tmpdir(), "rvpb-"));
   scratch.push(dir);
   const path = join(dir, "s.sock");
   const says: Record<string, unknown>[] = [];
   let current: Socket | undefined;
+  let open = 0;
   const server = createServer((conn) => {
     current = conn;
+    open++;
+    conn.on("close", () => open--);
     let buffer = "";
     conn.on("data", (chunk) => {
       buffer += chunk.toString();
@@ -155,6 +164,7 @@ async function standIn(capture = true, profile = "voice") {
   return {
     path,
     says,
+    open: () => open,
     write: (line: unknown) => {
       if (current === undefined) throw new Error("no sidecar connection");
       current.write(`${JSON.stringify(line)}\n`);
@@ -162,8 +172,8 @@ async function standIn(capture = true, profile = "voice") {
   };
 }
 
-/** A voice-profile capability whose sidecar is the stand-in on a real socket,
- *  on a clock the case moves. Inbound lines are handled in arrival order. */
+/** What a case changes: by default the `voice` profile with capture on, and the
+ *  production waits and estimate. */
 interface WorldOptions {
   capture?: boolean;
   profile?: "voice" | "reachy";
@@ -172,6 +182,8 @@ interface WorldOptions {
   playbackMarginMs?: number;
 }
 
+/** A capability whose sidecar is the stand-in on a real socket, on a clock the
+ *  case moves. Inbound lines are handled in arrival order. */
 function world(path: string, writeLine: (line: unknown) => void, over: WorldOptions = {}) {
   const store = new FakeStore();
   const tools = new Map<string, Parameters<PiLike["registerTool"]>[0]>();
@@ -284,20 +296,55 @@ async function setup(over: WorldOptions = {}) {
   return { sidecar, w };
 }
 
-/** The link closes for want of a report, with the one log line and the one alarm. */
-async function closes(w: ReturnType<typeof world>, ms: number): Promise<void> {
+/** The link closes for want of a report: one log line, one alarm, and the
+ *  stand-in sees its connection close. */
+async function closes(
+  { w, sidecar }: Awaited<ReturnType<typeof setup>>,
+  ms = 5_000,
+): Promise<void> {
   const alarms = () => w.store.all.filter((e) => e.kind === "reachy.link.refused");
   await until(() => alarms().length > 0, "the alarm", ms);
+  await until(() => sidecar.open() === 0, "the connection to close at the stand-in");
   expect(w.wired.link().phase).toBe("disconnected");
-  expect(w.logs).toContain(unconfirmed);
+  expect(w.logs.filter((line) => line === unconfirmed)).toHaveLength(1);
   expect(alarms().map((e) => e.summary)).toEqual([
     "closed the sidecar link: PLAYBACK_UNCONFIRMED; disconnected",
   ]);
 }
 
+/** Notes every timer of more than a second that starts from here on, and every
+ *  refresh() of a timer. */
+function longTimers() {
+  const real = globalThis.setTimeout;
+  const started: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
+  const spy = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
+    const timer = real(run, ms);
+    // The helpers of this file ask again every few milliseconds.
+    if (ms > 1_000) started.push({ ms, timer });
+    return timer;
+  }) as typeof setTimeout);
+  const refreshed: unknown[] = [];
+  const timers = Object.getPrototypeOf(real(() => {}, 0)) as { refresh: () => unknown };
+  const refresh = timers.refresh;
+  timers.refresh = function (this: unknown) {
+    refreshed.push(this);
+    return refresh.call(this);
+  };
+  const restore = () => {
+    spy.mockRestore();
+    timers.refresh = refresh;
+  };
+  return { started, refreshed, restore };
+}
+
 const droppedByPlayback = "reachy: dropped a transcript (echo guard: playback); not admitted";
 const pendingRefusal = "PLAYBACK_PENDING: a say is waiting for its playback";
 const unconfirmed = "reachy: playback not confirmed (PLAYBACK_UNCONFIRMED); disconnected";
+const refusedPlayback = {
+  kind: "refused",
+  action: "playback",
+  reason: "playback not confirmed: PLAYBACK_UNCONFIRMED",
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -369,65 +416,137 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
   it.each(["ended", "failed", "cancelled"])(
     "a %s before started is not a confirmation: the link is refused",
     async (phase) => {
-      const { w } = await setup({ playbackMs: () => 10_000 });
-      const id = await w.say("the meeting is at noon");
-      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
-        kind: "refused",
-        action: "playback",
-        reason: "playback not confirmed: PLAYBACK_UNCONFIRMED",
-      });
-      expect(w.wired.link().phase).toBe("disconnected");
-      expect(w.logs).toContain(unconfirmed);
-      const event = w.store.all.find((e) => e.kind === "reachy.link.refused");
-      expect(event?.summary).toBe("closed the sidecar link: PLAYBACK_UNCONFIRMED; disconnected");
+      const both = await setup({ playbackMs: () => 10_000 });
+      const playbackId = await both.w.say("the meeting is at noon");
+      expect(await both.w.deliver({ type: "playback", playbackId, phase })).toEqual(
+        refusedPlayback,
+      );
+      await closes(both);
     },
   );
 
   it("by default a say waits 10 s plus 5 s for its started, then the estimate plus 5 s, and holds no process open", async () => {
     expect(SYNTHESIS_ALLOWANCE_MS).toBe(10_000);
     expect(PLAYBACK_MARGIN_MS).toBe(5_000);
-    const { w } = await setup({ playbackMs: () => 2_000 });
-    const real = globalThis.setTimeout;
-    const armed: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
-    const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
-      run: () => void,
-      ms = 0,
-    ) => {
-      const timer = real(run, ms);
-      // The helpers of this file ask again every few milliseconds.
-      if (ms > 1_000) armed.push({ ms, timer });
-      return timer;
-    }) as typeof setTimeout);
+    const { w } = await setup();
+    const timers = longTimers();
     try {
-      const id = await w.say("the meeting is at noon");
-      expect(armed.map((a) => a.ms)).toEqual([15_000]);
+      const id = await w.say("x".repeat(500));
+      expect(timers.started.map(({ ms }) => ms)).toEqual([15_000]);
+      expect(timers.started[0]?.timer.hasRef()).toBe(false);
       await w.deliver({ type: "playback", playbackId: id, phase: "started" });
-      expect(armed.map((a) => a.ms)).toEqual([15_000, 7_000]);
-      expect(armed.map((a) => a.timer.hasRef())).toEqual([false, false]);
+      // 600 ms and 60 ms for each character, plus the margin.
+      expect(timers.started.map(({ ms }) => ms)).toEqual([15_000, 35_600]);
+      expect(timers.started[1]?.timer.hasRef()).toBe(false);
     } finally {
-      timers.mockRestore();
+      timers.restore();
     }
   });
 
+  it("a started at its deadline and a terminal at its own are in time", async () => {
+    const { w } = await setup({ playbackMs: () => 2_000 });
+    const id = await w.say("the meeting is at noon");
+    for (const [ms, phase] of [
+      [15_000, "started"],
+      [7_000, "ended"],
+    ] as const) {
+      w.clock.advance(ms);
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+    }
+    expect(w.wired.link().phase).toBe("ready");
+  });
+
+  it.each([
+    ["first started", []],
+    ["ended", ["started"]],
+    ["failed", ["started"]],
+    ["cancelled", ["started"]],
+    ["second started", ["started"]],
+  ])("a late %s closes the link once, before the timer runs", async (name, earlier) => {
+    const both = await setup({ playbackMs: () => 2_000 });
+    const { w } = both;
+    const playbackId = await w.say("the meeting is at noon");
+    for (const phase of earlier) {
+      w.clock.advance(10_000);
+      await w.deliver({ type: "playback", playbackId, phase });
+    }
+    w.clock.advance(earlier.length === 0 ? 15_001 : 7_001);
+    const phase = name.split(" ").at(-1);
+    expect(await w.deliver({ type: "playback", playbackId, phase })).toEqual(refusedPlayback);
+    await closes(both);
+  });
+
+  it.each(["no terminal comes", "the terminal is late"])(
+    "malformed reports do not extend the wait: %s, and the link closes",
+    async (how) => {
+      const both = await setup({ playbackMs: () => 1_000, playbackMarginMs: 500 });
+      const { w } = both;
+      const playbackId = await w.say("the meeting is at noon");
+      await w.deliver({ type: "playback", playbackId, phase: "started" });
+      w.clock.advance(1_000);
+      const timers = longTimers();
+      try {
+        for (const wrong of [
+          { playbackId, phase: "started" },
+          { playbackId: "play_44444444-4444-4444-8444-444444444444", phase: "started" },
+          { playbackId, phase: "begun" },
+        ]) {
+          expect(await w.deliver({ type: "playback", ...wrong })).toMatchObject({
+            kind: "malformed",
+          });
+        }
+      } finally {
+        timers.restore();
+      }
+      expect(timers.started).toEqual([]);
+      expect(timers.refreshed).toEqual([]);
+      if (how === "the terminal is late") {
+        w.clock.advance(501); // 1,501 after the first started
+        await w.deliver({ type: "playback", playbackId, phase: "ended" });
+      }
+      await closes(both, 2_500);
+    },
+  );
+
+  it("lines that are malformed do not extend the wait for started", async () => {
+    const both = await setup({ playbackMs: () => 2_000 });
+    const { w } = both;
+    const playbackId = await w.say("the meeting is at noon");
+    const started = { type: "playback", playbackId, phase: "started" };
+    w.clock.advance(14_999);
+    for (const wrong of [
+      { ...started, playbackId: "play_44444444-4444-4444-8444-444444444444" },
+      { ...started, phase: "begun" },
+      JSON.stringify(started),
+    ]) {
+      expect(await w.deliver(wrong)).toMatchObject({ kind: "malformed" });
+    }
+    w.clock.advance(2);
+    expect(await w.deliver(started)).toEqual(refusedPlayback);
+    await closes(both);
+  });
+
   it("no started in time closes the link: open after the allowance alone, closed after the margin too", async () => {
-    const { w } = await setup({
+    const both = await setup({
       playbackMs: () => 60_000,
       synthesisAllowanceMs: 500,
       playbackMarginMs: 500,
     });
-    await w.say("the meeting is at noon");
+    await both.w.say("the meeting is at noon");
     await sleep(750);
-    expect(w.wired.link().phase).toBe("ready");
-    await closes(w, 1_500);
+    expect(both.w.wired.link().phase).toBe("ready");
+    await closes(both, 1_500);
   }, 5_000);
 
   it("no terminal in time closes the link: open after the estimate alone, closed after the margin too", async () => {
-    const { w } = await setup({ playbackMs: () => 500, playbackMarginMs: 500 });
-    const id = await w.say("the meeting is at noon");
-    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
+    const both = await setup({ playbackMs: () => 500, playbackMarginMs: 500 });
+    const playbackId = await both.w.say("the meeting is at noon");
+    await both.w.deliver({ type: "playback", playbackId, phase: "started" });
     await sleep(750);
-    expect(w.wired.link().phase).toBe("ready");
-    await closes(w, 1_500);
+    expect(both.w.wired.link().phase).toBe("ready");
+    await closes(both, 1_500);
   }, 5_000);
 
   it.each(["before", "after"])(
@@ -495,7 +614,7 @@ describe("bob#356 V2b — a report moves the end of its own line alone", () => {
 describe("bob#356 V2b — a timer that is no longer needed is stopped", () => {
   const short = { playbackMs: () => 60_000, synthesisAllowanceMs: 40, playbackMarginMs: 10 };
   const quiet = async (w: Awaited<ReturnType<typeof setup>>["w"]) => {
-    await sleep(150); // past every limit that was running
+    await sleep(150); // past the short wait that was stopped
     expect(w.logs).not.toContain(unconfirmed);
     expect(w.store.all.some((e) => e.kind === "reachy.link.refused")).toBe(false);
   };
@@ -536,7 +655,7 @@ describe("bob#356 V2b — a timer that is no longer needed is stopped", () => {
   });
 });
 
-describe("bob#356 V2b — nothing of a connection outlives it", () => {
+describe("bob#356 V2b — the end of a connection clears its health, transcript, held line, pending say and voice assertions", () => {
   const forgotten = { deviceMuted: undefined, health: null, ears: null, effectiveMuted: true };
   const ways: Array<[string, string, (w: Awaited<ReturnType<typeof setup>>["w"]) => unknown]> = [
     ["a disconnect", "disconnected", (w) => w.wired.disconnected()],
@@ -612,7 +731,7 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     const second = await w.wired.speak("the second line");
     expect(second).toMatchObject({ kind: "refused", action: "say" });
     expect(second.kind === "refused" ? second.reason : "").toContain(pendingRefusal);
-    // Refused before anything else: one say is on record, and the refusal.
+    // Refused before a second say is on record.
     expect(w.store.all.map((e) => e.kind)).toEqual(["reachy.say", "reachy.refused"]);
     await until(() => sidecar.says.length === 1, "the first say at the sidecar");
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
@@ -652,7 +771,7 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     });
   });
 
-  it("an id that is not pending, and a second started, are malformed and move nothing", async () => {
+  it("an id that is not pending, and a second started in time, are malformed and move nothing", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
     const another = async (phase: string) => {
       const playbackId = "play_44444444-4444-4444-8444-444444444444";
@@ -670,7 +789,8 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     await another("ended"); // and after it
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     expect(w.logs).toContain("reachy: dropped malformed input: a second started for a pending say");
-    // Lines that fail the schema: an id of another form, a fifth phase, a field too many.
+    // Lines that fail the schema: an id of another form, a fifth phase, a field too many,
+    // and a JSON string that holds the right line.
     for (const wrong of [
       { playbackId: "play_1", phase: "ended" },
       { playbackId: id, phase: "begun" },
@@ -678,6 +798,8 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     ]) {
       expect(await w.deliver({ type: "playback", ...wrong })).toMatchObject({ kind: "malformed" });
     }
+    const quoted = JSON.stringify({ type: "playback", playbackId: id, phase: "ended" });
+    expect(await w.deliver(quoted)).toEqual({ kind: "malformed", reason: "not a JSON object" });
     expect(w.wired.link().phase).toBe("ready");
     // The line is still pending, and its end is where the first started put it.
     expect(await w.wired.speak("another line")).toMatchObject({ reason: pendingRefusal });
@@ -690,14 +812,16 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     });
   });
 
-  it("bob's mute does not swallow the ended of a line in flight", async () => {
+  it("bob's mute does not swallow the started and the ended of a line in flight", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
     const id = await w.say("a long line");
-    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     w.state.mute = true;
-    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
-    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
-    expect(w.wired.link().phase).toBe("ready");
+    for (const phase of ["started", "ended"]) {
+      expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+    }
     w.state.mute = false;
     expect(w.wired.link().phase).toBe("ready");
     expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });

@@ -631,17 +631,20 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
         subscribe: () => () => {},
         dispose() {},
         async prompt() {
+          // One say at a time on a capture-on link: each line is played before
+          // the next call, which is then judged for its authorization.
+          const played = async () => {
+            const said = store.all.findLast((e) => e.kind === "reachy.say");
+            const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
+            for (const phase of ["started", "ended"])
+              await wired.handleLine({ type: "playback", playbackId, phase });
+          };
           spoken = await pi.call("reachy_say", { text: "It is noon." });
-          // One say at a time on a capture-on link: confirm the first line so
-          // the bridged call below is judged for its authorization, not its
-          // playback state.
-          const said = store.all.find((e) => e.kind === "reachy.say");
-          const id = said?.targetIds?.find((t) => t.startsWith("play_"));
-          await wired.handleLine({ type: "playback", playbackId: id, phase: "started" });
-          await wired.handleLine({ type: "playback", playbackId: id, phase: "ended" });
+          await played();
           // The FRESH session's reachy_say goes through this function (the
           // runtime hands it the resident capability's speech bridge).
           bridgedKinds.push((await wired.speak("It is noon.")).kind);
+          await played();
         },
       }),
     });
@@ -699,7 +702,11 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       confidence: 1,
       inputs: [],
     });
-    expect(later).toMatchObject({ kind: "refused" });
+    expect(later).toEqual({
+      kind: "refused",
+      action: "say",
+      reason: "a sidecar proposal cannot speak: free-form proposal speech is off before enrolment",
+    });
     expect(sent.filter((c) => c.command === "say")).toHaveLength(2);
   }, 30_000);
 });
@@ -998,6 +1005,7 @@ describe("bob#356 V2a — the echo guard drops text recorded for an attempted sa
     try {
       expect(await bob.pi.call("reachy_say", { text: "One moment." })).toBe("say: One moment.");
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       sidecar.send(bob.transcript("jarvis, what is on the calendar"));
       await waitFor(
         () => bob.logs.some((m) => m.includes("echo guard: playback")),
