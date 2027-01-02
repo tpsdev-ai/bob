@@ -226,7 +226,7 @@ function stripBom(text: string): string {
 
 // Read and conservatively validate the agent's auth store. Absence is decided by
 // the READ itself, not by a separate existence probe: only ENOENT (no file) is
-// "none" — every other read error (EACCES, EISDIR, …) is a REASON, never "no
+// "none" — every other read error (EACCES, a folder in its place, …) is a REASON, never "no
 // credential", so an unreadable store cannot be mistaken for an absent one. A
 // failed parse, or any entry bob's validation rule refuses, is a REASON too.
 function readAuthStore(piAgentDir: string): AuthStoreRead {
