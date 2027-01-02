@@ -18,7 +18,6 @@ import { Value } from "typebox/value";
 import {
   assertV1SpeechOrigins,
   DEFAULT_WAKE_NAME,
-  VOICE_CAPTURE_UNSUPPORTED,
   WAKE_NAME_SCHEMA,
 } from "../capabilities/reachy/config.js";
 import {
@@ -281,16 +280,16 @@ export function readVoiceProvider(
   return { ...entry, model };
 }
 
-/** bob#356 V2b: the agent's `voice.capture`. Absent is false, and false is the
- *  only value this release accepts: any other value throws the named
- *  VOICE_CAPTURE_UNSUPPORTED refusal at load. Bob-owned, projected into the
- *  `reachy` capability's config and pushed to the sidecar in `configure`. */
-export function readVoiceCapture(yamlText: string): false {
-  const { capture } = readVoiceBlock(yamlText);
-  if (capture !== undefined && capture !== false) {
-    throw new BobYamlError("voice", lineOf(yamlText, /^\s+capture\s*:/), VOICE_CAPTURE_UNSUPPORTED);
+/** bob#356 V2b: the agent's `voice.capture`, true or false; absent is false.
+ *  Bob-owned, projected into the `reachy` capability's config and pushed to the
+ *  sidecar in `configure`. What true needs is in voice-capture.ts. */
+export function readVoiceCapture(yamlText: string): boolean {
+  const { capture = false } = readVoiceBlock(yamlText);
+  if (typeof capture !== "boolean") {
+    const line = lineOfKey(yamlText, "voice", "capture");
+    throw new BobYamlError("voice", line, "capture must be true or false.");
   }
-  return false;
+  return capture;
 }
 
 /** bob#600: the `flair` block with the role's `privateMemories` applied. The role

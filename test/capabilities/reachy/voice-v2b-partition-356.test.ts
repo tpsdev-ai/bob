@@ -1,8 +1,8 @@
 // bob#356 V2b slice 1a — `reachy-voice/2`, the partitioned health contract,
-// `voice.capture` accepting only false, and the model pins. The capture-on
+// the two values of `voice.capture`, and the model pins. The capture-on
 // cases run against capability instances constructed in-test (`capture: true`
-// passed to the core directly), with the loader gate untouched: the loader's
-// refusal of any `voice.capture` other than false is tested at the end.
+// passed to the core directly); the loader's reading of `voice.capture` is
+// tested at the end, and a whole agent in voice-capture-on-356.test.ts.
 import { describe, expect, it } from "bun:test";
 import {
   type OrgEventStore,
@@ -10,11 +10,7 @@ import {
   type PiLike,
   wireReachyCapability,
 } from "../../../src/capabilities/reachy/capability.js";
-import {
-  loadConfigFromEnv,
-  parseConfig,
-  VOICE_CAPTURE_UNSUPPORTED,
-} from "../../../src/capabilities/reachy/config.js";
+import { loadConfigFromEnv, parseConfig } from "../../../src/capabilities/reachy/config.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
 import {
@@ -402,7 +398,7 @@ describe("bob#356 V2b — the model pins are compared only when capture is on", 
   });
 });
 
-describe("bob#356 V2b — voice.capture accepts only false at config load", () => {
+describe("bob#356 V2b — voice.capture accepts true and false at config load", () => {
   const yaml = (voice: string[] = [], reachy: string[] = []) =>
     [
       "capabilities:",
@@ -419,22 +415,30 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
   const resolve = (text: string) =>
     resolveCapabilities({ yamlText: text, resolveSource: () => "/x" });
 
-  it("absent or false: capture false, projected into the reachy config the extension reads", () => {
-    for (const text of [yaml(), yaml(["  capture: false"])]) {
+  it("true, false, and false when absent: projected into the reachy config the extension reads", () => {
+    for (const [text, capture] of [
+      [yaml(), false],
+      [yaml(["  capture: false"]), false],
+      [yaml(["  capture: true"]), true],
+    ] as const) {
       const res = resolve(text);
-      expect(res.capabilities[0]?.config.capture).toBe(false);
+      expect(res.capabilities[0]?.config.capture).toBe(capture);
       const env = capabilityConfigEnv(res).BOB_CAP_REACHY ?? "{}";
-      expect(JSON.parse(env).capture).toBe(false);
-      expect(loadConfigFromEnv({ BOB_CAP_REACHY: env }).capture).toBe(false);
+      expect(JSON.parse(env).capture).toBe(capture);
+      expect(loadConfigFromEnv({ BOB_CAP_REACHY: env }).capture).toBe(capture);
     }
   });
 
-  it.each([["true"], ['"false"'], ["yes"], ["1"], ["null"], [""], ["0"]])(
-    "voice.capture: '%s' is refused at load with VOICE_CAPTURE_UNSUPPORTED",
+  it.each([['"true"'], ['"false"'], ["yes"], ["1"], ["null"], [""], ["0"]])(
+    "voice.capture: '%s' is refused at load, with the line and the two values",
     (value) => {
       const line = `  capture: ${value}`.trimEnd();
-      expect(() => readVoiceCapture(`voice:\n${line}\n`)).toThrow(VOICE_CAPTURE_UNSUPPORTED);
-      expect(() => resolve(yaml([line]))).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+      // `capture:` of another block stands above it.
+      const text = `other:\n  capture: 1\nvoice:\n  wakeName: jarvis\n${line}\n`;
+      expect(() => readVoiceCapture(text)).toThrow(
+        'bob.yaml "voice:" block, line 5: capture must be true or false.',
+      );
+      expect(() => resolve(yaml([line]))).toThrow("capture must be true or false.");
     },
   );
 
@@ -447,35 +451,25 @@ describe("bob#356 V2b — voice.capture accepts only false at config load", () =
     ).toThrow(/unknown key "bogus"/);
   });
 
-  it("voice.capture is refused at load whether or not reachy is declared", () => {
+  it("another value is refused at load whether or not reachy is declared", () => {
     expect(() =>
       resolveCapabilities({
-        yamlText: "capabilities: []\n\nvoice:\n  capture: true\n",
+        yamlText: "capabilities: []\n\nvoice:\n  capture: 1\n",
         resolveSource: () => "/x",
       }),
-    ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
+    ).toThrow("capture must be true or false.");
   });
 
-  it("the extension's own config read refuses any capture but false, by the same name", () => {
-    expect(() => parseConfig({ socket: "/s", sidecarVersion: "1", capture: true })).toThrow(
-      VOICE_CAPTURE_UNSUPPORTED,
-    );
-    expect(() =>
-      loadConfigFromEnv({
-        BOB_CAP_REACHY: JSON.stringify({ socket: "/s", sidecarVersion: "1", capture: "true" }),
-      }),
-    ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
-    for (const capture of [null, "", 0]) {
-      expect(() => parseConfig({ socket: "/s", sidecarVersion: "1", capture })).toThrow(
-        VOICE_CAPTURE_UNSUPPORTED,
+  it("the extension's own config read takes true, false and, when absent, false, and refuses another value by its key", () => {
+    const config = (capture: unknown) => ({ socket: "/s", sidecarVersion: "1", capture });
+    for (const capture of ["true", null, "", 0]) {
+      expect(() => parseConfig(config(capture))).toThrow("config is invalid (at /capture)");
+      expect(() => loadConfigFromEnv({ BOB_CAP_REACHY: JSON.stringify(config(capture)) })).toThrow(
+        "config is invalid (at /capture)",
       );
-      expect(() =>
-        loadConfigFromEnv({
-          BOB_CAP_REACHY: JSON.stringify({ socket: "/s", sidecarVersion: "1", capture }),
-        }),
-      ).toThrow(VOICE_CAPTURE_UNSUPPORTED);
     }
-    expect(parseConfig({ socket: "/s", sidecarVersion: "1", capture: false }).capture).toBe(false);
+    for (const capture of [true, false]) expect(parseConfig(config(capture)).capture).toBe(capture);
+    expect(parseConfig({ socket: "/s", sidecarVersion: "1" }).capture).toBe(false);
   });
 
   it("a reachy block that sets capture itself is refused (one source of truth)", () => {

@@ -8,7 +8,7 @@
 //
 // v1 fail-closed rules (spec §4, this slice S3):
 //   * `speakerVerified` requires speakerId ∈ bob's OWN enrolment (defaults
-//     to empty). The V1 sidecar emits no transcripts.
+//     to empty).
 //   * A memory is written ONLY when addressed AND speakerVerified — visibility
 //     `private`, author `jarvis`, speakerId in metadata. Non-member speech is
 //     EPHEMERAL (no write, never recallable).
@@ -27,7 +27,7 @@
 //   * Speech is split BY CALLER, and no caller inherits earlier speech. A
 //     tool-path `say` from an authenticated turn needs no transcript, only that
 //     turn's room-publication grant (`roomSpeechOrigins`). A voice-origin call
-//     needs its own current addressed utterance (V2; none exists in V1), and a
+//     needs its own current addressed utterance, and a
 //     sidecar proposal never speaks before enrolment. The global last
 //     transcript is no authority for speech.
 

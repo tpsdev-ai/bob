@@ -17,9 +17,8 @@
 //     the link: bob's ears view becomes `error`, transcripts drop, and ONE
 //     `reachy.ears.refused` audit is attempted per field per connection.
 //   * Effective mute = bob mute OR the sidecar-reported mute OR no ready link
-//     (unknown/disconnected is muted). No action is sent while muted. The V1
-//     sidecar does not read the hardware switch: it reports what its operator
-//     configured (`--device-mute`; unknown reports muted).
+//     (unknown/disconnected is muted). No action is sent while muted.
+//     What the sidecar reports is in wire.ts, at `muted`.
 //   * Speech is split by caller (policy.ts `speechCallerRefusal`), and every
 //     action is re-checked after its audit write: a link that reconnected or a
 //     mute that flipped during the await refuses the queued command (stale).
@@ -119,8 +118,8 @@ export interface WireOptions {
   state: PolicyState;
   /** bob#356: the exact sidecar version `health.version` must equal. */
   sidecarVersion: string;
-  /** bob#356 V2b: bob's configured `voice.capture` (default false; the loader
-   *  accepts only false). It decides capture on or off for this core. */
+  /** bob#356 V2b: bob's configured `voice.capture` (default false). It decides
+   *  capture on or off for this core. */
   capture?: boolean;
   /** bob#356 V2b: the model pins, compared only when `capture` is on. */
   wakeModelSha256?: string;
@@ -188,8 +187,7 @@ export interface LinkState {
   phase: "disconnected" | "configuring" | "handshaking" | "ready";
   /** The configuration generation bob pushed on the current connection. */
   generation: number;
-  /** The mute the sidecar last reported (V1: operator-configured, not read
-   *  from the hardware); undefined = unknown. */
+  /** The mute the sidecar last reported (wire.ts, `muted`); undefined = unknown. */
   deviceMuted: boolean | undefined;
   /** bob mute OR sidecar-reported mute OR no ready link. */
   effectiveMuted: boolean;

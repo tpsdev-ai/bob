@@ -14,10 +14,8 @@ export type TurnOrigin =
   // The Discord client compares the ids; no user id goes into the origin.
   | { kind: "discord"; channelId: string; guildId?: string; owner?: true }
   // bob#356: speech heard in the room (both reachy profiles use this one kind).
-  // V2's producer will compute every field at admission: `speakerVerified` from
-  // bob's own enrolment, the utterance and correlation ids issued by bob. V1
-  // has no producer: admission validates and copies the fields, then refuses
-  // the turn (turn-admission.ts). The label never carries the utterance's words.
+  // The reachy capability issues both ids, and its `speakerVerified` is false: bob does not
+  // know who speaks. The label never carries the utterance's words.
   | { kind: "voice"; speakerVerified: boolean; utteranceId: string; correlationId: string }
   // bob#613: a question in `bob talk` (talk.ts), a program without a resident session.
   // approvedOrigin refuses the kind, so no turn of a resident agent has it.

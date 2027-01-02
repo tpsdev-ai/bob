@@ -62,8 +62,7 @@ def main() -> int:
             "muted": False,
             "ok": True,
             # With capture on this stand-in says that its ears are trained and
-            # listening; the two hashes come from its environment. The shipped
-            # sidecar reports capture off.
+            # listening; the two hashes come from its environment.
             "capture": capture,
             "mode": "trained" if capture else "off",
             "trainedPhrase": current.get("wakeName") if capture else None,

@@ -202,6 +202,26 @@ describe("Refs #360 — the release-host reachy-voice/2 handshake proof", () => 
     });
   });
 
+  it("bob#356 V2b: with capture on both model hashes are reported under ears, because the proof has no pins (RUNBOOK step 10)", async () => {
+    const path = await listener(
+      answering({
+        capture: true,
+        mode: "trained",
+        trainedPhrase: "jarvis",
+        modelHash: "a".repeat(64),
+        ears: { state: "listening", code: null, sttModelHash: "b".repeat(64) },
+      }),
+    );
+    expect(await probeVoiceHandshake(path, { ...EXPECT, capture: true }, FAST)).toEqual({
+      ok: true,
+      version: VERSION,
+      ears: [
+        "ears.sttModelHash (differs from the sttModelSha256 pin)",
+        "modelHash (differs from the wakeModelSha256 pin)",
+      ],
+    });
+  });
+
   it("bob#356 V2b: a mouth failure rejects the proof even when the ears pass, and the ears are not reported", async () => {
     const path = await listener(answering({ ok: false }));
     const result = await probeVoiceHandshake(path, EXPECT, FAST);
