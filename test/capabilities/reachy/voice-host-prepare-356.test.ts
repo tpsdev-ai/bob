@@ -1,6 +1,6 @@
 // bob#356: scripts/voice-host-prepare.sh on a small checkout (voice-host-checkout.ts): the folder it makes, and
-// each of its refusals. And the values that the RUNBOOK shares with other files. macOS only: pip, the
-// compiler, codesign and plutil are the real ones.
+// most of its refusals. This part is for macOS only: pip, the compiler, codesign and plutil are the real ones.
+// Before it the values that the RUNBOOK shares with other files, and the script's pip command, on Linux too.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import {
   cpSync,

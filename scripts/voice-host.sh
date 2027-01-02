@@ -85,15 +85,17 @@ unload() {
   done
 }
 
-# The account from step 1 of the RUNBOOK. Then the folders that hold what root starts here: only root may change
-# them, and the ones above them.
+# The account from step 1 of the RUNBOOK. Then the folders that hold what root starts here, and the ones above
+# them, each before the ones in it: only root may change them. One that is not there yet is made by `install`.
 ready() {
   uid=$(id -u "$WHO" 2>/dev/null) || stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first."
-  mkdir -p "$BOB" "$STATE"
-  loose=$(find / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
-    "$DAEMONS" -maxdepth 0 \( ! -user root -o -perm +022 -o -acl -o -type l \)) ||
-    stop "macOS does not say who may change $BOB: $MAKER"
-  [ -z "$loose" ] || stop "not only root may change ${loose%%"$BREAK"*}: $MAKER"
+  for path in / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
+    "$DAEMONS"; do
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
+    loose=$(find "$path" -maxdepth 0 \( ! -user root -o -perm +022 -o -acl -o -type l \)) ||
+      stop "macOS does not say who may change $path: $MAKER"
+    [ -z "$loose" ] || stop "not only root may change $path: $MAKER"
+  done
   looked=1
 }
 
@@ -153,7 +155,13 @@ state() {
   if [ ! -s "$STATE/agent-user" ]; then
     members=$(dscl . -read "/Groups/$GROUP" GroupMembership) || members=
     agent=
-    for name in ${members#GroupMembership:}; do [ "$name" = "$WHO" ] || agent="$agent $name"; done
+    sidecar=
+    set -f
+    for name in ${members#GroupMembership:}; do
+      if [ "$name" = "$WHO" ]; then sidecar="$sidecar $name"; else agent="$agent $name"; fi
+    done
+    set +f
+    [ "$sidecar" = " $WHO" ] || agent=
     case ${agent# } in
       '' | *' '*) stop "the group $GROUP has to have $WHO and bob's account, and nobody else: do step 1 of the RUNBOOK again. $SAME" ;;
     esac
@@ -185,6 +193,7 @@ install() {
   case $folder in /*) ;; *) stop "give the whole path of the folder, from / on." ;; esac
   [ -d "$folder" ] || stop "there is no folder $folder: type the command again with the right path."
   ready
+  mkdir -p "$BOB" "$STATE"
   echo "Copying and checking the folder"
   take "$folder" "$2"
   { same_job "$VOICE" --voice "$COPY/piper/voice.onnx" && same_job "$STT" --stt; } ||
@@ -229,7 +238,7 @@ start() {
   sleep 5
   now=$(launchctl print "gui/$uid/$VOICE") || now=
   if ! printf '%s\n' "$now" | grep -qxE '[[:space:]]state = running'; then
-    last=$(sudo -u "$WHO" tail -n 1 "$STATE/log/sidecar.log" | tr -cd '[:print:]') || last=
+    last=$(sudo -u "$WHO" sh -c '[ ! -f "$1" ] || tail -c 400 "$1"' sh "$STATE/log/sidecar.log" | tail -n 1 | tr -cd '[:print:]') || last=
     stop "the sidecar does not keep running, and the last line of its log is \"$last\": $MAKER"
   fi
   echo "Started: both jobs are loaded, and their check is green. Go on with step 7 of the RUNBOOK."
@@ -246,7 +255,8 @@ back() {
     for part in reachy-voice voice-launcher stt piper; do
       [ ! -e "$BOB/$part" ] || mv "$BOB/$part" "$NEW/"
     done
-    rm -f "$STATE/run/stt.sock"
+    # The sidecar's account owns that folder, so what it put there can refuse to go. The version from before does not use it.
+    rm -f "$STATE/run/stt.sock" 2>/dev/null || :
     mv "$KEPT" "$KEPT.cut"
   fi
   [ -e "$KEPT.cut" ] || stop "there is nothing to put back: no new version is in place."

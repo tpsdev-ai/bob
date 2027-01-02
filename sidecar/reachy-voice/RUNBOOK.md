@@ -202,8 +202,9 @@ reset and consent when the launcher is another one.
 sudo sh voice-host.sh back
 ```
 
-It takes the new version and its two jobs out, puts `v1` back and loads its job. The
-`sidecarVersion` in bob's settings (step 6) has to be that of the version in place.
+It takes the new version and its two jobs out, and puts `v1` back and loads its job, if
+there was one. The `sidecarVersion` in bob's settings (step 6) has to be that of the
+version in place.
 
 Step 2's rule admits the installed proof command; check that once:
 

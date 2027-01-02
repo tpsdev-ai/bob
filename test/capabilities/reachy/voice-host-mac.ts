@@ -91,7 +91,15 @@ export function mac(at: string) {
   const tools: Record<string, string> = {
     id: `[ $# = 1 ] || exec /usr/bin/id "$@"\ncat ${at}/uid`,
     chown: `echo "chown $*" >>${at}/calls`,
-    sudo: '[ "$1" = -u ] || exit 64\nshift 2\nexec "$@"',
+    // A program that waits for ever, as on a pipe, is ended after ten seconds, and its output says so.
+    sudo: `[ "$1" = -u ] || exit 64\nshift 2\nexec /usr/bin/perl -e '
+my $child = fork;
+exec @ARGV if !$child;
+$SIG{ALRM} = sub { kill 9, $child; print "ENDED AFTER 10 S"; exit 1 };
+alarm 10;
+waitpid $child, 0;
+exit $? >> 8;
+' "$@"`,
     sleep: "",
     dscl: `case "$*" in *-list*) echo "${ME} ${UID}"; echo "root 0" ;; *) cat ${at}/group ;; esac`,
   };

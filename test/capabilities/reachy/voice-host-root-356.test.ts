@@ -1,7 +1,8 @@
 // bob#356: scripts/voice-host.sh as it is, as root, with its real paths, on a Mac that is thrown away afterwards
 // (GitHub's). It makes the account and the group of the RUNBOOK's step 1 and a version from before, so it runs
 // with BOB_VOICE_HOST_PROOFS=1 only. Stand-ins in the folder: the speech-to-text program, the voice, the models
-// and the list of the microphones. Nobody logs in at the screen, so `start` ends there.
+// and the list of the microphones. Nobody logs in at the screen, so `start` ends there; what it reads after that,
+// whether a job runs and the last line of the log, is read here with its own two lines.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -98,9 +99,17 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
             err: expect.stringContaining("macOS shows no login of jarvis-sidecar at the screen"),
           });
         }
+        // The script's own two lines, on a real log that only the sidecar's account can read, and on a real job.
+        const own = readFileSync(join(ROOT, "scripts/voice-host.sh"), "utf8");
+        const running = /grep -qxE '[^']+'/.exec(own)?.[0] ?? "exit 99";
+        const log = /^ *last=.*$/m.exec(own)?.[0] ?? "exit 99";
+        done(`sudo -u jarvis-sidecar sh -c 'printf "first\\nlast\\n" >${STATE}/log/sidecar.log'`);
+        const names = `WHO=jarvis-sidecar; STATE=${STATE}`;
+        expect(done(`${names}\n${log}\necho "$last"`)).toBe("last\n");
         const back = script("back");
         expect([back.code, back.text]).toEqual([0, expect.stringContaining("Back: ")]);
         expect(before()).toBe(v1);
+        done(`launchctl print system/${VOICE} | ${running}`);
         expect(script("back").code).toBe(1);
       },
       LIMIT,

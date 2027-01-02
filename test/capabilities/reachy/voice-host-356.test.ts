@@ -1,10 +1,11 @@
 // bob#356: scripts/voice-host.sh on a Mac in a temporary folder (voice-host-mac.ts says what is moved and what
-// stands in), and as real root with the real paths on GitHub's Mac, with BOB_ROOT_PROOFS=1.
+// stands in). voice-host-root-356.test.ts runs it as root with the real paths, on GitHub's Mac.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -328,6 +329,8 @@ describe.skipIf(process.platform !== "darwin")(
         const group = (members: string) => () => write("group", members);
         for (const members of [
           `GroupMembership: ${ME}\n`,
+          "GroupMembership: agent-a\n",
+          `GroupMembership: ${ME} ${ME} agent-a\n`,
           `GroupMembership: ${ME} agent-a agent-b\n`,
           "No such key: GroupMembership\n",
           "",
@@ -371,6 +374,14 @@ describe.skipIf(process.platform !== "darwin")(
           for (const words of [whole, ["start"], ["back"]]) stopped(everybody(root), words);
           run(["/bin/sh", "-c", unmake], made.env);
         }
+        // On a Mac without the folders, none is made where that link leads.
+        const own = installed(at, "");
+        const command = `mkdir ${aside}; mv ${own} ${at}/own; rmdir ${root}; ln -s ${aside} ${root}`;
+        expect(run(["/bin/sh", "-e", "-c", command], made.env).code).toBe(0);
+        for (const words of [whole, ["start"], ["back"]]) stopped(everybody(root), words);
+        expect(readdirSync(aside)).toEqual([]);
+        const again = `unlink ${root}; mv ${aside} ${root}; mv ${at}/own ${own}`;
+        expect(run(["/bin/sh", "-e", "-c", again], made.env).code).toBe(0);
         stopped("give the whole path of the folder, from / on.", ["install", "folder", sum]);
         stopped(`there is no folder ${at}/none: type the command again with the right path.`, [
           ...["install", `${at}/none`, sum],
@@ -422,8 +433,8 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     const ROOTS = `[ "$(id -u)" = 0 ] || stop "run this with sudo."`;
-    /** The commands that change something, as bash names them, with the state they leave after them. */
-    const CHANGES = "mv*|mkdir*|rm*|cp*|chown*|chmod*|launchctl\\ boot*|:*|echo*new/agent-user*";
+    /** The commands that change something outside `new`, which each run empties, as bash names them. */
+    const CHANGES = "mv*|mkdir*|rm*|cp*|chown*|chmod*|launchctl\\ boot*|:*";
     /** Kills the script before its change number `n`. Without one it says at its end how many there were. */
     const cut = (n: number) =>
       made.script((source) =>
@@ -544,12 +555,16 @@ describe.skipIf(process.platform !== "darwin")(
         for (const [now, lines, last] of [
           ["spawn scheduled", "first\n\u001b[31mVOICE_PIPER é\u0007\n", "[31mVOICE_PIPER "],
           ["not running", "", ""],
+          // At most the last 400 bytes are read, and nothing of what is no file.
+          ["not running", `${"a".repeat(500)}\n`, "a".repeat(399)],
+          ["not running", null, ""],
           ["spawn scheduled", undefined, ""],
         ] as const) {
           keep(at, "new", "restore");
           login();
           write("state", now);
-          if (lines !== undefined) writeFileSync(logFile, lines);
+          if (lines === null) run(["/usr/bin/mkfifo", logFile], {});
+          else if (lines !== undefined) writeFileSync(logFile, lines);
           const { code, err } = script("start");
           write("state", "running");
           const said = `Stopped: the sidecar does not keep running, and the last line of its log is "${last}": send`;
@@ -637,21 +652,33 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "on a Mac without a version from before, back takes the new one out",
+      "on a Mac without a version from before, install makes the folders, and back takes the new one out",
       () => {
-        for (const part of ["reachy-voice", "piper"])
-          rmSync(installed(at, part), { recursive: true });
+        const own = [installed(at, ""), join(at, state)];
+        for (const folder of own) rmSync(folder, { recursive: true });
         rmSync(join(at, `mac/Library/LaunchDaemons/${VOICE}.plist`));
         rmSync(join(at, `launchd/system/${VOICE}`));
-        const own = ["work", "run", "log"].map((part) => join(at, state, part));
-        for (const folder of own) rmSync(folder, { recursive: true });
         expect(script("back")).toMatchObject({ code: 1, err: noneBack });
         const empty = machine(at);
         expect(install().code).toBe(0);
         expect(machine(at)).toEqual(fresh.filter((line) => !line.includes("/bob/v1/")));
         expect(script("back")).toMatchObject({ code: 0, err: "" });
+        expect(readdirSync(installed(at, ""))).toEqual([]);
         for (const folder of own) rmSync(folder, { recursive: true });
         expect(machine(at)).toEqual(empty);
+      },
+      LIMIT,
+    );
+
+    it(
+      "back puts V1 in place whatever the sidecar's account left where the socket was",
+      () => {
+        keep(at, "new", "restore");
+        const socket = join(at, state, "run/stt.sock");
+        mkdirSync(socket);
+        expect(script("back")).toMatchObject({ code: 0, err: "" });
+        rmSync(socket, { recursive: true });
+        expect(machine(at)).toEqual(v1);
       },
       LIMIT,
     );
