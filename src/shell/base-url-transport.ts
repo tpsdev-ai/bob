@@ -212,12 +212,14 @@ export function installBaseUrlTransport(
           }
         : {}),
       onPayload: async (payload: unknown, payloadModel: unknown) => {
-        const returned = (await callerPayload?.(payload, payloadModel)) ?? payload;
+        const returned = await callerPayload?.(payload, payloadModel);
+        const sent = returned === undefined ? payload : returned;
+        const bounded = maxTokens === undefined ? sent : boundPayloadCap(sent, maxTokens);
         // bob#356: `samplingParams` in models.json can put another model into the request.
-        if ((returned as { model?: unknown }).model !== model.id) {
+        if ((bounded as { model?: unknown } | null)?.model !== model.id) {
           throw new Error("bob: refusing a request for another model than the session's");
         }
-        return maxTokens === undefined ? returned : boundPayloadCap(returned, maxTokens);
+        return bounded;
       },
       apiKey: BASE_URL_PLACEHOLDER,
       headers: undefined,
