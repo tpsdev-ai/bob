@@ -881,38 +881,45 @@ node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
   --stt-model-sha256 "$STT_SHA256"
 ```
 
-The five values come from what the earlier steps installed:
+The values come from what the earlier steps install, except `STT_SHA256`:
 
 - `SOCKET` and `NAME`: `reachy.socket` and `voice.wakeName` in the agent's
   `bob.yaml`, step 6.
 - `SIDECAR_VERSION`: `reachy.sidecarVersion` in that file, which must equal
   `SIDECAR_VERSION` in `sidecar/reachy-voice/sidecar.py`.
-- `WAKE_SHA256`: the line for `pymicro_wakeword/models/hey_jarvis.tflite` in
-  `sidecar/reachy-voice/wakeword.sha256`, whose files step 3 installs.
-- `STT_SHA256`: the sha256 of the speech-to-text program's model, the file that the
-  sidecar gets as `--stt-model`: `shasum -a 256 <that file>`.
+- `WAKE_SHA256`: the first field of the line for
+  `pymicro_wakeword/models/hey_jarvis.tflite` in
+  `sidecar/reachy-voice/wakeword.sha256`, whose files step 3 installs; the line
+  holds the file's name too.
+- `STT_SHA256`: the sha256 of the speech-to-text program's model
+  (`shasum -a 256 <the model file>`); no step above installs one yet, and the
+  sidecar does not take one yet.
 
-`--only mute,cable` runs the named exercises; Enter alone ends the exercise that
-runs. Each line from the sidecar is printed once, when it arrives, with the
-seconds since the command started. Press Enter when the text says to, and judge
-each exercise by this table:
+`--only mute,cable` runs the named exercises; one Enter ends the exercise that
+runs, and an exercise whose Enter never comes ends the run with exit 1. It
+prints each transcript and each playback report, and a health line when it says
+something else than the one before, with the seconds since the command started;
+other lines are not shown. Press Enter when the text says to, and judge each exercise
+by this table:
 
 | Exercise | Passes when |
 | --- | --- |
-| before the first one | the last `ears:` line is `listening`, without `muted` and without `refused by bob` |
+| before the first one | the last `ears:` line is `listening`, without `muted` and without `not as this test needs it` |
 | `phrase` | at least 4 of 5 questions are shown after the name as they were said |
 | `pause` | the name, two seconds of silence, the question: at least 2 of 3 |
 | `talk` | a minute of talk without the name: no transcript with the name |
-| `playback`, `long-line` | `started` and `ended` come, and no `heard:` from the start of the sound until ten seconds after `ended` |
+| `playback`, `long-line` | `started` and `ended` come (no `playback started`, or `playback failed`, fails the exercise), and no `heard:` from the start of the sound until ten seconds after `ended` |
 | `mute` | after the first press `muted`, after the second `listening` without `muted` |
 | `cable` | pulled out: `error VOICE_DEVICE_UNAVAILABLE`; back in: `listening` |
 
 Any `ears: error` outside `cable` fails the exercise it came in. After the last
-Enter the command prints `all exercises were run; compare with the table in the
+Enter the command prints `the exercises were run; compare with the table in the
 RUNBOOK` and exits 0; exit 0 says only that the exercises were run. The sidecar
 as it is shipped today reports its ears as off, so the first health line says
-`ears: off` with `refused by bob`, and the first exercise cannot pass; bob still
-accepts only `voice.capture: false`.
+`ears: off, not as this test needs it: capture (the sidecar reports it off), mode
+(off without a code with capture on), ears.sttModelHash (null with capture on)`,
+and the first exercise cannot pass; bob still accepts only `voice.capture:
+false`.
 
 ## The speech-to-text program (nothing uses it yet)
 

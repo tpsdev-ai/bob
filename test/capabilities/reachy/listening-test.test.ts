@@ -262,6 +262,8 @@ describe("what each line shows", () => {
       () => run.output().includes("Press Enter after five questions"),
       "the phrase prompt",
     );
+    // The batch: three transcripts, and several health lines of which one
+    // repeats the one before.
     send(conn, [
       health(generation),
       transcript(said),
@@ -495,7 +497,10 @@ describe("exercises", () => {
     });
     const run = launch(baseArgs(side.socket));
     for (let press = 1; press <= 7; press++) {
-      await until(() => (run.output().match(/Press Enter/g) ?? []).length >= press, `prompt ${press}`);
+      await until(
+        () => (run.output().match(/Press Enter/g) ?? []).length >= press,
+        `prompt ${press}`,
+      );
       await wait(60);
       run.send("\n");
     }
@@ -671,7 +676,10 @@ describe("what ends the run early", () => {
         send(sock, [play(command.args.playbackId as string, "started")]);
     });
     const run = launch([...baseArgs(side.socket), "--only", "playback,long-line"]);
-    await until(() => run.output().includes("playback: the command asks the sidecar to speak"), "the playback prompt");
+    await until(
+      () => run.output().includes("playback: the command asks the sidecar to speak"),
+      "the playback prompt",
+    );
     send(conn, [{ type: "playback", playbackId: "not-an-id", phase: "started" }]);
     expect(await run.done).toBe(1);
     expect(run.output()).toContain("the decoder refused a line");

@@ -267,7 +267,9 @@ export async function runListeningTest({
     return 1;
   }
 
-  out("Wait until the last ears line is listening, without muted and without anything not as this test needs it.");
+  out(
+    "Wait until the last ears line is listening, without muted and without anything not as this test needs it.",
+  );
   const wanted = only && only.length > 0 ? only : EXERCISES;
   for (const name of wanted) {
     if (state.reason !== null) break;
