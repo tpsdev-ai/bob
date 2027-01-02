@@ -645,7 +645,7 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       }
     });
 
-    // In a child process with a limit: a read of the pipe would wait for ever.
+    // In a child process with a limit: a read by path would wait for a writer.
     it("starts without a refusal when the file is a named pipe", () => {
       expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0);
       const probe = join(dir, "episode-probe.ts");

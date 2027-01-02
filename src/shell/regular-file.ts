@@ -1,14 +1,11 @@
 import * as fs from "node:fs";
 
-/** The text of `path`, which must be a regular file; otherwise `otherwise` is thrown.
+/** Reads a regular file as UTF-8. O_NONBLOCK lets a named pipe open for reading
+ *  without waiting for a writer. When fstat finds that the open file is no regular
+ *  file, it throws new Error(otherwise).
  *
- *  O_NONBLOCK: opening a named pipe waits for a writer that never comes, so a
- *  pipe in the file's place would stop the command. With O_NONBLOCK the open
- *  returns at once and the look at the open file refuses it.
- *
- *  The file is opened once and read through the same descriptor: what is read is
- *  what was looked at, also when the path leads elsewhere by then. An error of `open` (ENOENT too) is
- *  thrown as it comes. */
+ *  It opens once and reads through the descriptor that fstat checked. An error of
+ *  the open, ENOENT too, is thrown as it comes. */
 export function readRegularFile(path: string, otherwise: string): string {
   const fd = fs.openSync(path, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
   try {

@@ -74,7 +74,7 @@ describe("doctor: the check `launch config` (bob#605)", () => {
   };
   const adopt = () => adoptAgent({ name, positionName: "builder", ...roots });
 
-  // In a child process with a limit: a read of the pipe would wait for ever.
+  // In a child process with a limit: a read by path would wait for a writer.
   it.each(["folder", "named pipe"])(
     "fails with the launch's refusal when soul.md is a %s",
     (what) => {
@@ -108,7 +108,7 @@ console.log(JSON.stringify(checks.find((c) => c.name === "launch config")));
   const bobYamlRefusal = (path: string) =>
     `bob: ${path} is not a regular file. Put the agent's bob.yaml there as a text file, then run the command again.`;
 
-  // In a child process with a limit: a read of the pipe would wait for ever.
+  // In a child process with a limit: a read by path would wait for a writer.
   it.each(["folder", "named pipe"])(
     "refuses bob.yaml that is a %s, in a launch and in `bob doctor`",
     (what) => {

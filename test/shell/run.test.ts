@@ -1273,6 +1273,7 @@ describe("soul.md that is no regular file (#674)", () => {
     // bob.yaml is looked at the same way before: the swap is made at the look at a
     // file of the soul's size.
     let swapped = 0;
+    const opens = spyOn(fs, "openSync");
     const check = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
       const stats = checked(fd);
       if (stats.size === soul.length) {
@@ -1286,9 +1287,11 @@ describe("soul.md that is no regular file (#674)", () => {
       const res = resolveRunConfig({ name: "agent-a", agentsRoot });
       expect(res.config.appendSystemPrompt).toBe(soul);
       expect(swapped).toBe(1);
+      expect(opens.mock.calls.filter(([path]) => path === soulPath)).toHaveLength(1);
       expect(readFileSync(soulPath, "utf8")).toBe("Another one.");
     } finally {
       check.mockRestore();
+      opens.mockRestore();
     }
   });
 

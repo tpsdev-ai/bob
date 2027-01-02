@@ -1610,7 +1610,7 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(out).not.toContain("\u0001");
   });
 
-  // In a child process with a limit: a read of the pipe would wait for ever.
+  // In a child process with a limit: a read by path would wait for a writer.
   it.each(["folder", "named pipe"])(
     "warns on a provider-refusal.json that is a %s, and ends",
     (what) => {
