@@ -608,7 +608,7 @@ sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-stt &&
 A root helper may automate the bootstrap only after the host measures that the
 bootstrap accepts this plist and the helper sees the session. The account can
 `launchctl bootout` its own job to unload it; that is fail-safe (a host step,
-not exercised by this change's proofs, whose temporary jobs never start). To stop it as the admin:
+which the proofs do not exercise). To stop it as the admin:
 `sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice`.
 
 `--check` runs as root (only root reads every account's launchd domains; any
@@ -654,9 +654,10 @@ launchd keeps the job it loaded. When a plist or the launcher was replaced while
 its job was loaded, boot that job out (`sudo launchctl bootout
 gui/$SIDECAR_UID/dev.tps.reachy-voice`, or `dev.tps.reachy-stt`) and run the
 bootstrap block above again. `--check` compares only the loaded job's program and
-arguments with the derivation, so it refuses `LAUNCH_LIVE_JOB_DIFFERS` when the
-command drifted, not when only another setting (`KeepAlive`, `RunAtLoad`, a log
-path) did. A launcher rebuild at its fixed path changes neither; the bootout and
+arguments with the derivation, so it refuses when the command drifted
+(`LAUNCH_PLAYER_ARGUMENT` for the removed player argument, otherwise
+`LAUNCH_LIVE_JOB_DIFFERS`), not when only another setting (`KeepAlive`,
+`RunAtLoad`, a log path) did. A launcher rebuild at its fixed path changes neither; the bootout and
 bootstrap load the job again, configured as before, with the new binary at the
 same path.
 
@@ -921,8 +922,8 @@ that reads bob's tree FAILS unless the deployment record (step 4) is trusted,
 names a non-root account, and that account is the one running (same uid in the
 account database); the agents root is `<that account's home>/agents`. It requires all nine pinned proofs to pass:
 [P1]/[P3] deny-default confinement, as this user and as `jarvis-sidecar`: the
-probed operations are each denied — TCP (IPv4, IPv6), UDP, mDNS and
-other-UNIX-socket connects, a forked child's TCP connect, an exec of
+probed operations are each denied — TCP connects (IPv4, IPv6), a UDP send,
+connects to mDNS and to another UNIX socket, a forked child's TCP connect, an exec of
 `/usr/bin/true`, the probed mach service lookups, and a file read and a write
 outside the sidecar's directories (the profile allows fork and its named exec
 paths, so a child is not itself denied; its network call is) — each probed denial shown

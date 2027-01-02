@@ -1016,7 +1016,8 @@ function launchctl(args: string[]) {
   return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 }
 // What `launchctl print` exits with for a job that a gui/ domain does not have, as
-// launch.py's NOT_LOADED and NO_GUI_SESSION. Any other status, or none, says nothing.
+// launch.py's NOT_LOADED and NO_GUI_SESSION. 0 is a job that is there; any other status,
+// or none, does not tell.
 const ABSENT: (number | null)[] = [112, 113, 125];
 
 // The job's files, where a copy of launch.py's constants points. launchd may
@@ -1120,8 +1121,8 @@ function withJob(
 // Some of what --check does for a loaded job, without its need for root: the
 // plist, the program's processor and libraries, this account's domains, the
 // socket. It leaves out the place, owner and mode of the program and the model,
-// both sha256, the build record, links on the way to the socket and the domains of
-// other accounts. Prints "ok" or a code.
+// both sha256, the build record, the look at each folder on the way to the socket before
+// a bootstrap, and the domains of other accounts. Prints "ok" or a code.
 const CHECK_LOADED = `
 uid, derived = os.getuid(), launch.stt_spec()
 try:

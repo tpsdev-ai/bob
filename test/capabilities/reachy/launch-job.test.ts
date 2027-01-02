@@ -90,7 +90,7 @@ elif mutation == "before the speech-to-text job":
     at = args.index("STT_SOCKET=" + launch.STATE + "/run/stt.sock") - 1
     del args[at:at + 4]
     del args[-4:]
-    assert not [arg for arg in args if "stt" in arg.lower()]
+    assert not [arg for arg in args if arg.startswith(("STT_", "--stt"))]
 elif isinstance(mutation, int):
     args[mutation] = "/different"
 path = sys.argv[2] + "/job.plist"
@@ -743,9 +743,11 @@ except launch.LaunchCheckError as error:
     expect(audit(0)).toEqual({ code: "LAUNCH_LAUNCHER_RECORD", calls: call });
   });
 
-  // The --check entry point, run as a process: each check, the derivation, the
-  // accounts and the effective uid are stubbed, and codesign is an injected
-  // runner, so nothing reads a real install or launchd.
+  // The --check entry point, run as a process. The checks of each job, of its domains and
+  // of the socket are stubbed, and so are the derivations, the accounts and the effective
+  // uid. The order of the steps, the launcher's audit and the reading of its record are the
+  // real ones, on the fixture's files and codesign's injected answers; nothing reads a real
+  // install or launchd.
   function checkCommand(record: string, auditStatus: number) {
     const root = join(scratch, `check-command-${caseCount++}`);
     const result = spawnSync(
