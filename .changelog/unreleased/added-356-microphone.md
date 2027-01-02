@@ -6,6 +6,6 @@
   input only for a client that asks for capture, and reports
   `VOICE_MIC_PERMISSION_REQUIRED` or `VOICE_CAPTURE_INCONCLUSIVE` until the first
   sample that is not 0. With capture on, the device's own mute counts. The profile
-  allows a microphone only to a command that names the record. The launcher's
+  allows no microphone to a process started without its `MICROPHONE` parameter. The launcher's
   source changed: a host updating to it builds it again and repeats step 7's reset
   and consent.
