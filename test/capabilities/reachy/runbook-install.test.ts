@@ -16,7 +16,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { release, tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { piperInstallProblems } from "../../../scripts/check-reachy-isolation.mjs";
 import { pipCase, pythonWithPip } from "./runbook-pip-gate.js";
@@ -41,18 +41,40 @@ function step3Block(text: string): string {
   return block[1];
 }
 
-// The PortAudio pin the block checks: the repository's, replaced here by a
-// fixture pin, since the stand-in installs hold a fixture library.
+// The two pin files the block checks: the repository's, replaced here by
+// fixture pins, since the stand-in installs hold fixture files.
 const PORTAUDIO_PIN = '"$REPO/sidecar/reachy-voice/portaudio.sha256"';
+const WAKEWORD_PIN = '"$REPO/sidecar/reachy-voice/wakeword.sha256"';
+const PIN_FIXTURES = [
+  [PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"'],
+  [WAKEWORD_PIN, '"$WAKEWORD_RECORD"'],
+] as const;
 const RUNBOOK_BLOCK = step3Block(readFileSync(RUNBOOK, "utf8")).replaceAll("<voice>", "voice");
-const BLOCK = RUNBOOK_BLOCK.replace(PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"');
+const BLOCK = PIN_FIXTURES.reduce(
+  (block, [pin, fixture]) => block.replace(pin, fixture),
+  RUNBOOK_BLOCK,
+);
 const PORTAUDIO = "_sounddevice_data/portaudio-binaries/libportaudio.dylib";
 const PORTAUDIO_BYTES = "fixture portaudio\n";
+const WAKE_LIBRARY = "pymicro_wakeword/lib/libtensorflowlite_c.dylib";
+const WAKE_MODEL = "pymicro_wakeword/models/hey_jarvis.tflite";
+const WAKE_BYTES = "fixture wake word file\n";
+const pinLine = (path: string, bytes: string) =>
+  `${createHash("sha256").update(bytes).digest("hex")}  ${path}\n`;
+const PORTAUDIO_LINE = pinLine(PORTAUDIO, PORTAUDIO_BYTES);
+const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
+const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
+const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip's mark
 
-// A `sudo` stand-in. It drops the ownership flags and the root chown; the pip
-// install becomes a directory with one file and the fixture PortAudio library
-// (other bytes with SHIM_OTHER_PORTAUDIO=1); and the SHIM_FAIL_* variables
-// fail the inspection or one of the renames, instead of moving anything.
+// A `sudo` stand-in. It drops the ownership flags and the root chown. With
+// SHIM_REAL_PYTHON it hands the pip call to real pip. Without it the call fails
+// with SHIM_FAIL_PIP=1, or else makes a directory with installed.txt as its mark,
+// the fixture PortAudio library (other bytes with SHIM_OTHER_PORTAUDIO=1) and the
+// wake word's library and model (SHIM_OTHER_WAKE names the one that gets other
+// bytes). The other SHIM_FAIL_* variables fail `install` (ENTRY), `cp` (VOICE),
+// the inspection of lib (INSPECT) and the renames lib to lib.old (MOVE), lib.new
+// to lib (SWAP) and lib.old to lib (RESTORE). A failed rename moves nothing;
+// RESTORE, and SWAP with SHIM_SWAP_TARGET=occupied, leave a directory in lib.
 const SHIM = `#!/bin/bash
 set -u
 while [ $# -gt 0 ]; do
@@ -96,7 +118,8 @@ if [ "$1" = /usr/bin/python3 ]; then
           *) args+=("$1"); shift ;;
         esac
       done
-      exec "$SHIM_REAL_PYTHON" -I -X "pycache_prefix=$SHIM_PYCACHE_PREFIX" -m pip "\${args[@]}"
+      # Without the stand-ins: on Linux pip asks uname for more than they answer.
+      PATH=\${PATH#*:} exec "$SHIM_REAL_PYTHON" -I -X "pycache_prefix=$SHIM_PYCACHE_PREFIX" -m pip "\${args[@]}"
     fi
     target=
     while [ $# -gt 0 ]; do
@@ -113,6 +136,14 @@ if [ "$1" = /usr/bin/python3 ]; then
     else
       printf "fixture portaudio\\n" > "$target/${PORTAUDIO}"
     fi
+    mkdir -p "$target/pymicro_wakeword/lib" "$target/pymicro_wakeword/models"
+    for file in "${WAKE_LIBRARY}" "${WAKE_MODEL}"; do
+      if [ "\${SHIM_OTHER_WAKE:-}" = "$file" ]; then
+        printf "another file\\n" > "$target/$file"
+      else
+        printf "fixture wake word file\\n" > "$target/$file"
+      fi
+    done
     exit 0
   fi
   if [ "\${2:-}" = "-I" ] && [ "\${3:-}" = "-c" ]; then
@@ -147,6 +178,11 @@ exec "$@"
 type Injection = {
   pip?: boolean;
   portaudio?: boolean;
+  portaudioRecord?: string[];
+  wakeFile?: string;
+  wakeRecord?: string[];
+  machine?: string;
+  macos?: string;
   inspect?: boolean;
   move?: boolean;
   swap?: "fail" | "occupied";
@@ -173,10 +209,9 @@ function run(
   writeFileSync(join(d, "voice.onnx"), "voice\n");
   writeFileSync(join(d, "voice.onnx.json"), "{}\n");
   const portaudioRecord = join(d, "portaudio.sha256");
-  writeFileSync(
-    portaudioRecord,
-    `${createHash("sha256").update(PORTAUDIO_BYTES).digest("hex")}  ${PORTAUDIO}\n`,
-  );
+  writeFileSync(portaudioRecord, (inject.portaudioRecord ?? [PORTAUDIO_LINE]).join(""));
+  const wakewordRecord = join(d, "wakeword.sha256");
+  writeFileSync(wakewordRecord, (inject.wakeRecord ?? [LIBRARY_LINE, MODEL_LINE]).join(""));
   if (seed.libOld) {
     mkdirSync(join(piper, "lib.old"), { mode: 0o755 });
     writeFileSync(join(piper, "lib.old/old.txt"), "old\n");
@@ -185,6 +220,17 @@ function run(
   mkdirSync(bin, { mode: 0o755 });
   writeFileSync(join(bin, "sudo"), SHIM);
   chmodSync(join(bin, "sudo"), 0o755);
+  // The Mac the block looks at: each stand-in answers the one question it is for.
+  for (const [tool, question, answer] of [
+    ["uname", "-m", inject.machine ?? "arm64"],
+    ["sw_vers", "-productVersion", inject.macos ?? "15.0"],
+  ] as const) {
+    writeFileSync(
+      join(bin, tool),
+      `#!/bin/sh\n[ "$*" = "${question}" ] || exit 64\necho "${answer}"\n`,
+    );
+    chmodSync(join(bin, tool), 0o755);
+  }
   const env: Record<string, string> = {
     PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     PIPER_DIR: piper,
@@ -192,7 +238,9 @@ function run(
     REPO: ROOT,
     SHIM_FAIL_PIP: inject.pip ? "1" : "0",
     SHIM_OTHER_PORTAUDIO: inject.portaudio ? "1" : "0",
+    SHIM_OTHER_WAKE: inject.wakeFile ?? "",
     PORTAUDIO_RECORD: portaudioRecord,
+    WAKEWORD_RECORD: wakewordRecord,
     SHIM_FAIL_INSPECT: inject.inspect ? "1" : "0",
     SHIM_FAIL_MOVE: inject.move ? "1" : "0",
     SHIM_FAIL_SWAP: inject.swap ? "1" : "0",
@@ -223,6 +271,7 @@ function run(
   return {
     piper,
     portaudioRecord,
+    wakewordRecord,
     status: r.status,
     output: `${r.stdout ?? ""}${r.stderr ?? ""}`,
     state,
@@ -240,14 +289,44 @@ function run(
 }
 
 describe("bob#356 — RUNBOOK step 3's failure orders", () => {
+  /** The files of one record were not verified, and the install from before is as it was. */
+  function expectUnverified(
+    r: ReturnType<typeof run>,
+    [record, state] = ["wakeword.sha256", "wakeword-unverified"],
+  ) {
+    expect(r.state).toBe(state);
+    expect(r.status).not.toBe(0);
+    expect([r.lib, r.installed, r.libNew, r.libOld]).toEqual([true, false, true, false]);
+    expect([r.entry, r.voice, r.voiceJson]).toEqual(["old entry\n", "old voice\n", "{}\n"]);
+    expect(r.output).toContain(`could not be verified against ${record} (PIPER_INSTALL=${state})`);
+  }
+
   it("runs the block the RUNBOOK holds, not a copy", () => {
-    // Only the PortAudio pin's path is replaced, once.
-    expect(RUNBOOK_BLOCK.split(PORTAUDIO_PIN).length - 1).toBe(1);
-    expect(BLOCK).toBe(RUNBOOK_BLOCK.replace(PORTAUDIO_PIN, '"$PORTAUDIO_RECORD"'));
+    // With the two pin files' paths put back, each in its one place, BLOCK is the
+    // RUNBOOK's block, in which the operator has filled in the voice.
+    let restored = BLOCK;
+    for (const [pin, fixture] of PIN_FIXTURES) {
+      expect(BLOCK.split(fixture), fixture).toHaveLength(2);
+      restored = restored.replace(fixture, pin);
+    }
+    expect(restored).toBe(RUNBOOK_BLOCK);
     expect(BLOCK).toContain("PIPER_INSTALL=failed");
     expect(BLOCK).toContain("swap-dir-present");
     expect(BLOCK).toContain("inspect-failed");
     expect(BLOCK).toContain("restore-failed");
+  });
+
+  it("each link inside the RUNBOOK leads to one of its headings", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const anchors = [...text.matchAll(/^#+ (.*)$/gm)].map(([, heading = ""]) =>
+      heading
+        .toLowerCase()
+        .replace(/[^\w\- ]/g, "")
+        .replaceAll(" ", "-"),
+    );
+    const links = [...text.matchAll(/\]\(#([^)]*)\)/g)].map(([, link]) => link);
+    expect(links).toContain("the-speech-to-text-program-nothing-uses-it-yet");
+    expect(links.filter((link = "") => !anchors.includes(link))).toEqual([]);
   });
 
   it("a successful install exits 0 and hashes the installed files", () => {
@@ -261,25 +340,135 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     expect(r.output).toMatch(/[0-9a-f]{64} {2}.*\/piper\/piper/);
     const portaudio = createHash("sha256").update(PORTAUDIO_BYTES).digest("hex");
     expect(r.output).toContain(`${portaudio}  ${r.piper}/lib/${PORTAUDIO}`);
+    const wake = createHash("sha256").update(WAKE_BYTES).digest("hex");
+    for (const file of [WAKE_LIBRARY, WAKE_MODEL]) {
+      expect(r.output).toContain(`${wake}  ${r.piper}/lib/${file}`);
+    }
   });
 
-  it("a PortAudio library that does not match its pin stops the install before the swap", () => {
-    const r = run({ portaudio: true });
-    expect(r.state).toBe("portaudio-mismatch");
+  it.each([WAKE_LIBRARY, WAKE_MODEL])(
+    "a %s that does not match its pin stops the install before the swap",
+    (wakeFile) => {
+      const r = run({ wakeFile });
+      expectUnverified(r);
+    },
+  );
+
+  // Each whole hash in these records is the installed file's own.
+  it.each([
+    ["without the model's line", [LIBRARY_LINE]],
+    ["without the library's line", [MODEL_LINE]],
+    ["with a broken line", [LIBRARY_LINE, MODEL_LINE.replace("  ", " ")]],
+    ["with a hash one digit short", [LIBRARY_LINE, MODEL_LINE.slice(1)]],
+    ["with a hash that is not hexadecimal", [LIBRARY_LINE, MODEL_LINE.replace(/^./, "g")]],
+    ["with the model's line without a hash", [LIBRARY_LINE, `${WAKE_MODEL}\n`]],
+    ["with the library's line without a hash", [`${WAKE_LIBRARY}\n`, MODEL_LINE]],
+    ["with the same line twice", [LIBRARY_LINE, LIBRARY_LINE]],
+    ["with another path for the model", [LIBRARY_LINE, OTHER_LINE]],
+    ["with another path for the library", [OTHER_LINE, MODEL_LINE]],
+    ["with both lines and one of them again", [LIBRARY_LINE, MODEL_LINE, MODEL_LINE]],
+    ["with a third line", [LIBRARY_LINE, MODEL_LINE, OTHER_LINE]],
+    [
+      "with a zero byte before the last line end",
+      [LIBRARY_LINE, MODEL_LINE.replaceAll("\n", "\0\n")],
+    ],
+    ["with a carriage return", [LIBRARY_LINE, MODEL_LINE.replaceAll("\n", "\r\n")]],
+    ["without the last line end", [LIBRARY_LINE, MODEL_LINE.trimEnd()]],
+    ["that is empty", []],
+  ])("a wakeword.sha256 %s stops the install before the swap", (_, wakeRecord) => {
+    expectUnverified(run({ wakeRecord }));
+  });
+
+  it.each([
+    ["shasum", 1],
+    ["shasum", 2],
+    ["cmp", 1],
+    ["cmp", 2],
+  ])(
+    "when %s does its work and ends with the status %i the install stops before the swap, with the right record and with one that lacks a hash",
+    (program, status) => {
+      const block = BLOCK.replace(
+        `/usr/bin/${program} `,
+        `sh -c '/usr/bin/${program} "$@"; exit ${status}' sh `,
+      );
+      expect(block).not.toBe(BLOCK);
+      for (const wakeRecord of [
+        [LIBRARY_LINE, MODEL_LINE],
+        [LIBRARY_LINE, `${WAKE_MODEL}\n`],
+        [`${WAKE_LIBRARY}\n`, MODEL_LINE],
+      ]) {
+        expectUnverified(run({ wakeRecord }, {}, { block }));
+      }
+    },
+  );
+
+  it.each([
+    ["an Intel Mac", { machine: "x86_64" }],
+    ["macOS 14", { macos: "14.7.1" }],
+    ["a version that cannot be read", { macos: "" }],
+  ])("%s is refused before pip runs", (_, mac) => {
+    const r = run(mac);
+    expect(r.state).toBe("wrong-mac");
     expect(r.status).not.toBe(0);
+    expect(r.pipArgs).toBeNull();
     expect(r.lib).toBe(true);
-    expect(r.installed).toBe(false);
-    expect(r.libNew).toBe(true);
-    expect(r.libOld).toBe(false);
     expect(r.entry).toBe("old entry\n");
-    expect(r.voice).toBe("old voice\n");
-    expect(r.output).toContain(
-      "does not match portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch)",
-    );
+    expect(r.output).toContain("PIPER_INSTALL=wrong-mac");
   });
 
-  it("runs pip with --no-compile", () => {
-    expect(run().pipArgs).toContain("--no-compile");
+  it.skipIf(process.platform !== "darwin")(
+    "the condition for the Mac is true on one with Apple's chip and macOS 15 or later, with the real programs under zsh",
+    () => {
+      const condition = /^if ! \{ (.+); \}; then$/m.exec(RUNBOOK_BLOCK)?.[1];
+      const r = spawnSync("/bin/zsh", ["-f", "-c", condition ?? "exit 99"], {
+        env: { PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(r.stderr).toBe("");
+      // macOS 15 is Darwin 24.
+      const supported = process.arch === "arm64" && Number.parseInt(release(), 10) >= 24;
+      expect(r.status).toBe(supported ? 0 : 1);
+    },
+  );
+
+  it("names the same platform for pip as the macOS job does", () => {
+    const args = run().pipArgs ?? [];
+    expect(args[args.indexOf("--platform") + 1]).toBe("macosx_15_0_arm64");
+    const workflow = readFileSync(join(ROOT, ".github/workflows/voice-launcher.yml"), "utf8");
+    expect(workflow.match(/--platform \S+/g)).toEqual(["--platform macosx_15_0_arm64"]);
+  });
+
+  it.each<[string, Injection]>([
+    ["PortAudio library that does not match its pin", { portaudio: true }],
+    ["portaudio.sha256 with another path", { portaudioRecord: [OTHER_LINE] }],
+    [
+      "portaudio.sha256 with a second line without a hash",
+      { portaudioRecord: [PORTAUDIO_LINE, `${PORTAUDIO}\n`] },
+    ],
+    [
+      "portaudio.sha256 with a zero byte before the line end",
+      { portaudioRecord: [PORTAUDIO_LINE.replaceAll("\n", "\0\n")] },
+    ],
+  ])("a %s stops the install before the swap", (_, inject) => {
+    expectUnverified(run(inject), ["portaudio.sha256", "portaudio-mismatch"]);
+  });
+
+  it("gives pip this checkout's requirements and these options, and nothing else", () => {
+    const r = run();
+    expect(r.pipArgs).toEqual([
+      "install",
+      "--no-deps",
+      "--only-binary=:all:",
+      "--require-hashes",
+      "--platform",
+      "macosx_15_0_arm64",
+      "--no-compile",
+      "--target",
+      join(r.piper, "lib.new"),
+      "-r",
+      join(ROOT, "sidecar/reachy-voice/piper-requirements.txt"),
+      "",
+    ]);
   });
 
   it("a failed pip install leaves lib and the entry install alone", () => {
@@ -404,6 +593,8 @@ info = "fixture_pkg-1.0.dist-info"
 files = {
     "fixture_pkg/__init__.py": b"VALUE = 1\\n",
     "_sounddevice_data/portaudio-binaries/libportaudio.dylib": b"fixture portaudio\\n",
+    "pymicro_wakeword/lib/libtensorflowlite_c.dylib": b"fixture wake word file\\n",
+    "pymicro_wakeword/models/hey_jarvis.tflite": b"fixture wake word file\\n",
     info + "/METADATA": b"Metadata-Version: 2.1\\nName: fixture-pkg\\nVersion: 1.0\\n",
     info + "/WHEEL": b"Wheel-Version: 1.0\\nGenerator: bob-test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n",
 }
@@ -461,6 +652,7 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
           piperDir: r.piper,
           requirements,
           portaudioRecord: r.portaudioRecord,
+          wakewordRecord: r.wakewordRecord,
           owners: [ME],
         }),
       ).toEqual([]);
@@ -483,6 +675,7 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
         piperDir: r.piper,
         requirements,
         portaudioRecord: r.portaudioRecord,
+        wakewordRecord: r.wakewordRecord,
         owners: [ME],
       });
       expect(problems).toHaveLength(1);
@@ -508,6 +701,7 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
           piperDir: r.piper,
           requirements,
           portaudioRecord: r.portaudioRecord,
+          wakewordRecord: r.wakewordRecord,
           owners: [ME],
         }),
       ).toEqual([
@@ -516,4 +710,71 @@ describe("bob#356 — RUNBOOK step 3 with real pip, verified by piperInstallProb
     },
     120_000,
   );
+});
+
+// The RUNBOOK's block for Silero's model, with a `curl` stand-in that writes
+// the bytes of the case; a case may put the sha256 of those bytes in the block.
+describe("bob#356 — RUNBOOK step 3's Silero model", () => {
+  const block = /^```sh\n(SILERO_COMMIT=[\s\S]*?)^```$/m.exec(readFileSync(RUNBOOK, "utf8"))?.[1];
+  const pinned = (name: string) => /^[0-9a-f]+$/m.exec(block?.split(`${name}=`)[1] ?? "")?.[0];
+
+  function fetchModel(sha256?: string, curlStatus = 0) {
+    const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-silero-")));
+    scratch.push(d);
+    const bin = join(d, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "sudo"), SHIM);
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/bash\nout=\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out=$2; shift; done\n` +
+        `printf '%s\\n' "$1" > "$URL_FILE"\nprintf 'model' > "$out"\nexit ${curlStatus}\n`,
+    );
+    for (const tool of ["sudo", "curl"]) chmodSync(join(bin, tool), 0o755);
+    const script = sha256
+      ? block?.replace(/^SILERO_SHA256=.*$/m, `SILERO_SHA256=${sha256}`)
+      : block;
+    const r = spawnSync("bash", ["-c", script ?? "exit 99"], {
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        PIPER_DIR: join(d, "piper"),
+        TMPDIR: d,
+        URL_FILE: join(d, "url"),
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    return {
+      r,
+      url: readFileSync(join(d, "url"), "utf8").trim(),
+      installed: join(d, "piper/models"),
+    };
+  }
+
+  it("installs the file it fetched by its commit when the sha256 is the recorded one", () => {
+    const sha = createHash("sha256").update("model").digest("hex");
+    const { r, url, installed } = fetchModel(sha);
+    expect(r.status, r.stderr).toBe(0);
+    expect(url).toBe(
+      `https://raw.githubusercontent.com/snakers4/silero-vad/${pinned("SILERO_COMMIT")}/files/silero_vad.onnx`,
+    );
+    expect(readFileSync(join(installed, "silero_vad.onnx"), "utf8")).toBe("model");
+    expect(r.stdout).toContain(sha);
+  });
+
+  it("installs nothing when the sha256 differs or the fetch fails", () => {
+    const sha = createHash("sha256").update("model").digest("hex");
+    for (const { r, installed } of [fetchModel(), fetchModel(sha, 22)]) {
+      expect(r.status).toBe(1);
+      expect(existsSync(installed)).toBe(false);
+      expect(r.stderr).toContain("it was not installed");
+    }
+  });
+
+  it("records the commit and the sha256 that the macOS job fetches", () => {
+    const workflow = readFileSync(join(ROOT, ".github/workflows/voice-launcher.yml"), "utf8");
+    for (const name of ["SILERO_COMMIT", "SILERO_SHA256"]) {
+      expect(pinned(name), name).toBeDefined();
+      expect(workflow).toContain(`${name}: ${pinned(name)}\n`);
+    }
+  });
 });
