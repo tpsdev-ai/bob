@@ -74,6 +74,7 @@ describe("bob#356 V2b 1a — the launcher's identity and grant surface", () => {
       ["PIPER", "PIPER_DIR"],
       ["STATE", "STATE"],
       ["STT_MODEL", "STT_MODEL"],
+      ["MICROPHONE_RECORD", "MICROPHONE_RECORD"],
     ]) {
       const inC = new RegExp(`^#define ${cName} "([^"]+)"$`, "m").exec(c)?.[1];
       const inPy = new RegExp(`^${pyName} = "([^"]+)"$`, "m").exec(py)?.[1];
@@ -458,8 +459,18 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the launcher's two argv shapes", ()
     const chain = derivedChain();
     const at = chain.findIndex((arg) => arg.startsWith("STT_SOCKET=")) - 1;
     expect(chain[at]).toBe("-D");
-    const earlier = [...chain.slice(0, at), ...chain.slice(at + 4, -4)];
-    expect(earlier.filter((arg) => /stt/i.test(arg))).toEqual([]);
+    const earlier = [...chain.slice(0, at), ...chain.slice(at + 6, -6)];
+    expect(earlier.filter((arg) => /stt|microphone/i.test(arg))).toEqual([]);
+    expect(validate(501, earlier)).toBe("VOICE_LAUNCHER_ARGV_REFUSED");
+  });
+
+  it("refuses the chain that names no record of a microphone", () => {
+    const chain = derivedChain();
+    const at = chain.findIndex((arg) => arg.startsWith("MICROPHONE=")) - 1;
+    expect(chain[at]).toBe("-D");
+    const earlier = [...chain.slice(0, at), ...chain.slice(at + 2, -2)];
+    expect(earlier.filter((arg) => /microphone/i.test(arg))).toEqual([]);
+    expect(earlier.length).toBe(chain.length - 4);
     expect(validate(501, earlier)).toBe("VOICE_LAUNCHER_ARGV_REFUSED");
   });
 

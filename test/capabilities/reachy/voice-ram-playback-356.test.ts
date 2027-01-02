@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -132,12 +133,13 @@ function start(
   mute = "absent",
   [program, ...before]: string[] = [python(), "-I", "-c", GUARD],
   options: string[] = [],
+  sidecar = SIDECAR,
 ) {
   const proc = spawn(
     program,
     [
       ...before,
-      SIDECAR,
+      sidecar,
       "--socket",
       inst.sock,
       "--work-dir",
@@ -660,15 +662,28 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
 
 describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => {
   it.each([
-    ["with the speech-to-text job's socket and model in its command and its profile", true],
-    ["without them", false],
+    ["with the speech-to-text job's socket and model in its command and its profile", true, false],
+    ["with a microphone's record there too", true, true],
+    ["without them", false, false],
   ])(
-    "%s, it speaks; it reports the sha256 of a model it was given only with capture on",
-    async (_name, named) => {
+    "%s, it speaks; with capture on it reports the sha256 of a model it was given, and that no device is there",
+    async (_name, named, recorded) => {
       const inst = install();
       const socket = join(inst.base, "stt.sock");
       const model = join(inst.base, "stt-model");
       writeFileSync(model, "fixture model");
+      // As the RUNBOOK installs it: the record lies beside sidecar.py.
+      const folder = join(inst.base, "sidecar");
+      mkdirSync(folder);
+      copyFileSync(join(DIR, "sidecar.py"), join(folder, "sidecar.py"));
+      // The record is this account's here, not root's.
+      const shipped = readFileSync(join(DIR, "microphone.py"), "utf8");
+      const owner = "\nRECORD_OWNER = 0 ";
+      expect(shipped.split(owner).length).toBe(2);
+      const own = shipped.replace(owner, `\nRECORD_OWNER = ${process.getuid?.()} `);
+      writeFileSync(join(folder, "microphone.py"), own);
+      const record = join(folder, "microphone.record");
+      writeFileSync(record, "no such device\n");
       const [prefix, real] = JSON.parse(
         spawnSync(
           "/usr/bin/python3",
@@ -682,11 +697,12 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       );
       const parameters = {
         PYTHON_PREFIX: prefix,
-        SIDECAR_DIR: DIR,
+        SIDECAR_DIR: folder,
         TTS_DIR: inst.tts,
         WORK_DIR: inst.work,
         SOCKET: inst.sock,
         ...(named ? { STT_SOCKET: socket, STT_MODEL: model } : {}),
+        ...(recorded ? { MICROPHONE: record } : {}),
       };
       const confined = [
         "/usr/bin/sandbox-exec",
@@ -696,8 +712,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
         real,
         "-I",
       ];
-      const options = named ? ["--stt-socket", socket, "--stt-model", model] : [];
-      const sc = start(inst, {}, "absent", confined, options);
+      const options = [
+        ...(named ? ["--stt-socket", socket, "--stt-model", model] : []),
+        ...(recorded ? ["--microphone", record] : []),
+      ];
+      const sc = start(inst, {}, "absent", confined, options, join(folder, "sidecar.py"));
       await waitFor(() => sc.log().includes("listening") || sc.exit() !== undefined, "listening");
       expect(sc.exit(), sc.log()).toBeUndefined();
       const { conn, lines } = await configuredLines(inst.sock, true);
@@ -713,10 +732,17 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       const sttModelHash = named
         ? createHash("sha256").update("fixture model").digest("hex")
         : null;
-      expect(lines[0]).toMatchObject({ type: "health", ears: { sttModelHash } });
+      const code = "VOICE_DEVICE_UNAVAILABLE";
+      expect(lines[0]).toMatchObject({ type: "health", ears: { code, sttModelHash } });
+      // Under the profile it read the record, and asked CoreAudio for that device.
+      const asked = `input.no_device code=${code} reason=no-device`;
+      if (recorded) await waitFor(() => sc.log().includes(asked), asked);
       const off = await configuredLines(inst.sock, false);
       off.conn.destroy();
-      expect(off.lines[0]).toMatchObject({ type: "health", ears: { sttModelHash: null } });
+      expect(off.lines[0]).toMatchObject({
+        type: "health",
+        ears: { code: null, sttModelHash: null },
+      });
     },
     30_000,
   );

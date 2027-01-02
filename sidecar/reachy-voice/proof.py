@@ -26,7 +26,8 @@ the caller chose outside the sandbox (bob#356 round 2):
                             module in <tts_dir> (run confined, as the sidecar
                             runs Piper).
                             Both name stt.sock and stt-model beside <socket> as
-                            the speech-to-text job's socket and model.
+                            the speech-to-text job's socket and model. Neither
+                            names a microphone: the profile then refuses one.
   interp                    report the interpreter THIS process runs under:
                             sys.executable and its resolved path, the resolved
                             base prefix, the isolated flag, and every sys.path
@@ -159,6 +160,9 @@ def validate_spec(spec_json):
         elif key == "mdns":
             if value != PROBE_DNS_SOCKET:
                 raise SystemExit(f"proof: spec field mdns may only be {PROBE_DNS_SOCKET}")
+        elif key == "microphone":
+            if value is not True:
+                raise SystemExit("proof: spec field microphone may only be true")
         elif key == "mach":
             if not isinstance(value, list) or not all(v in PROBE_MACH for v in value):
                 raise SystemExit("proof: spec field mach may only name the fixed services")

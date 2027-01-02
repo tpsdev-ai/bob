@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -294,6 +295,48 @@ function run(
   };
 }
 
+describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
+  it("its block writes the UID as one line, for root, mode 0644 also under umask 077; over a record with a second hard link, or a link to a file or a directory, it puts a new file", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    expect(block).toContain("sudo install -o root -g wheel -m 0644 ");
+    const uid = "Maker:Speaker phone $HOME:1,2";
+    const at = '"$INSTALL/microphone.record"';
+    for (const before of [
+      "",
+      `echo old > ${at}; ln ${at} "$INSTALL/other"`,
+      `echo old > "$INSTALL/other"; ln -s other ${at}`,
+      `mkdir "$INSTALL/other"; ln -s other ${at}`,
+    ]) {
+      const filled = `umask 077; mkdir "$INSTALL"; ${before}\n${block.replace("<the uid>", uid)}`;
+      const { install, output, status } = run({}, {}, { block: filled });
+      const record = join(install, "microphone.record");
+      expect(status, output).toBe(0);
+      expect(existsSync(record), output).toBe(true);
+      expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
+      const now = lstatSync(record);
+      expect([now.isFile(), now.mode & 0o777, now.nlink], before).toEqual([true, 0o644, 1]);
+      const other = join(install, "other");
+      if (before.startsWith("mkdir")) expect(readdirSync(other)).toEqual([]);
+      else if (before) expect(readFileSync(other, "utf8")).toBe("old\n");
+      expect(readdirSync(install).length).toBe(before ? 2 : 1);
+    }
+  });
+
+  it("with a folder in the record's place, or in its new file's, the block fails, says so and puts nothing into the folder", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    for (const name of ["microphone.record", "microphone.record.new"]) {
+      const filled = `mkdir -p "$INSTALL/${name}"\n${block.replace("<the uid>", "a uid")}`;
+      const { install, output, status } = run({}, {}, { block: filled });
+      expect(status, name).not.toBe(0);
+      expect(output).toContain("reachy-voice: the record was not written.");
+      expect(readdirSync(join(install, name)), name).toEqual([]);
+      if (name.endsWith(".new")) expect(readdirSync(install)).toEqual([name]);
+    }
+  });
+});
+
 describe("bob#356 — RUNBOOK step 3's failure orders", () => {
   /** The files of one record were not verified, and the install from before is as it was. */
   function expectUnverified(
@@ -352,13 +395,14 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     }
   });
 
-  it("installs the sidecar, the ears, both profiles, the proof tools and the job's derivation", () => {
+  it("installs the sidecar, the ears, the microphone, both profiles, the proof tools and the job's derivation", () => {
     const { install } = run();
     const files = readdirSync(install).sort();
     expect(files).toEqual([
       "ears.py",
       "egress-probe.py",
       "launch.py",
+      "microphone.py",
       "proof.py",
       "reachy-stt.sb",
       "reachy-voice.sb",
