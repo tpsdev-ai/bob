@@ -46,18 +46,64 @@ EARS = os.path.join(os.path.dirname(sys.argv[1]), "ears.py")
 opened = []
 sys.addaudithook(lambda event, details: event == "open" and opened.append(str(details[0])))
 
-# Every bytearray that sidecar.py and ears.py make from now on.
+class Pause:
+    """A place where a thread of the sidecar waits for the test."""
+    def __init__(self):
+        self.reached, self.over = threading.Event(), threading.Event()
+        self.waits = False
+    def here(self):
+        self.waits = True
+        self.reached.set()
+        self.over.wait(10)
+        self.waits = False
+pause, noted = Pause(), []
+
+# Every bytearray that sidecar.py and the stand-in ears make from now on. The thread
+# "slow" pauses when it has made one.
 buffers = []
 class Recorded(bytearray):
     def __init__(self, *args):
         super().__init__(*args)
         buffers.append(self)
+        if threading.current_thread().name == "slow":
+            pause.here()
 
 def dirty():
     """How many of those buffers hold anything but zeros, between two rounds of the loop."""
     if gate.passes.is_set():
         settle()
-    return sum(b.count(0) != len(b) for b in buffers)
+    return sum(any(b) for b in buffers)
+
+def sound_now():
+    """How many that are no line for bob do, now."""
+    return sum(any(b) and b[:1] != b"{" for b in buffers)
+
+class Conn:
+    """A connection of which the test replaces some calls."""
+    def __init__(self, conn, **calls):
+        self.conn = conn
+        self.__dict__.update(calls)
+    def __getattr__(self, name):
+        return getattr(self.conn, name)
+
+class Narrow(Conn):
+    """A connection that takes \`room\` more bytes."""
+    def send(self, data):
+        if not self.room:
+            raise BlockingIOError
+        sent = self.conn.send(data[: self.room])
+        self.room -= sent
+        return sent
+
+def close_raises(conn):
+    def close():
+        conn.close()
+        raise OSError("the test's")
+    return Conn(conn, close=close)
+
+def in_time(reached, what):
+    if not reached:
+        raise TimeoutError(what)
 
 class Gate:
     """select for sidecar.py. While it is shut the loop waits behind it, and then
@@ -70,7 +116,7 @@ class Gate:
         self.held.clear()
         self.passes.clear()
         it._waker()
-        self.held.wait(10)
+        in_time(self.held.wait(10), "the loop behind the gate")
     def select(self, *args):
         got = real_select.select(*args)
         if threading.current_thread() is threading.main_thread() and not self.passes.is_set():
@@ -209,21 +255,27 @@ class Watched(sidecar.Sidecar):
     def __init__(self, *args):
         global it
         super().__init__(*args)
-        it = self
+        it, self.turns, self.turned = self, 0, threading.Condition()
+    def turn(self):
+        super().turn()
+        with self.turned:
+            self.turns += 1
+            self.turned.notify_all()
     def set_mute(self, mute):
         """The device's mute is this now, and the loop has seen it unless it is held."""
         microphone.mute = mute
         microphone.changed()
-        if gate.passes.is_set():
+        if gate.passes.is_set() and not pause.waits:
             settle()
 
 def settle():
-    """Returns when the loop has finished a round that began after the call."""
-    for _ in range(2):
-        seen = threading.Event()
-        it._later(seen.set)()
-        if not seen.wait(10):
-            return False
+    """Returns when the loop has finished a round that began after the call: the
+    second one that ends after it."""
+    with it.turned:
+        for _ in range(2):
+            after = it.turns
+            it._waker()
+            in_time(it.turned.wait_for(lambda: it.turns > after, 10), "a round of the loop")
     return True
 
 def quiet(seconds, seed):
@@ -249,8 +301,11 @@ def dead_socket(path):
 
 def control():
     for line in sys.stdin:
-        value = eval(line, globals())
-        sys.stdout.write(json.dumps(value) + "\\n")
+        try:
+            value = json.dumps(eval(line, globals()))
+        except Exception as err:
+            value = json.dumps({"raised": repr(err)})
+        sys.stdout.write(value + "\\n")
         sys.stdout.flush()
     os._exit(0)
 
@@ -325,7 +380,7 @@ export class Utterance {
   get sound(): Buffer {
     return Buffer.concat(this.parts);
   }
-  /** Resolves when the kernel has the text. */
+  /** Resolves when the text was handed over, or could not be: the sidecar may have hung up. */
   reply(text: string | Buffer): Promise<void> {
     return new Promise((done) => this.conn.end(text, () => done()));
   }
@@ -448,8 +503,9 @@ export async function start(options: Options = {}) {
   const run = async (expression: string) => {
     const mine = asked++;
     proc.stdin?.write(`${expression}\n`);
-    const line = await until(() => answers[mine], expression);
-    return JSON.parse(line);
+    const value = JSON.parse(await until(() => answers[mine], expression));
+    if (value?.raised !== undefined) throw new Error(`${expression}: ${value.raised}`);
+    return value;
   };
   await until(() => log.includes("reachy-voice: listening"), `the start\n${log}`);
   return { at, stt, run, log: () => log, proc };
@@ -491,5 +547,5 @@ export async function connect(
   return { conn, send, configure, say };
 }
 
-/** Opens the gate and waits until the loop has dealt with what was there. */
+/** Opens the gate and waits for a whole round of the loop that begins after that. */
 export const settled = (sc: Started) => sc.run("gate.passes.set() or settle()");

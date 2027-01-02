@@ -173,7 +173,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await tried("put(fails='AudioQueueStop')")).toEqual(accepted);
     expect((await calls(sc)).slice(0, 2)).toEqual(CLOSED);
     const left = await tried("put(fails='AudioQueueDispose')");
-    expect(left).toEqual({ last: SILENT, reason: "AudioQueueDispose:-1" });
+    expect(left).toEqual({ last: MISSING, reason: "AudioQueueDispose:-1" });
     await sc.run("put(fails='')");
     expect(await tried(`${gone} or plug(7, transport='bltn')`)).toEqual(accepted);
   });

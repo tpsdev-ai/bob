@@ -1,5 +1,6 @@
 """The voice sidecar's ears, without a microphone (bob#356). sidecar.py loads this
-when its client asks for capture and the microphone is there.
+when its client asks for capture, and the microphone and the speech-to-text program
+are there.
 
 Ears takes the device's sound in blocks and gives back one utterance at a time:
   Downsampler   48 kHz to 16 kHz;
