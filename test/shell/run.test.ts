@@ -1241,9 +1241,12 @@ describe("soul.md that is no regular file (#674)", () => {
       writeAgent();
       const soulPath = join(agentDir, "soul.md");
       build(soulPath);
-      const run = resolveInChild();
-      expect(run.stderr).toBe("");
-      expect(run.stdout).toContain(refusal(soulPath));
+      expect(resolveInChild()).toEqual({
+        code: 0,
+        signal: null,
+        stdout: `THREW:${refusal(soulPath)}\n`,
+        stderr: "",
+      });
     },
     // Above the child's own 10 s limit, so a hanging read fails THIS case on
     // its assertion rather than on the runner's default timeout.

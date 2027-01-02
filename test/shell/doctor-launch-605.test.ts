@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
 import { writeGrant } from "../../src/shell/host-grant.js";
 import { initAgent } from "../../src/shell/init.js";
@@ -72,16 +74,36 @@ describe("doctor: the check `launch config` (bob#605)", () => {
   };
   const adopt = () => adoptAgent({ name, positionName: "builder", ...roots });
 
-  it("fails `launch config` when soul.md is a folder, and names the path", () => {
-    const soulPath = join(roots.agentsRoot, name, "soul.md");
-    rmSync(soulPath, { force: true });
-    mkdirSync(soulPath);
-
-    const launch = check();
-
-    expect(launch?.status).toBe("fail");
-    expect(launch?.detail).toContain(soulPath);
-  });
+  // In a child process with a limit: a read of the pipe would wait for ever.
+  it.each(["folder", "named pipe"])(
+    "fails with the launch's refusal when soul.md is a %s",
+    (what) => {
+      const soulPath = join(roots.agentsRoot, name, "soul.md");
+      rmSync(soulPath, { force: true });
+      if (what === "folder") mkdirSync(soulPath);
+      else expect(spawnSync("mkfifo", [soulPath], { timeout: 10_000 }).status).toBe(0);
+      const probe = join(home, "doctor-probe.ts");
+      const doctor = fileURLToPath(new URL("../../src/shell/doctor.ts", import.meta.url));
+      writeFileSync(
+        probe,
+        `import { runDoctor } from ${JSON.stringify(doctor)};
+const { checks } = runDoctor(${JSON.stringify({ name, homeDir: home, ...roots })});
+console.log(JSON.stringify(checks.find((c) => c.name === "launch config")));
+`,
+      );
+      const run = spawnSync(process.execPath, [probe], {
+        encoding: "utf8",
+        timeout: 10_000,
+        killSignal: "SIGKILL",
+      });
+      expect([run.status, run.signal, run.stderr]).toEqual([0, null, ""]);
+      expect(JSON.parse(run.stdout)).toMatchObject({
+        status: "fail",
+        detail: `bob: ${soulPath} is not a regular file. Put the agent's soul there as a text file, then run the command again.`,
+      });
+    },
+    20_000,
+  );
 
   it("is ok for an agent and for the same agent in a position", () => {
     expect(check()?.status).toBe("ok");
