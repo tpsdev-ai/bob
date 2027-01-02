@@ -335,8 +335,9 @@ case $me in
   '' | *[!0-9]*) stop "macOS does not say who runs this: restart this Mac, and type the same command again." ;;
   *) stop "run this with sudo." ;;
 esac
-# One run at a time: each of them uses $NEW and moves the same folders. macOS drops the lock when this run and the
-# last program that it started have ended, however they end. Only root can open that folder, so nobody else can hold it.
+# One run at a time: `install` and `back` move the same folders, `start` loads the jobs from them, and each of the
+# three removes $NEW at its end. macOS drops the lock when this run and the last program that it started have ended,
+# however they end. Only root can open that folder, so nobody else can hold it.
 exec 9</var/root
 rc=0
 lockf -s -t 0 9 || rc=$?

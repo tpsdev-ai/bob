@@ -48,10 +48,10 @@ without bob's policy or audit. Keep that group to bob's user.
 
 ## 0. Set the names once
 
-Run steps 1–7 in one admin shell (`zsh`) after setting these. Three parts run
-elsewhere: step 3's first script without an administrator, step 7's grant probe in
-the sidecar account's session, and step 8 (the release-host check) in bob's own
-account session, never as root. The agent user is the macOS account the jarvis-class
+Run steps 1–7 in one admin shell (`zsh`) after setting these, except where a step
+names another place. Among those are step 3's first script, without an administrator,
+and step 7's grant probe, in the sidecar account's session. Step 8 (the release-host
+check) runs in bob's own account session, never as root. The agent user is the macOS account the jarvis-class
 bob runs as.
 
 ```sh

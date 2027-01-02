@@ -561,22 +561,32 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "a second install, start or back during an install stops, and the install ends as a whole one",
+      "a second install, start or back during one of the three stops, and the first ends as if it had been alone",
       () => {
         const others = ["start", "back", `install ${join(at, "folder")} ${sum}`];
         const busy =
           "Stopped: another install, start or back is still at work on this Mac: wait until it has ended, and type the same command again.\n";
-        // While the folder is copied, and between the parts that go in place. Without the lock the other runs come
-        // here too, so each place has its turn once.
-        for (const [name, when] of Object.entries({ cp: "*", mv: "*/new/copy/stt*" })) {
-          keep(at, "v1", "restore");
-          const said = join(at, `during-${name}`);
+        // While the folder is copied, between the parts that go in place, after `start` has loaded the jobs, and
+        // between the parts that `back` takes out. Without the lock the other runs come here too, so each place has
+        // its turn once.
+        const places: [string, () => ReturnType<typeof script>, string, string, string[]][] = [
+          ["v1", () => install(), "cp", "*", fresh],
+          ["v1", () => install(), "mv", "*/new/copy/stt*", fresh],
+          ["new", () => script("start"), "sleep", "*", running],
+          ["running", () => script("back"), "mv", "*/stt*", v1],
+        ];
+        for (const [index, [from, outer, name, when, then]] of places.entries()) {
+          keep(at, from, "restore");
+          login();
+          const said = join(at, `during-${index}`);
           const runs = others.map((words) => `/bin/sh ${at}/voice-host.sh ${words} || :`);
           const lines = `case $* in ${when}) [ -e ${said} ] || { : >${said}; { ${runs.join("; ")}; } >>${said} 2>&1; } ;; esac`;
-          const { code, err } = inFront(name, lines, () => install());
-          expect([name, text(said)]).toEqual([name, busy.repeat(others.length)]);
-          expect([name, code, err]).toEqual([name, 0, ""]);
-          expect(machine(at)).toEqual(fresh);
+          const { code, err } = inFront(name, lines, outer);
+          expect([index, text(said)]).toEqual([index, busy.repeat(others.length)]);
+          expect([index, code, err]).toEqual([index, 0, ""]);
+          const jobs = (lines: string[]) =>
+            lines.filter((line) => !line.startsWith(`launchd/${GUI} `));
+          expect([index, jobs(machine(at))]).toEqual([index, jobs(then)]); // but for the login itself
         }
         keep(at, "v1", "restore");
         const { code, err } = inFront("lockf", "exit 71", () => install());
