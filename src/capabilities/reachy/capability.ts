@@ -949,7 +949,7 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
           );
           return { kind: "none" };
         }
-        if (rest === undefined || !saysSomething(rest)) {
+        if (!saysSomething(rest)) {
           log("reachy: dropped a transcript (nothing after the name); not admitted");
           return { kind: "none" };
         }
