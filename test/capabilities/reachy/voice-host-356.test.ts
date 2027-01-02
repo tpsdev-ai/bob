@@ -172,7 +172,7 @@ describe.skipIf(process.platform !== "darwin")(
       rmSync(folder, { recursive: true });
       renameSync(join(at, "good"), folder);
       expect([code, err]).toEqual([1, expect.stringContaining(`Stopped: ${said}`)]);
-      expect(err).toContain("The version from before is still in place.");
+      expect(err).toContain("What was in place still is, and runs as it did.");
       expect(machine(at)).toEqual(v1);
     }
     const inFolder = (path: string) => join(at, "folder", path);

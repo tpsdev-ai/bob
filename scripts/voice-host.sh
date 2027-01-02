@@ -28,7 +28,7 @@ VOICE=dev.tps.reachy-voice
 STT=dev.tps.reachy-stt
 WHO=jarvis-sidecar
 GROUP=jarvis-voice
-BEFORE="The version from before is still in place."
+SAME="What was in place still is, and runs as it did."
 MAKER="send this line to the person who made the folder."
 BREAK='
 '
@@ -104,14 +104,14 @@ list() { find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 shasum
 take() {
   rm -rf "$NEW"
   mkdir -m 700 "$NEW" "$COPY"
-  cp -RP "$1/." "$COPY" || stop "the folder could not be copied (see the line above): $MAKER $BEFORE"
-  odd=$(find "$COPY" ! -type f ! -type d -o -type d -empty) || stop "the copy cannot be read: $MAKER $BEFORE"
-  [ -z "$odd" ] || stop "the folder has a link, an empty folder or another thing that is no file: $MAKER $BEFORE"
+  cp -RP "$1/." "$COPY" || stop "the folder could not be copied (see the line above): $MAKER $SAME"
+  odd=$(find "$COPY" ! -type f ! -type d -o -type d -empty) || stop "the copy cannot be read: $MAKER $SAME"
+  [ -z "$odd" ] || stop "the folder has a link, an empty folder or another thing that is no file: $MAKER $SAME"
   [ "$(shasum -a 256 <"$COPY/SHA256SUMS")" = "$2  -" ] ||
-    stop "the folder's SHA256SUMS is not the one with the sha256 that you typed: compare it, and type the command again. $BEFORE"
+    stop "the folder's SHA256SUMS is not the one with the sha256 that you typed: compare it, and type the command again. $SAME"
   if ! { (cd "$COPY" && list >"$NEW/sums") && cmp -s "$NEW/sums" "$COPY/SHA256SUMS"; }; then
     first=$(diff "$NEW/sums" "$COPY/SHA256SUMS" | sed -n '2s/^[<>] [^ ]*  //p' | tr -cd '[:print:]') || first=
-    stop "$first was changed, added or taken away after SHA256SUMS was made: copy the folder to this Mac again. $BEFORE"
+    stop "$first was changed, added or taken away after SHA256SUMS was made: copy the folder to this Mac again. $SAME"
   fi
   xattr -cr "$COPY" # cp takes along macOS's mark on a file that came from the network
   chown -R root:wheel "$COPY"
@@ -130,7 +130,7 @@ same_job() {
 # Writes the record of the one USB microphone that the sidecar can use.
 microphone() {
   python "$COPY/reachy-voice/microphone.py" --list >"$NEW/microphones" ||
-    stop "macOS does not list its microphones: restart this Mac, and type the same command again. $BEFORE"
+    stop "macOS does not list its microphones: restart this Mac, and type the same command again. $SAME"
   rc=0
   python -c '
 import json, sys
@@ -143,9 +143,9 @@ print("The microphone: " + ascii(found[0]["name"]))
 ' "$COPY/reachy-voice/microphone.record" <"$NEW/microphones" || rc=$?
   case $rc in
     0) ;;
-    3) stop "there is no USB microphone that the sidecar can use: plug the speakerphone in, and type the same command again. $BEFORE" ;;
-    4) stop "there is more than one USB microphone: unplug all but the speakerphone, and type the same command again. $BEFORE" ;;
-    *) stop "the list of the microphones cannot be read: $MAKER $BEFORE" ;;
+    3) stop "there is no USB microphone that the sidecar can use: plug the speakerphone in, and type the same command again. $SAME" ;;
+    4) stop "there is more than one USB microphone: unplug all but the speakerphone, and type the same command again. $SAME" ;;
+    *) stop "the list of the microphones cannot be read: $MAKER $SAME" ;;
   esac
 }
 # The record of bob's account, when there is none: the group's other member. Then the sidecar's own folders.
@@ -155,7 +155,7 @@ state() {
     agent=
     for name in ${members#GroupMembership:}; do [ "$name" = "$WHO" ] || agent="$agent $name"; done
     case ${agent# } in
-      '' | *' '*) stop "the group $GROUP has to have $WHO and bob's account, and nobody else: do step 1 of the RUNBOOK again. $BEFORE" ;;
+      '' | *' '*) stop "the group $GROUP has to have $WHO and bob's account, and nobody else: do step 1 of the RUNBOOK again. $SAME" ;;
     esac
     echo "${agent# }" >"$NEW/agent-user"
     mv "$NEW/agent-user" "$STATE/agent-user"
@@ -188,7 +188,7 @@ install() {
   echo "Copying and checking the folder"
   take "$folder" "$2"
   { same_job "$VOICE" --voice "$COPY/piper/voice.onnx" && same_job "$STT" --stt; } ||
-    stop "the folder was made for another Python than this Mac's Command Line Tools have: $MAKER $BEFORE"
+    stop "the folder was made for another Python than this Mac's Command Line Tools have: $MAKER $SAME"
   microphone
   state
 

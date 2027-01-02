@@ -184,8 +184,8 @@ As root it builds nothing and fetches nothing. In this order:
    runs before that.
 2. It refuses plists that the folder's `launch.py` does not make on this Mac, for
    example because the Python is another one. It writes the microphone's record
-   (step 5) and makes the folders of step 4. Until here the version from before is in
-   place, and its job is not touched.
+   (step 5) and makes the folders of step 4. Until here what was in place stays, and no
+   job is touched.
 3. It ends that version's job and moves its LaunchDaemon, `reachy-voice` and `piper` to
    `/usr/local/libexec/bob/v1`. A later install does not change `v1`.
 4. It puts the new files in place, owned by root, and runs `launch.py --check`, which
