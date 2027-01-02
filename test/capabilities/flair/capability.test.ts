@@ -1871,7 +1871,7 @@ describe("what the reading tools show with private_memories (#609)", () => {
 
   it("the descriptions say what is left out where", () => {
     const leftOut =
-      " In a channel or a job, your own memories marked as from direct messages or mail are left out.";
+      " In a channel or a job, your own memories marked as from direct messages, mail or the microphone are left out, and so are your private ones that do not say where they came from.";
     const search = SEARCH.replace(
       "your own long-term memory",
       "your own memories and other agents' memories that Flair returns",

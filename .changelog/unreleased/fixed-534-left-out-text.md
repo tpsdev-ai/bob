@@ -1,0 +1,1 @@
+- **With `private_memories`, the descriptions of `flair_search`, `flair_list` and `flair_get` name everything they leave out in a channel or a job (#534).** They now also name the agent's memories from the microphone, and its private ones that do not say where they came from.
