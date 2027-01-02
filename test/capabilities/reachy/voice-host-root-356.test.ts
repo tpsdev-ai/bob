@@ -130,12 +130,10 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
         const plist = trial("bob.trial");
         done(`BOB=${BOB} uid=${uid} label=bob.trial; ${load}`);
         expect(done(`launchctl print gui/${uid}/bob.trial`)).toContain(`\tpath = ${plist}\n`);
-        // Why the command does not name the usual path. Where macOS 27 or later takes that one, this fails, and
-        // the script can name it again.
+        // Why the command does not name the usual path. Where macOS takes that one again, this fails, and the
+        // script can name it.
         const usual = trial("bob.usual");
-        const mac = Number(done("sw_vers -productVersion").split(".")[0]);
-        const { code: loads } = root(`launchctl bootstrap gui/${uid} ${usual}`);
-        expect([mac, loads]).toEqual([mac, mac < 27 ? 0 : 5]);
+        expect(root(`launchctl bootstrap gui/${uid} ${usual}`).code).toBe(5);
         done(`rm ${plist} ${usual}`);
         const runs = /^runs\(\) .*$/m.exec(own)?.[0] ?? "exit 99";
         const log = /^ *last=.*$/m.exec(own)?.[0] ?? "exit 99";

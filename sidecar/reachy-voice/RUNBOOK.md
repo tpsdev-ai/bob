@@ -307,13 +307,24 @@ so as created it has no session. Whether anything may replace the operator's
 `start` across reboots is the OQ1 host measurement (step 7).
 
 **The account's login.** As step 1 makes the account, macOS refuses its login at the screen
-("Your account has been disabled"). These commands let it in there. They first keep it out
-of Remote Login, as sshd itself reads its settings, and stop at the first one that fails.
-`voice-host.sh` runs none of them, and the file `$RULE` is for this line alone:
+("Your account has been disabled"). `voice-host.sh` does not change that; the commands below
+let it in there. They are for a Mac whose sshd settings have no `Match` block and on which
+neither the rule nor the two settings of the login window are there yet. Look first:
 
 ```sh
 RULE=/etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
-echo "DenyUsers $SIDECAR_USER" | sudo tee $RULE &&
+sudo grep -ri '^ *match' /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+ls $RULE
+defaults read /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
+defaults read /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
+```
+
+The first prints nothing, and each of the other three says that it found nothing. Otherwise
+stop: the commands do not fit this Mac. They first keep the
+account out of Remote Login, and go on only when sshd reads that rule:
+
+```sh
+echo "DenyUsers $SIDECAR_USER" | sudo tee $RULE && sudo sshd -t &&
 sudo sshd -T -C user=$SIDECAR_USER,host=localhost,addr=127.0.0.1 | grep -ix "denyusers $SIDECAR_USER" &&
 sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /Users/$SIDECAR_USER &&
 sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/true &&
@@ -330,8 +341,8 @@ sudo passwd $SIDECAR_USER && echo SET
   password with that shell: no shell and no command, but a tunnel.
 - **Login window:** the account is hidden, so the window has to ask for a name
   (`SHOWFULLNAME`). With `MultipleSessionEnabled` another account can stay logged in. From
-  its screen the way is the user icon in the menu bar, then **Login Window…**; the icon is
-  switched on in that account's Control Center settings.
+  its screen the way is the user icon in the menu bar, then **Login Window…**. To have the
+  icon there, search that account's System Settings for "Fast User Switching".
 
 **Leave `$SIDECAR_USER` on the screen.** Measured with a made sound device and a client that
 asks for the microphone: the sidecar heard while the account was on the screen, also locked
@@ -344,13 +355,12 @@ To take the account's login back, log it out at the screen after `back`, and the
 
 ```sh
 sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false &&
-sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty
-sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty &&
+sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME &&
 sudo defaults delete /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
 ```
 
-The last two are for a Mac on which neither setting was there before; otherwise write the
-old value. The password, the rule for Remote Login and the folder `/Users/$SIDECAR_USER` stay.
+The password, the rule for Remote Login and the folder `/Users/$SIDECAR_USER` stay.
 
 ### The launcher
 
