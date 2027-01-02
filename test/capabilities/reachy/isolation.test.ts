@@ -85,15 +85,12 @@ import {
   changedInstalledFiles,
   checkLaunchJob,
   INSTALLED_FILES,
-  LAUNCH_PLIST,
+  launchFileProblems,
   PINNED_DEVELOPER_DIR,
   PINNED_PYTHON,
   piperInstallProblems,
   releaseTrustProblems,
-  STT_FILES,
   treeProblems,
-  VOICE_LAUNCHER,
-  VOICE_LAUNCHER_RECORD,
 } from "../../../scripts/check-reachy-isolation.mjs";
 import {
   type OrgEventStore,
@@ -653,7 +650,7 @@ async function proveRoundTrip(as: string | undefined) {
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP and UDP connects, those to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,
@@ -783,10 +780,7 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
       const report = runAsUser(SIDECAR_USER, proofPy, ["interp"]);
       expect(report.status, report.stderr).toBe(0);
       const interp = JSON.parse(report.stdout);
-      for (const path of [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES]) {
-        expect(chainProblems(path), path).toEqual([]);
-        expect(statSync(path).isFile(), path).toBe(true);
-      }
+      expect(launchFileProblems()).toEqual([]);
       const deployed = checkLaunchJob();
       expect(chainProblems(deployed.interpreter)).toEqual([]);
       expect(statSync(deployed.interpreter).isFile()).toBe(true);

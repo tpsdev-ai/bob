@@ -1015,6 +1015,9 @@ print(json.dumps(seen))
 function launchctl(args: string[]) {
   return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 }
+// What `launchctl print` exits with for a job that a gui/ domain does not have, as
+// launch.py's NOT_LOADED and NO_GUI_SESSION. Any other status, or none, says nothing.
+const ABSENT: (number | null)[] = [112, 113, 125];
 
 // The job's files, where a copy of launch.py's constants points. launchd may
 // not read every volume this repository can lie on, so they are copies.
@@ -1058,8 +1061,9 @@ ${code}`;
 
 /**
  * Bootstraps the job that launch.py derives for the copies, under a label of its
- * own and from a plist made as the RUNBOOK makes it, calls `use` with the
- * constants, and boots the job out. `change` can alter the definition first.
+ * own and from a plist made as the RUNBOOK makes it, and calls `use` with the
+ * constants. Then, also after a failure in `use`, it boots the job out and waits
+ * until launchd no longer has it. `change` can alter the definition first.
  */
 function withJob(
   name: string,
@@ -1084,20 +1088,39 @@ function withJob(
   });
   expect(written.status, written.stderr).toBe(0);
   const service = `gui/${uid}/${label}`;
-  try {
-    const loaded = launchctl(["bootstrap", `gui/${uid}`, at.STT_PLIST]);
+  const failures: unknown[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  const loaded = launchctl(["bootstrap", `gui/${uid}`, at.STT_PLIST]);
+  attempt(() => {
     expect(loaded.status, loaded.stderr).toBe(0);
     use(at);
-  } finally {
-    launchctl(["bootout", service]);
-  }
+  });
+  const out = launchctl(["bootout", service]);
+  attempt(() => {
+    if (loaded.status === 0) expect(out.status, `bootout: ${out.stderr}`).toBe(0);
+  });
   // launchd may still be taking the job down when bootout returns.
-  for (let i = 0; i < 100 && launchctl(["print", service]).status === 0; i++) Bun.sleepSync(50);
-  expect(launchctl(["print", service]).status).not.toBe(0);
+  let left = launchctl(["print", service]).status;
+  for (let i = 0; i < 100 && !ABSENT.includes(left); i++) {
+    Bun.sleepSync(50);
+    left = launchctl(["print", service]).status;
+  }
+  attempt(() => expect(ABSENT, `print ${service} after the bootout`).toContain(left));
+  if (failures.length > 1) throw new AggregateError(failures, failures.join("\n"));
+  if (failures.length === 1) throw failures[0];
 }
 
-// What --check does for a loaded job, without its need for root: the plist, the
-// program's read-back, this account's domains, the socket. Prints "ok" or a code.
+// Some of what --check does for a loaded job, without its need for root: the
+// plist, the program's processor and libraries, this account's domains, the
+// socket. It leaves out the place, owner and mode of the program and the model,
+// both sha256, the build record, links on the way to the socket and the domains of
+// other accounts. Prints "ok" or a code.
 const CHECK_LOADED = `
 uid, derived = os.getuid(), launch.stt_spec()
 try:

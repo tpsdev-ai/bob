@@ -45,7 +45,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../..");
@@ -62,6 +62,8 @@ export const CHECK_ENV = ["TMPDIR", "LANG", "BOB_ISOLATION_AGENT"];
 export const PINNED_PYTHON = "/usr/bin/python3";
 export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 
+// The folder that the files of both launch jobs are installed below.
+const LAUNCH_ROOT = "/usr/local/libexec/bob";
 // The deployed GUI-domain job definition (bob#356 V2b 1a), root-owned in the
 // install tree; launch.py's check_job also refuses a plist for the label in
 // /Library/LaunchDaemons or /Library/LaunchAgents. Where launchd loaded the
@@ -318,6 +320,23 @@ export function treeProblems(
   walk(root);
   if (process.platform === "darwin") problems.push(...aclProblems(root, true));
   return [...new Set(problems)].slice(0, limit * 2);
+}
+
+/**
+ * [P7] Why one of the two launch jobs' files (the plists, the launcher, the
+ * program, their records and the model) is not a regular file that is trusted
+ * along its full path chain, or []. `root` (in place of LAUNCH_ROOT),
+ * `owners` and `from` are seams for tests.
+ */
+export function launchFileProblems({ root = LAUNCH_ROOT, owners, from } = {}) {
+  const checked = new Set();
+  const problems = [];
+  for (const file of [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES]) {
+    const path = join(root, relative(LAUNCH_ROOT, file));
+    problems.push(...chainProblems(path, { owners, from, checked }));
+    if (!statSafe(path)?.isFile()) problems.push(`${path} is not a regular file`);
+  }
+  return [...new Set(problems)];
 }
 
 /**

@@ -131,9 +131,16 @@ around bob's gates.
 ## 3. Install the sidecar and Piper (root-owned, hash-recorded)
 
 Once P7 establishes trusted ancestors and ACLs, the sidecar user cannot modify these files.
-On a host where the launch jobs are already loaded, boot them out before re-running
-this step and bootstrap them again with step 5: `--check` refuses a plist of the
-sidecar from before the speech-to-text job.
+
+**To update a host**, keep this order:
+
+1. Boot out each of the two jobs that is loaded:
+   `sudo launchctl bootout gui/$(id -u $SIDECAR_USER)/dev.tps.reachy-voice`, and the
+   same for `dev.tps.reachy-stt`.
+2. Replace the files: this step's, and step 5's launcher and its record.
+3. Render and install both plists (step 5). `--check` refuses a plist of the sidecar
+   from before the speech-to-text job.
+4. Run step 5's block that bootstraps the jobs.
 
 ```sh
 # The sidecar's own files. Without all of them the block installs no Piper.
@@ -408,10 +415,8 @@ grant is pinned to the cdhash; a Developer ID signature carries the designated
 requirement, and whether TCC keys the grant to it is a host measurement
 (step 7). The launcher whose fixed command names the speech-to-text job's socket
 and model comes from a changed source, so its cdhash and sha256 differ from the
-earlier build's: a host updating to it rebuilds, writes its install record,
-renders the plist again below, and does step 7's reset and consent. This
-launcher refuses the earlier command: where the sidecar's job is loaded, boot it
-out before the block below, and do this whole step before you bootstrap it.
+earlier build's, and it refuses the earlier command. A host updating to it keeps
+the order at the start of step 3, and then does step 7's reset and consent.
 
 ```sh
 LAUNCHER=/usr/local/libexec/bob/voice-launcher
@@ -629,10 +634,10 @@ executed or times out.
 | `LAUNCH_STT_PROGRAM_PATH`, `LAUNCH_STT_MODEL_PATH` | no regular file at the pinned path of the speech-to-text program or of its model, or a path that resolves elsewhere (a link) |
 | `LAUNCH_STT_PROGRAM_MODE`, `LAUNCH_STT_MODEL_MODE` | that program not owned by root or not mode exactly 0755; that model not owned by root or not mode exactly 0644 |
 | `LAUNCH_STT_PROGRAM_RECORD`, `LAUNCH_STT_PROGRAM_HASH` | a record not in the form of `build-stt.sh`'s `commit=` and `sha256=` lines; a program whose sha256 is not the recorded one (the commit is printed, not compared) |
-| `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for another processor than Apple's, or for more than one; a program that names a library outside `/System/Library` and `/usr/lib`, or for which `otool` lists none |
+| `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for which `lipo -archs` fails or prints anything but `arm64`; a program that names a library outside `/System/Library` and `/usr/lib`, or for which `otool` lists none |
 | `LAUNCH_STT_MODEL_HASH` | a model whose sha256 is not the one pinned in `launch.py` |
 | `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, or a part of that path that cannot be inspected, loaded or not; with the speech-to-text job loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
-| `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal of either job, with each such label), in two, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
+| `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal of either job, with each such label), in more than one, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
 | `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them, differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
 | `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
@@ -645,14 +650,15 @@ accounts included, and requires each of the two labels loaded exactly once, in
 without a GUI session (root and service accounts answer it as root, and launchd
 refuses a bootstrap there with the same status). Any other status refuses with
 `LAUNCH_DOMAIN_UNREADABLE`. The plist checks read the file on disk, and
-launchd keeps the job it loaded: after every replacement of a plist or the
-launcher (a rebuild, an update), `sudo launchctl bootout
-gui/$SIDECAR_UID/dev.tps.reachy-voice` (or `dev.tps.reachy-stt`) and bootstrap it again. `--check`
-compares only the loaded job's program and arguments with the derivation, so
-it refuses `LAUNCH_LIVE_JOB_DIFFERS` when the command drifted, not when only
-another setting (`KeepAlive`, `RunAtLoad`, a log path) did. A launcher rebuild
-at its fixed path changes neither; the bootout and bootstrap load the job
-again, configured as before, with the new binary at the same path.
+launchd keeps the job it loaded. When a plist or the launcher was replaced while
+its job was loaded, boot that job out (`sudo launchctl bootout
+gui/$SIDECAR_UID/dev.tps.reachy-voice`, or `dev.tps.reachy-stt`) and run the
+bootstrap block above again. `--check` compares only the loaded job's program and
+arguments with the derivation, so it refuses `LAUNCH_LIVE_JOB_DIFFERS` when the
+command drifted, not when only another setting (`KeepAlive`, `RunAtLoad`, a log
+path) did. A launcher rebuild at its fixed path changes neither; the bootout and
+bootstrap load the job again, configured as before, with the new binary at the
+same path.
 
 The mute bob sees is the **sidecar-reported mute**. V1's sidecar does not read
 the speakerphone's hardware switch: `--device-mute absent` is the operator's

@@ -1275,11 +1275,10 @@ describe("bob#356 V2b — launch.py --stt", () => {
   });
 });
 
-// --check on a whole fixture install of both jobs, each case with one thing
-// changed. The files, their modes and the socket are real; launchctl, dscl, lipo
-// and otool are answered by the fixture. launch_spec() needs the Command Line
-// Tools: it is the real one on a Mac, elsewhere a fixed command. One python3
-// runs all cases.
+// --check on a whole fixture install of both jobs, changed for each refusal. The
+// files, their modes and the socket are real; launchctl, dscl, lipo and otool are
+// answered by the fixture. launch_spec() needs the Command Line Tools: it is the
+// real one on a Mac, elsewhere a fixed command. One python3 runs all cases.
 const PAIR = `
 import contextlib,importlib.util,io,json,os,plistlib,pwd,socket,stat,sys,types
 ${PINS}
@@ -1369,6 +1368,10 @@ def not_readable(path):
     def look(name):
         raise PermissionError(13, "Permission denied")
     seen_by_lstat(path, look)
+def folder(path, mode):
+    os.unlink(path)
+    os.mkdir(path)
+    os.chmod(path, mode)
 def plain_socket(w):
     os.unlink(w.socket)
     write(w.socket, "", 0o600)
@@ -1422,6 +1425,9 @@ cases = {
     "loaded twice": lambda w: w.live.update({"system/" + launch.STT_LABEL: w.live[w.gui + launch.STT_LABEL]}),
     "loaded from the sidecar's plist": lambda w: live(w, launch.PLIST, w.stt["ProgramArguments"]),
     "loaded with another command": lambda w: live(w, launch.STT_PLIST, other),
+    "launcher a folder": lambda w: folder(launch.LAUNCHER, 0o755),
+    "program a folder": lambda w: folder(launch.STT_PROGRAM, 0o755),
+    "model a folder": lambda w: folder(launch.STT_MODEL, 0o644),
     "program missing": lambda w: os.unlink(launch.STT_PROGRAM),
     "program behind a link": lambda w: link(w, launch.STT_PROGRAM),
     "program in a linked folder": lambda w: link(w, os.path.dirname(launch.STT_PROGRAM)),
@@ -1436,11 +1442,14 @@ cases = {
     "program with other bytes": lambda w: write(launch.STT_PROGRAM, "another", 0o755),
     "program for two processors": lambda w: w.tools.update({launch.LIPO: (0, "x86_64 arm64\\n", "")}),
     "program for the other processor": lambda w: w.tools.update({launch.LIPO: (0, "x86_64\\n", "")}),
+    "program for arm64e": lambda w: w.tools.update({launch.LIPO: (0, "arm64e\\n", "")}),
+    "program for arm64 and then x86_64": lambda w: w.tools.update({launch.LIPO: (0, "arm64 x86_64\\n", "")}),
     "program lipo cannot read": lambda w: w.tools.update({launch.LIPO: (1, "arm64\\n", "")}),
     "program with a library from elsewhere": lambda w: otool(w, library("/usr/lib/a") + library("@rpath/libwhisper.dylib")),
     "program with a library whose path leaves /usr/lib": lambda w: otool(w, library("/usr/lib/../local/lib/a.dylib")),
     "program with a library whose name begins with a blank": lambda w: otool(w, library(" /usr/lib/example.dylib")),
     "program with a library in /usr/libexec": lambda w: otool(w, library("/usr/libexec/example.dylib")),
+    "program with a library in /System/LibraryExtras": lambda w: otool(w, library("/System/LibraryExtras/example.dylib")),
     "program with a library line of another form": lambda w: otool(w, library("/usr/lib/a") + "\\t/usr/lib/b\\n"),
     "program with no library listed": lambda w: otool(w, ""),
     "program otool cannot read": lambda w: otool(w, library("/usr/lib/a"), 1),
@@ -1555,6 +1564,9 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     ["loaded twice", "LAUNCH_LOADED_TWICE", LABELLED],
     ["loaded from the sidecar's plist", "LAUNCH_LOADED_FROM_OTHER_PLIST", LABELLED],
     ["loaded with another command", "LAUNCH_LIVE_JOB_DIFFERS", LABELLED],
+    ["launcher a folder", "LAUNCH_LAUNCHER_PATH", /\/voice-launcher is /],
+    ["program a folder", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
+    ["model a folder", "LAUNCH_STT_MODEL_PATH", /\/ggml-small\.en\.bin is /],
     ["program missing", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
     ["program behind a link", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
     ["program in a linked folder", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
@@ -1581,6 +1593,12 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
       "LAUNCH_STT_PROGRAM_NOT_ARM64",
       /\/stt\/reachy-stt is not /,
     ],
+    ["program for arm64e", "LAUNCH_STT_PROGRAM_NOT_ARM64", /\/stt\/reachy-stt is not /],
+    [
+      "program for arm64 and then x86_64",
+      "LAUNCH_STT_PROGRAM_NOT_ARM64",
+      /\/stt\/reachy-stt is not /,
+    ],
     ["program lipo cannot read", "LAUNCH_STT_PROGRAM_NOT_ARM64", /\/stt\/reachy-stt is not /],
     ["program with a library from elsewhere", "LAUNCH_STT_PROGRAM_LIBRARY", /\/stt\/reachy-stt /],
     [
@@ -1594,6 +1612,11 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
       /\/stt\/reachy-stt /,
     ],
     ["program with a library in /usr/libexec", "LAUNCH_STT_PROGRAM_LIBRARY", /\/stt\/reachy-stt /],
+    [
+      "program with a library in /System/LibraryExtras",
+      "LAUNCH_STT_PROGRAM_LIBRARY",
+      /\/stt\/reachy-stt /,
+    ],
     [
       "program with a library line of another form",
       "LAUNCH_STT_PROGRAM_LIBRARY",

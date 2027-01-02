@@ -924,8 +924,10 @@ describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => 
 // Step 5's blocks from the render on, in zsh as the RUNBOOK says, with stand-ins
 // for launch.py, launchctl and sudo; plutil is the real one. The stand-in
 // launch.py fails for the arguments in the file `fails`. Its --check refuses with
-// the text in `refusal` until as many jobs were bootstrapped as that text names.
-// The stand-in launchctl fails for a call with the text in `broken`.
+// the text in `refusal` until the log has as many bootstrap calls as that text
+// names jobs, and at least one; a bootstrap that failed is in the log too. After
+// that it refuses with the text in `last`, if there is one. The stand-in launchctl
+// fails for a call with the text in `broken`.
 describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
   const LAUNCH = `
 import json, os, sys
@@ -938,6 +940,9 @@ if given == "--check":
         refusal = open(at + "refusal").read()
         if calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
             sys.exit(refusal)
+    last = open(at + "last").read()
+    if last:
+        sys.exit(last)
     print("green")
 elif given == open(at + "fails").read():
     sys.exit("refused")
@@ -960,7 +965,12 @@ else:
     `launch.py --check: LAUNCH_NOT_LOADED: ${labels} loaded in no domain; do RUNBOOK step 5`;
 
   /** An install with two earlier plists, and a shell for the blocks. */
-  function step5({ fails = "none", refusal = notLoaded(`${VOICE} and ${STT}`), broken = "none" }) {
+  function step5({
+    fails = "none",
+    refusal = notLoaded(`${VOICE} and ${STT}`),
+    last = "",
+    broken = "none",
+  }) {
     expect(names).toHaveLength(2);
     const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-step5-")));
     scratch.push(d);
@@ -975,6 +985,7 @@ else:
     writeFileSync(at("install/launch.py"), LAUNCH);
     writeFileSync(at("fails"), fails);
     writeFileSync(at("refusal"), refusal);
+    writeFileSync(at("last"), last);
     writeFileSync(at("calls"), "");
     const plists = [VOICE, STT].map((label) => at(`install/${label}.plist`));
     for (const plist of plists) writeFileSync(plist, "earlier", { mode: 0o600 });
@@ -1046,6 +1057,20 @@ else:
     expect(calls()).toEqual([
       "--check",
       ...plists.slice(0, tried).map((plist) => `bootstrap gui/4242 ${plist}`),
+    ]);
+  });
+
+  it("fails and prints the refusal when --check refuses after both bootstraps", () => {
+    const last = "launch.py --check: LAUNCH_STT_SOCKET_MODE: x has mode 0666";
+    const { plists, sh, calls } = step5({ last });
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe(`${last}\n`);
+    expect(calls()).toEqual([
+      "--check",
+      ...plists.map((plist) => `bootstrap gui/4242 ${plist}`),
+      "--check",
     ]);
   });
 
