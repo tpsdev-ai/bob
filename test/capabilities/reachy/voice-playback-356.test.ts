@@ -314,28 +314,31 @@ async function closes(
   ]);
 }
 
-/** Notes every timer of more than a second that starts from here on, every timer
- *  that is cleared, and every refresh() of one. */
+/** Notes the timers of more than a second that capability.ts starts from here on, the
+ *  timers that it clears, and its refresh() calls. */
 function longTimers() {
   const real = globalThis.setTimeout;
+  // A client of another file that connects again after a while sets timers in this
+  // process too.
+  const own = () => new Error().stack?.includes("/reachy/capability.ts") === true;
   const started: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
   const spy = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
     const timer = real(run, ms);
     // The helpers of this file ask again every few milliseconds.
-    if (ms > 1_000) started.push({ ms, timer });
+    if (ms > 1_000 && own()) started.push({ ms, timer });
     return timer;
   }) as typeof setTimeout);
   const cleared: unknown[] = [];
   const clear = globalThis.clearTimeout;
   const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((timer?: Timer) => {
-    cleared.push(timer);
+    if (own()) cleared.push(timer);
     clear(timer);
   }) as typeof clearTimeout);
   const refreshed: unknown[] = [];
   const timers = Object.getPrototypeOf(real(() => {}, 0)) as { refresh: () => unknown };
   const refresh = timers.refresh;
   timers.refresh = function (this: unknown) {
-    refreshed.push(this);
+    if (own()) refreshed.push(this);
     return refresh.call(this);
   };
   const restore = () => {
