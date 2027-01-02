@@ -456,11 +456,15 @@ describe("the real Python Session", () => {
     });
     await until(() => log.includes("listening"), "the sidecar", 15_000);
 
-    const run = launch([...baseArgs(socket), "--only", "playback"]);
-    await until(() => /\d+\.\d+s playback ended/.test(run.output()), "playback ended", 15_000);
+    const run = launch([...baseArgs(socket), "--only", "playback,long-line"]);
+    const ended = (times: number) => () =>
+      (run.output().match(/^\d+\.\d+s playback ended$/gm) ?? []).length === times;
+    await until(ended(1), "the short line's end", 15_000);
+    run.send("\n");
+    await until(ended(2), "the long line's end", 15_000);
     run.send("\n");
     expect(await run.done).toBe(0);
-    expect(run.output()).toContain("playback started");
+    expect(run.output().match(/^\d+\.\d+s playback started$/gm)).toHaveLength(2);
     expect(log).not.toContain("say.refused");
   }, 30_000);
 });

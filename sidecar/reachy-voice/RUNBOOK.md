@@ -889,8 +889,8 @@ The five values come from what the earlier steps installed:
   `SIDECAR_VERSION` in `sidecar/reachy-voice/sidecar.py`.
 - `WAKE_SHA256`: the line for `pymicro_wakeword/models/hey_jarvis.tflite` in
   `sidecar/reachy-voice/wakeword.sha256`, whose files step 3 installs.
-- `STT_SHA256`: `SILERO_SHA256` in step 3; the installed file's sha256, read back
-  with `shasum -a 256 $PIPER_DIR/models/silero_vad.onnx`.
+- `STT_SHA256`: the sha256 of the speech-to-text program's model, the file that the
+  sidecar gets as `--stt-model`: `shasum -a 256 <that file>`.
 
 `--only mute,cable` runs the named exercises; Enter alone ends the exercise that
 runs. Each line from the sidecar is printed once, when it arrives, with the
