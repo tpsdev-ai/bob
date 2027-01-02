@@ -175,7 +175,7 @@ export async function runListeningTest({
 
   let sawFirst = false;
   client.onLine((raw) => {
-    if (finished) return;
+    if (finished || state.reason !== null) return;
     const decoded = decodeLine(raw);
     if (!sawFirst) {
       sawFirst = true;
