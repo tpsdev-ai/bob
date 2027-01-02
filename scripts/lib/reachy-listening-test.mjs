@@ -61,31 +61,60 @@ function bounded(promise, ms) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-/** The lines from the sidecar, in order, with a bounded take. */
+/** The lines from the sidecar, in order, with a bounded take. A failure of the
+ *  connection is final: nothing is added after it, what still waits is thrown
+ *  away, and every take gives the failure. */
 function createStream() {
   const items = [];
   const waiters = [];
   let fatal = null;
+  let delivered = false;
+  let sealed = false;
   function flush() {
-    while (waiters.length > 0 && (items.length > 0 || fatal !== null)) {
+    while (waiters.length > 0 && (fatal !== null || items.length > 0)) {
       const waiter = waiters.shift();
-      waiter(items.length > 0 ? { item: items.shift() } : { fatal });
+      if (fatal !== null) {
+        delivered = true;
+        waiter({ fatal });
+      } else {
+        waiter({ item: items.shift() });
+      }
     }
   }
   return {
     push(item) {
+      if (fatal !== null) return;
       items.push(item);
       flush();
     },
     fail(reason) {
-      if (fatal === null) fatal = reason;
+      if (fatal !== null || sealed) return;
+      fatal = reason;
+      items.length = 0;
       flush();
     },
+    /** The failure no step has taken yet, or null. */
+    pendingFatal() {
+      return fatal !== null && !delivered ? fatal : null;
+    },
+    /** The pending failure, taken by the step that is about to run. */
+    claimFatal() {
+      if (fatal === null || delivered) return null;
+      delivered = true;
+      return fatal;
+    },
+    /** The run is over: a close the run itself causes is not a failure. */
+    seal() {
+      sealed = true;
+    },
     take(ms) {
+      if (fatal !== null) {
+        delivered = true;
+        return { promise: Promise.resolve({ fatal }), cancel: () => {} };
+      }
       if (items.length > 0) {
         return { promise: Promise.resolve({ item: items.shift() }), cancel: () => {} };
       }
-      if (fatal !== null) return { promise: Promise.resolve({ fatal }), cancel: () => {} };
       let cancel = () => {};
       const promise = new Promise((resolve) => {
         let live = true;
@@ -177,7 +206,27 @@ class FatalRun extends Error {
 
 /** A transcript is printed as one line; control characters are not printed. */
 function printable(text) {
-  return text.replace(/[\p{Cc}\p{Cf}]+/gu, " ");
+  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
+}
+
+/** The ears are listening: bob's ears check is empty and the state is `listening`. */
+export function earsAreListening(health, expect) {
+  return health.ears?.state === "listening" && checkEarsHealth(health, expect).length === 0;
+}
+
+/** A health line that the steps outside `listening` accept: the ears check is
+ *  empty and the state is `listening` or `playing`. Any other line stops the
+ *  step, with bob's code when it knows it. */
+function earsStopped(health, expect) {
+  const ears = health.ears;
+  if (checkEarsHealth(health, expect).length === 0) {
+    if (ears?.state === "listening" || ears?.state === "playing") return null;
+  }
+  const code = EARS_CODES.find((known) => known === ears?.code);
+  return {
+    result: "failed",
+    reason: `the ears stopped listening${code === undefined ? "" : ` (${code})`}`,
+  };
 }
 
 /** The state each step shares: the expected handshake, the limits, the output,
@@ -224,7 +273,7 @@ async function stepListening(ctx) {
         ctx.write(`code ${code}${hint ? `: ${hint}` : ""}`);
       }
       const failed = checkEarsHealth(health, ctx.expect).map(earsFailureLabel);
-      if (ears && ears.state === "listening" && failed.length === 0) {
+      if (earsAreListening(health, ctx.expect)) {
         return { result: "ok", times: { wait: nowMs() - started } };
       }
       if (failed.length > 0 && !code) {
@@ -266,7 +315,8 @@ const STEPS = [
   { name: "cable", run: stepCable },
 ];
 
-/** The next transcript, or `none` when the wait runs out, or `skip`. */
+/** The next transcript, or `none` when the wait runs out, or `skip`, or the
+ *  outcome of a health line that shows the ears are gone. */
 async function waitTranscript(ctx, ms) {
   const deadline = nowMs() + ms;
   for (;;) {
@@ -276,6 +326,11 @@ async function waitTranscript(ctx, ms) {
     if (next.skip) return { skip: true };
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.timeout) return { none: true };
+    if (next.item.kind === "health") {
+      const stopped = earsStopped(next.item.health, ctx.expect);
+      if (stopped) return { failed: stopped };
+      continue;
+    }
     if (next.item.kind === "transcript") return { transcript: next.item.transcript.text };
   }
 }
@@ -285,6 +340,7 @@ async function onePhrase(ctx, label, ms) {
   ctx.write(label);
   const got = await waitTranscript(ctx, ms);
   if (got.skip) return { skip: true };
+  if (got.failed) return got.failed;
   if (got.none || got.transcript === undefined) return { heard: false };
   ctx.transcript(got.transcript);
   const after = afterName(got.transcript, ctx.expect.wakeName);
@@ -300,6 +356,7 @@ async function stepPhrase(ctx) {
   for (let i = 1; i <= 5; i++) {
     const got = await onePhrase(ctx, `${say} (${i}/5)`, ctx.lim.phrase);
     if (got.skip) return { result: "skipped" };
+    if (got.result === "failed") return got;
     if (got.heard) heard += 1;
   }
   return {
@@ -320,6 +377,7 @@ async function stepPause(ctx) {
       ctx.lim.pause,
     );
     if (got.skip) return { result: "skipped" };
+    if (got.result === "failed") return got;
     if (got.heard) heard += 1;
   }
   return {
@@ -342,6 +400,11 @@ async function stepTalk(ctx) {
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.timeout) break;
+    if (next.item.kind === "health") {
+      const stopped = earsStopped(next.item.health, ctx.expect);
+      if (stopped) return stopped;
+      continue;
+    }
     if (next.item.kind !== "transcript") continue;
     const text = next.item.transcript.text;
     ctx.transcript(text);
@@ -386,7 +449,7 @@ async function stepMute(ctx) {
   const off = await waitHealth(
     ctx,
     ctx.lim.mute,
-    (h) => h.muted === false && h.ears?.state === "listening",
+    (h) => h.muted === false && earsAreListening(h, ctx.expect),
   );
   if (off.skip) return { result: "skipped" };
   if (off.timeout) {
@@ -417,7 +480,7 @@ async function stepCable(ctx) {
   }
   const unplugged = nowMs() - started;
   ctx.write("Plug it in again.");
-  const back = await waitHealth(ctx, ctx.lim.cable, (h) => h.ears?.state === "listening");
+  const back = await waitHealth(ctx, ctx.lim.cable, (h) => earsAreListening(h, ctx.expect));
   if (back.skip) return { result: "skipped" };
   if (back.timeout) {
     return {
@@ -454,6 +517,11 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.timeout) continue;
+    if (next.item.kind === "health") {
+      const stopped = earsStopped(next.item.health, ctx.expect);
+      if (stopped) return stopped;
+      continue;
+    }
     const item = next.item;
     if (item.kind === "playback" && item.playback.playbackId === playbackId) {
       if (item.playback.phase !== "started") {
@@ -481,6 +549,11 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.timeout) continue;
+    if (next.item.kind === "health") {
+      const stopped = earsStopped(next.item.health, ctx.expect);
+      if (stopped) return stopped;
+      continue;
+    }
     const item = next.item;
     if (item.kind === "playback" && item.playback.playbackId === playbackId) {
       if (item.playback.phase === "ended") {
@@ -508,6 +581,11 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.timeout) break;
+    if (next.item.kind === "health") {
+      const stopped = earsStopped(next.item.health, ctx.expect);
+      if (stopped) return stopped;
+      continue;
+    }
     if (next.item.kind === "transcript") {
       ctx.transcript(next.item.transcript.text);
       return { result: "failed", reason: "a transcript arrived after the playback" };
@@ -635,18 +713,29 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
     if (out) out(line);
   };
   const stream = createStream();
+  let healthLines = 0;
   const client = new UnixSocketReachyClient({ socket });
   client.onLine((raw) => {
     const decoded = decodeLine(raw);
     if (decoded.kind === "malformed") {
       stream.fail(`the sidecar sent a line the decoder refuses (${decoded.reason})`);
-    } else {
-      stream.push(decoded);
+      return;
     }
+    if (decoded.kind === "health") {
+      healthLines += 1;
+      // The first health line is the handshake's reply, judged by the handshake;
+      // every later one is judged here, when it arrives.
+      const bad = healthLines > 1 ? checkMouthHealth(decoded.health, expect) : [];
+      if (bad.length > 0) {
+        stream.fail(`the health line fails bob's mouth check (${bad.join(", ")})`);
+        return;
+      }
+    }
+    stream.push(decoded);
   });
   client.onClose(() => stream.fail("the sidecar closed the connection"));
   const arm = skipSource(lines);
-  const want = new Set(only && only.length > 0 ? only : names);
+  const want = new Set(only && only.length > 0 ? ["listening", ...only] : names);
   const rows = [];
   let blocked = null;
   try {
@@ -657,6 +746,14 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
       if (!want.has(step.name)) continue;
       if (blocked) {
         rows.push({ step: step.name, result: "skipped", reason: blocked });
+        continue;
+      }
+      // A failure of the connection that is already known ends the step before it
+      // speaks, so no prompt is written for it.
+      const pending = stream.claimFatal();
+      if (pending !== null) {
+        rows.push({ step: step.name, result: "failed", reason: pending });
+        blocked = `the run ended: ${pending}`;
         continue;
       }
       let outcome;
@@ -687,6 +784,13 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
       }
     }
   } finally {
+    // A failure of the connection that no step has taken ends the run too; the
+    // close this run causes itself is not one.
+    const leftover = stream.pendingFatal();
+    if (leftover !== null) {
+      rows.push({ step: "connection", result: "failed", reason: leftover });
+    }
+    stream.seal();
     client.disconnect();
   }
   for (const line of renderTable(rows)) write(line);

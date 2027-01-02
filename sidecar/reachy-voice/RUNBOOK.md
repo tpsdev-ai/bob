@@ -833,8 +833,9 @@ node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
   --stt-model-sha256 "$STT_SHA256"
 ```
 
-`--only mute,cable` runs only the named steps; Enter alone skips the step that
-runs. The command exits 0 only when every step that was asked for is `ok`.
+`--only mute,cable` adds the named steps after the listening step, which always
+runs; Enter alone skips the step that runs. The command exits 0 only when every
+step that was asked for is `ok`.
 
 ## The speech-to-text program (nothing uses it yet)
 

@@ -5,6 +5,9 @@
 //     --version <sidecar version> --wake-model-sha256 <hex> --stt-model-sha256 <hex> \
 //     [--only <step>[,<step>...]]
 //
+// The listening step always runs first, also with --only: without it the rest
+// would say nothing about the ears.
+//
 // Run from a built checkout. The steps are in lib/reachy-listening-test.mjs; this
 // file only parses the arguments, reads the person's Enter and prints lines.
 import { randomInt } from "node:crypto";
@@ -15,7 +18,8 @@ import { listeningTest } from "./lib/reachy-listening-test.mjs";
 const USAGE =
   "usage: node scripts/reachy-listening-test.mjs --socket <path> --wake-name <name> " +
   "--version <sidecar version> --wake-model-sha256 <hex> --stt-model-sha256 <hex> " +
-  "[--only <step>[,<step>...]]";
+  "[--only <step>[,<step>...]]\n" +
+  "--only adds steps after the listening step, which always runs first.";
 
 function parseArgs(argv) {
   const out = {};

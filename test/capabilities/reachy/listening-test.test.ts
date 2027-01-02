@@ -1,7 +1,15 @@
 // bob#356 — the guided listening test, driven against a stand-in sidecar on a
 // REAL local UNIX socket, with short time limits.
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,12 +21,15 @@ import {
 } from "../../../scripts/lib/reachy-listening-test.mjs";
 import { estimatedPlaybackMs } from "../../../src/capabilities/reachy/echo.js";
 import { VOICE_PROTOCOL } from "../../../src/capabilities/reachy/wire.js";
-import { TEST_SIDECAR_VERSION, TEST_STT_PIN, TEST_WAKE_PIN } from "./handshake.js";
+import { must, TEST_SIDECAR_VERSION, TEST_STT_PIN, TEST_WAKE_PIN } from "./handshake.js";
+import { installVoiceFakes } from "./voice-output-fakes.js";
 
 const scratch: string[] = [];
 const servers: Server[] = [];
+const procs: ChildProcess[] = [];
 afterAll(() => {
   for (const s of servers) s.close();
+  for (const p of procs) p.kill();
   for (const d of scratch) rmSync(d, { recursive: true, force: true });
 });
 
@@ -75,6 +86,8 @@ export interface Stub {
   path: string;
   commands: Array<Record<string, unknown>>;
   write: (obj: unknown) => void;
+  /** Several lines in ONE write, so they arrive on one chunk. */
+  writeAll: (objs: unknown[]) => void;
   close: () => void;
   socket: () => Socket | undefined;
   connections: () => number;
@@ -93,6 +106,10 @@ export async function startStub(
     write: (obj) => {
       const last = sockets[sockets.length - 1];
       if (last) last.write(line(obj));
+    },
+    writeAll: (objs) => {
+      const last = sockets[sockets.length - 1];
+      if (last) last.write(objs.map((obj) => line(obj)).join(""));
     },
     close: () => {
       const last = sockets[sockets.length - 1];
@@ -279,6 +296,179 @@ describe("bob#356 — the guided listening test", () => {
   });
 });
 
+describe("bob#356 — a broken line ends the run", () => {
+  const malformed = { type: "transcript", text: "private words", ts: "1" };
+
+  it("ends the run on one write with a healthy line and a malformed one", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.writeAll([healthLine(), malformed]);
+    });
+    const result = await runListening(stub, { only: ["phrase"] });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening failed",
+      "phrase skipped",
+    ]);
+    expect(result.rows[1].reason).toContain("refuses");
+    expect(result.text).not.toContain("private words");
+    expect(result.exit).toBe(1);
+  });
+
+  it("keeps the failure when an ears error, a malformed line and a healthy one share the write", async () => {
+    const earsError = healthLine({
+      ears: { state: "error", code: "VOICE_CAPTURE_INCONCLUSIVE", sttModelHash: TEST_STT_PIN },
+    });
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.writeAll([earsError, malformed, healthLine()]);
+    });
+    const result = await runListening(stub, { only: ["phrase"] });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening failed",
+      "phrase skipped",
+    ]);
+    expect(result.rows[1].reason).toContain("refuses");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails the run for a broken line that no step took", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["mute"],
+      onOut: (text) => {
+        if (text.startsWith("Press the mute")) {
+          setTimeout(() => stub.write(healthLine({ muted: true })), 5);
+        }
+        if (text === "Press it again.") stub.writeAll([healthLine(), malformed]);
+      },
+    });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening ok",
+      "mute ok",
+      "connection failed",
+    ]);
+    expect(result.rows[3].reason).toContain("refuses");
+    expect(result.exit).toBe(1);
+  });
+});
+
+describe("bob#356 — every health line is judged when it arrives", () => {
+  it.each([
+    ["generation", { generation: 2 }],
+    ["ok", { ok: false }],
+  ])("ends the run on a later health line that names %s", async (field, over) => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.writeAll([healthLine(), healthLine(over)]);
+    });
+    const result = await runListening(stub, { only: ["phrase"] });
+    expect(result.rows[1]).toMatchObject({ step: "listening", result: "failed" });
+    expect(result.rows[1].reason).toBe(`the health line fails bob's mouth check (${field})`);
+    expect(result.rows[2]).toMatchObject({ step: "phrase", result: "skipped" });
+    expect(result.exit).toBe(1);
+  });
+});
+
+describe("bob#356 — the ears must stay good", () => {
+  const captureOff = healthLine({ capture: false, ears: { state: "listening" } });
+
+  it("fails talk when capture goes off", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["talk"],
+      onOut: (text) => {
+        if (text.startsWith("Talk for")) {
+          setTimeout(() => stub.write(healthLine({ capture: false })), 5);
+        }
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "talk", result: "failed" });
+    expect(result.rows[2].reason).toBe("the ears stopped listening");
+    expect(result.exit).toBe(1);
+  });
+
+  it("names bob's code when it knows it", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["talk"],
+      onOut: (text) => {
+        if (!text.startsWith("Talk for")) return;
+        setTimeout(
+          () =>
+            stub.write(
+              healthLine({
+                ears: {
+                  state: "error",
+                  code: "VOICE_MIC_PERMISSION_REQUIRED",
+                  sttModelHash: TEST_STT_PIN,
+                },
+              }),
+            ),
+          5,
+        );
+      },
+    });
+    expect(result.rows[2].reason).toBe(
+      "the ears stopped listening (VOICE_MIC_PERMISSION_REQUIRED)",
+    );
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails mute when the line it ends with says capture is off", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["mute"],
+      onOut: (text) => {
+        if (text.startsWith("Press the mute")) {
+          setTimeout(() => stub.write(healthLine({ muted: true })), 5);
+        }
+        if (text === "Press it again.") setTimeout(() => stub.write(captureOff), 5);
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "mute", result: "failed" });
+    expect(result.rows[2].reason).toContain("no unmuted, listening line");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails cable when the line it ends with says capture is off", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["cable"],
+      onOut: (text) => {
+        if (text === "Pull out the cable.") {
+          setTimeout(
+            () =>
+              stub.write(
+                healthLine({
+                  ears: {
+                    state: "error",
+                    code: "VOICE_DEVICE_UNAVAILABLE",
+                    sttModelHash: TEST_STT_PIN,
+                  },
+                }),
+              ),
+            5,
+          );
+        }
+        if (text === "Plug it in again.") setTimeout(() => stub.write(captureOff), 5);
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "cable", result: "failed" });
+    expect(result.rows[2].reason).toContain("no listening line within");
+    expect(result.exit).toBe(1);
+  });
+});
+
 const transcript = (text: string) => ({
   type: "transcript",
   text,
@@ -307,6 +497,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
     });
     expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
       "handshake ok",
+      "listening ok",
       "phrase ok",
       "pause ok",
     ]);
@@ -323,7 +514,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
       onOut: answerPhrase(stub, 3),
       limits: { phrase: 60 },
     });
-    const row = result.rows[1];
+    const row = result.rows[2];
     expect(row.result).toBe("failed");
     expect(row.reason).toContain("only 3 of 5");
     expect(result.exit).toBe(1);
@@ -340,7 +531,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
         if (text.startsWith("Say: ")) stub.write(transcript(said.shift() as string));
       },
     });
-    expect(result.rows[1]).toMatchObject({ result: "failed", note: "after-name 1/3" });
+    expect(result.rows[2]).toMatchObject({ result: "failed", note: "after-name 1/3" });
     expect(result.out.filter((line) => /^(heard|after): /.test(line))).toEqual([
       "heard: Hey jarvis.",
       "after: (nothing)",
@@ -366,7 +557,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
       },
       limits: { talk: 150 },
     });
-    const row = result.rows[1];
+    const row = result.rows[2];
     expect(row.result).toBe("failed");
     expect(row.reason).toContain("had the name");
     expect(result.text).toContain("without-name 1, with-name 1");
@@ -377,7 +568,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
       if (cmd.command === "configure") s.write(healthLine());
     });
     const result = await runListening(stub, { only: ["pause"], onOut: answerPhrase(stub) });
-    expect(result.rows.map((r) => r.step)).toEqual(["handshake", "pause"]);
+    expect(result.rows.map((r) => r.step)).toEqual(["handshake", "listening", "pause"]);
     expect(result.exit).toBe(0);
   });
 
@@ -403,7 +594,7 @@ describe("bob#356 — the phrase, pause and talk steps", () => {
       },
     });
     expect(result.out.filter((line) => line.startsWith("Say: "))).toHaveLength(2);
-    expect(result.rows[1]).toMatchObject({ step: "phrase", result: "skipped" });
+    expect(result.rows[2]).toMatchObject({ step: "phrase", result: "skipped" });
     expect(result.exit).toBe(1);
   });
 });
@@ -439,6 +630,7 @@ describe("bob#356 — the playback and long-line steps", () => {
     const result = await runListening(stub, { only: ["playback", "long-line"] });
     expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
       "handshake ok",
+      "listening ok",
       "playback ok",
       "long-line ok",
     ]);
@@ -467,7 +659,7 @@ describe("bob#356 — the playback and long-line steps", () => {
       only: ["playback"],
       limits: { ended: 60, say: 20_000 },
     });
-    expect(result.rows[1].reason).toBe("no ended within 60 ms");
+    expect(result.rows[2].reason).toBe("no ended within 60 ms");
     expect(result.exit).toBe(1);
   });
 
@@ -478,8 +670,8 @@ describe("bob#356 — the playback and long-line steps", () => {
       answerSay(stub, { between: () => stub.write(transcript("something else")) })(cmd);
     });
     const result = await runListening(stub, { only: ["playback"] });
-    expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("during the playback");
+    expect(result.rows[2].result).toBe("failed");
+    expect(result.rows[2].reason).toContain("during the playback");
   });
 
   it("fails playback when a transcript arrives before the sound", async () => {
@@ -488,7 +680,7 @@ describe("bob#356 — the playback and long-line steps", () => {
       if (cmd.command === "say") s.write(transcript("something else"));
     });
     const result = await runListening(stub, { only: ["playback"] });
-    expect(result.rows[1].reason).toBe("a transcript arrived before the sound started");
+    expect(result.rows[2].reason).toBe("a transcript arrived before the sound started");
     expect(result.exit).toBe(1);
   });
 
@@ -503,7 +695,7 @@ describe("bob#356 — the playback and long-line steps", () => {
       answerSay(stub, { afterEnd: 60, text })(cmd);
     });
     const result = await runListening(stub, { only: [step] });
-    expect(result.rows[1].reason).toBe("a transcript arrived after the playback");
+    expect(result.rows[2].reason).toBe("a transcript arrived after the playback");
     expect(result.exit).toBe(1);
   });
 
@@ -512,8 +704,8 @@ describe("bob#356 — the playback and long-line steps", () => {
       if (cmd.command === "configure") s.write(healthLine());
     });
     const result = await runListening(stub, { only: ["playback"], limits: { say: 100 } });
-    expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("no started");
+    expect(result.rows[2].result).toBe("failed");
+    expect(result.rows[2].reason).toContain("no started");
   });
 });
 
@@ -542,6 +734,7 @@ describe("bob#356 — the mute and cable steps", () => {
     });
     expect(result.rows.map((r) => `${r.step} ${r.result}`)).toEqual([
       "handshake ok",
+      "listening ok",
       "mute ok",
       "cable ok",
     ]);
@@ -553,8 +746,8 @@ describe("bob#356 — the mute and cable steps", () => {
       if (cmd.command === "configure") s.write(healthLine());
     });
     const result = await runListening(stub, { only: ["mute"], limits: { mute: 80 } });
-    expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("no muted line");
+    expect(result.rows[2].result).toBe("failed");
+    expect(result.rows[2].reason).toContain("no muted line");
   });
 
   it("fails cable when the device code never comes", async () => {
@@ -562,8 +755,8 @@ describe("bob#356 — the mute and cable steps", () => {
       if (cmd.command === "configure") s.write(healthLine());
     });
     const result = await runListening(stub, { only: ["cable"], limits: { cable: 80 } });
-    expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("no VOICE_DEVICE_UNAVAILABLE");
+    expect(result.rows[2].result).toBe("failed");
+    expect(result.rows[2].reason).toContain("no VOICE_DEVICE_UNAVAILABLE");
   });
 });
 
@@ -694,4 +887,57 @@ describe("bob#356 — the whole run", () => {
     });
     expect(stub.connections()).toBe(1);
   });
+});
+
+describe("bob#356 — a sidecar that cannot listen", () => {
+  const SIDECAR = join(import.meta.dirname, "../../../sidecar/reachy-voice/sidecar.py");
+  const VERSION = must(
+    /^SIDECAR_VERSION = "([^"]+)"$/m.exec(readFileSync(SIDECAR, "utf8"))?.[1],
+    "the sidecar version",
+  );
+
+  it("fails listening, and sends no say, when the real sidecar has capture off", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "rlst-real-")));
+    scratch.push(base);
+    const tts = join(base, "tts");
+    const work = join(base, "work");
+    const socketPath = join(base, "s.sock");
+    const { sha } = installVoiceFakes(tts);
+    mkdirSync(work);
+    chmodSync(work, 0o700);
+    const args = {
+      "--socket": socketPath,
+      "--work-dir": work,
+      "--piper": join(tts, "piper"),
+      "--piper-model": join(tts, "model.onnx"),
+      "--piper-model-sha256": sha,
+      "--device-mute": "absent",
+    };
+    const proc = spawn("python3", ["-I", SIDECAR, ...Object.entries(args).flat()], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    procs.push(proc);
+    let log = "";
+    proc.stderr?.on("data", (data: Buffer) => {
+      log += data.toString();
+    });
+    const end = Date.now() + 15_000;
+    while (!log.includes("listening")) {
+      if (Date.now() > end) throw new Error("timed out waiting for the sidecar");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    for (const step of ["talk", "playback"]) {
+      const result = await listeningTest({
+        socket: socketPath,
+        expect: { ...TEST_EXPECT, version: VERSION },
+        only: [step],
+        lines: noLines(),
+        limits: TEST_LIMITS,
+      });
+      expect(result.rows[1]).toMatchObject({ step: "listening", result: "failed" });
+      expect(result.rows[2]).toMatchObject({ step, result: "skipped" });
+      expect(result.exit).toBe(1);
+    }
+    expect(log).not.toContain("say.");
+  }, 30_000);
 });
