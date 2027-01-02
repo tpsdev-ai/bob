@@ -37,12 +37,13 @@ export const DEFAULT_LIMITS = {
   cable: 30_000,
 };
 
-/** The step of `playback`: a sentence that carries the wake name. */
+/** The step of `playback`: a short text that carries the wake name. */
 export function playbackSentence(wakeName) {
   return `Hey ${wakeName}, this is the listening test. Nobody has to answer this.`;
 }
 
-/** The step of `long-line`: 500 characters, the last one a full stop, no name. */
+/** The step of `long-line`: 500 characters, the last one a full stop; the wake
+ *  name is not put in. */
 export const LONG_LINE = `${"This line is long on purpose. ".repeat(18).slice(0, 499)}.`;
 
 const TIMEOUT = Symbol("timeout");
@@ -319,7 +320,7 @@ async function stepListening(ctx) {
   let health = ctx.health;
   const failedOutcome = () => ({
     result: "failed",
-    reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
+    reason: `no acceptable report of listening within ${ctx.lim.listen} ms`,
     times: { wait: ctx.now() - started },
   });
   for (;;) {
@@ -630,7 +631,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
     }
   }
 
-  // Nobody speaks in this step, so a transcript that comes now is the device's own sound.
+  // Any transcript now fails the step; whose sound it was is not known.
   const echoDeadline = endedAt + ctx.lim.echo;
   for (;;) {
     const next = await ctx.waitUntil(echoDeadline);
@@ -651,7 +652,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
   return { result: "ok", times: { start: startedAt - sent, play: endedAt - startedAt } };
 }
 
-/** 5. `playback`: the device says a sentence that carries the wake name. */
+/** 5. `playback`: the device says a short text that carries the wake name. */
 async function stepPlayback(ctx) {
   ctx.write("The device will say one sentence; stay quiet until this step ends.");
   return sayAndWatch(ctx, {
@@ -799,7 +800,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits, 
   try {
     const opened = await handshake({ client, stream, expect, lim, now: clock });
     rows.push(opened.row);
-    if (opened.row.result !== "ok") blocked = "the mouth check failed";
+    if (opened.row.result !== "ok") blocked = "the handshake failed";
     for (const step of STEPS) {
       if (!want.has(step.name)) continue;
       if (blocked) {

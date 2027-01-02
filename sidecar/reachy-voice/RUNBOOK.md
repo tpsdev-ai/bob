@@ -821,9 +821,12 @@ sidecar on the real speakerphone once: the ears start listening, the wake name
 is heard with the question, also after a pause, a minute of talk without the
 name gives no transcript that holds it, the device's own speech does not come
 back as a transcript, and the mute button and the cable are reported. The
-command opens the sidecar's socket with capture on and prints each transcript
-to this terminal only; it writes no file. **Stop bob's reachy capability first**: the
-sidecar serves one connection at a time. From a built checkout:
+command asks for capture and needs a sidecar that can listen: the sidecar as it
+is shipped today fails `listening`. It counts what comes after the name; it does
+not know whether it was the question, or how long the pause was: the person does
+that. The transcripts are shown only on a terminal, and the command makes no
+file with them. **Stop bob's reachy capability first**: the sidecar serves one
+connection at a time. From a built checkout:
 
 ```sh
 export PATH=/path/to/bun:$PATH     # only to build

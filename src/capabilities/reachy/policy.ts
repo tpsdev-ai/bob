@@ -254,7 +254,8 @@ export function afterName(text: string, wakeName: string): string | undefined {
     .trimEnd();
 }
 
-/** Whether what `afterName` gives holds a letter or a digit: without one there is no turn. */
+/** Whether what `afterName` gives holds a letter or a number (Unicode): without
+ *  one there is no turn. */
 export function saysSomething(rest: string | undefined): rest is string {
   return rest !== undefined && /[\p{L}\p{N}]/u.test(rest);
 }

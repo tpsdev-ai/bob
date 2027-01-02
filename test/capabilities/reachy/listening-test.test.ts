@@ -235,7 +235,11 @@ describe("bob#356 — the guided listening test", () => {
     expect(result.exit).toBe(1);
     expect(result.rows[0].result).toBe("failed");
     expect(result.rows[0].reason).toContain("mouth check");
-    expect(result.rows[1]).toMatchObject({ step: "listening", result: "skipped" });
+    expect(result.rows[1]).toMatchObject({
+      step: "listening",
+      result: "skipped",
+      reason: "the handshake failed",
+    });
   });
 
   it("fails when the ears never report listening", async () => {
@@ -247,7 +251,7 @@ describe("bob#356 — the guided listening test", () => {
     const result = await runListening(stub);
     expect(result.exit).toBe(1);
     expect(result.rows[1].result).toBe("failed");
-    expect(result.rows[1].reason).toContain("did not report listening");
+    expect(result.rows[1].reason).toContain("no acceptable report of listening");
   });
 
   const notListening = healthLine({
