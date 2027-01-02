@@ -18,8 +18,8 @@
 // another agent as Flair does); and prMemory, which the persistent runtime
 // does not load itself (it comes from a launcher's PR recall), so the factory seam
 // seeds it on the warm config before the warm session is built. The same seam hands the
-// warm config the reachy tools, as voice-session.test.ts does: no shipped role
-// allows a reachy tool yet, and a voice session uses a tool the agent's
+// warm config the reachy tools, as voice-session.test.ts does: this agent's role
+// (`custom`) allows none, and a voice session uses a tool the agent's
 // own policy allows.
 //
 // The resident session first serves a channel turn: its request carries the Flair
