@@ -135,7 +135,7 @@ async function pair() {
       .filter(({ kind }) => kind === "reachy.say")
       .at(-1)
       ?.targetIds?.find((id) => id.startsWith("play_"));
-  return { tts, wired, events, logs, reports, said };
+  return { tts, wired, events, logs, reports, said, sidecarLog: () => sidecarLog };
 }
 
 describe("bob#356 V2b — the real sidecar's reports at bob's real capability", () => {
@@ -153,9 +153,10 @@ describe("bob#356 V2b — the real sidecar's reports at bob's real capability", 
     expect(p.wired.link().phase).toBe("ready");
   }, 30_000);
 
-  it("a line whose sound fails midway is started and failed, and bob speaks the next", async () => {
+  it("a line whose first write fails is started and failed, and the next line is spoken", async () => {
     const p = await pair();
-    writeFileSync(join(p.tts, "lib", "write-fails"), "");
+    const marker = join(p.tts, "lib", "write-fails");
+    writeFileSync(marker, "");
     expect(await p.wired.speak("the first line")).toMatchObject({ kind: "admitted" });
     await until(() => p.reports.length === 2, "both reports");
     expect(p.reports.map(({ phase, decision }) => [phase, decision])).toEqual([
@@ -163,7 +164,10 @@ describe("bob#356 V2b — the real sidecar's reports at bob's real capability", 
       ["failed", { kind: "none" }],
     ]);
     expect(p.wired.link().phase).toBe("ready");
+    rmSync(marker);
     expect(await p.wired.speak("the second line")).toMatchObject({ kind: "admitted" });
+    await until(() => p.reports.length === 4, "the next line's reports");
+    expect(p.reports.slice(2).map(({ phase }) => phase)).toEqual(["started", "ended"]);
   }, 30_000);
 
   it("a line that Piper cannot make is failed alone, and bob closes the link", async () => {
@@ -181,5 +185,6 @@ describe("bob#356 V2b — the real sidecar's reports at bob's real capability", 
       },
     ]);
     expect(p.wired.link().phase).toBe("disconnected");
+    await until(() => p.sidecarLog().includes("disconnected"), "the sidecar to see the close");
   }, 30_000);
 });

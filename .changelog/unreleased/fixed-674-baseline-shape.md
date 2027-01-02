@@ -1,0 +1,1 @@
+- **`bob position diff` refuses a baseline record of another shape and names its file (#674).** Before, valid JSON of any kind was taken as the record.
