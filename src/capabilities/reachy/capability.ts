@@ -785,10 +785,9 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
         {
           beforeStart: () => {
             // Mute first, so a queued mute or a queued disconnect with no
-            // reconnect is a drop; then the pending TTL; a link that came back
-            // ready and unmuted in a NEW epoch is refused as stale, and so is
-            // a turn at whose start the ears are off or in error. Ears that
-            // report `playing` let it start.
+            // reconnect is a drop; then the pending TTL. Then the queued turn is
+            // refused as stale when the epoch changed, or when the ears are
+            // neither `listening` nor `playing`.
             if (effectiveMuted()) startRefusal = "VOICE_MUTED";
             else startRefusal = reservation.start() ?? undefined;
             if (
@@ -836,9 +835,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
 
   async function handleLine(raw: unknown): Promise<DecisionSummary> {
     const decoded: DecodedLine = decodeLine(raw);
-    // bob#356 V2b: bob's own mute drops the room's input, not the sidecar's status: a
-    // `playback` line ends the wait for a say and sets the end that the guard counts
-    // from, and a health line says whether a question that waits may still start.
+    // bob#356 V2b: bob's own mute drops the room's input. Health and playback lines
+    // still pass, so that bob can check the ears again and follow a say that waits.
     const status =
       decoded.kind === "playback" ||
       decoded.kind === "health" ||
