@@ -26,7 +26,7 @@ Files in this directory:
 | `voice-launcher-Info.plist` | Embedded in the launcher (`__TEXT,__info_plist`): its identifier and `NSMicrophoneUsageDescription`. |
 | `voice-launcher.entitlements` | The launcher's one entitlement, audio input (the hardened runtime withholds it otherwise). |
 | `build-voice-launcher.sh` | Builds, ad-hoc signs and verifies the launcher; prints its identifier, cdhash and sha256. |
-| `stt.c` | [The speech-to-text program](#the-speech-to-text-program-no-job-starts-it-yet). |
+| `stt.c` | [The speech-to-text program](#the-speech-to-text-program-not-installed-yet). |
 | `reachy-stt.sb` | Its deny-default seatbelt profile. |
 | `build-stt.sh` | Builds it with whisper.cpp from source; prints the whisper.cpp commit and the program's sha256. |
 | `piper-entry.py` | Installed as `$PIPER_DIR/piper`: synthesizes with piper-tts under the sidecar's interpreter, raw PCM on stdout (step 3). |
@@ -253,7 +253,7 @@ fi
 [ "$PIPER_INSTALL" = ok ]
 ```
 
-Then Silero's model, which tells speech from silence. Only `ears.py` reads it. The
+Then Silero's model, which tells speech from silence; `ears.py` loads it. The
 address names the commit that the tag `v4.0` points to, and the file is installed
 only when its sha256 is the one below:
 
@@ -862,7 +862,7 @@ connect, when no line arrives within the limit, or when the reply is not a
 `reachy-voice/2` health line or fails the mouth check. **A proof that is skipped, fails or is
 missing fails the check.**
 
-## The speech-to-text program (no job starts it yet)
+## The speech-to-text program (not installed yet)
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. The sidecar
 does not start it: it connects to the UNIX socket that `--stt-socket` names, and
