@@ -248,41 +248,78 @@ describe("the handshake", () => {
 describe("what each line shows", () => {
   it("prints every kind once, in arrival order, from one write", async () => {
     const said = "hey jarvis what time is it";
+    let conn!: Socket;
+    let generation = 1;
     const side = await standIn((command, sock) => {
-      if (command.command !== "configure") return;
-      const gen = command.args.generation as number;
-      send(sock, [
-        health(gen),
-        transcript(said),
-        transcript("hello there"),
-        transcript("hey jarvis"),
-        play(OTHER, "started"),
-        health(gen),
-        health(gen, { muted: true }),
-      ]);
+      conn = sock;
+      if (command.command === "configure") {
+        generation = command.args.generation as number;
+        send(sock, [health(generation)]);
+      }
     });
-    const run = launch([...baseArgs(side.socket), "--only", "phrase"], "\n");
+    const run = launch([...baseArgs(side.socket), "--only", "phrase"]);
+    await until(
+      () => run.output().includes("Press Enter after five questions"),
+      "the phrase prompt",
+    );
+    send(conn, [
+      health(generation),
+      transcript(said),
+      transcript("hello there"),
+      transcript("hey jarvis"),
+      play(OTHER, "started"),
+      health(generation),
+      health(generation, { muted: true }),
+    ]);
+    await until(() => run.output().includes("ears: listening, muted"), "the last line");
+    run.send("\n");
     expect(await run.done).toBe(0);
     const output = run.output();
-    const at = (s: string) => output.indexOf(s);
-    expect(at("ears: listening")).toBeGreaterThanOrEqual(0);
-    expect(at("heard: (26 UTF-16 units, shown only on a terminal)")).toBeGreaterThan(
-      at("ears: listening"),
-    );
-    expect(at("after the name: (15 UTF-16 units, shown only on a terminal)")).toBeGreaterThan(
-      at("heard:"),
-    );
-    expect(output).toContain("heard: (11 UTF-16 units, shown only on a terminal), no name in it");
-    expect(output).toContain(
-      "heard: (10 UTF-16 units, shown only on a terminal), after the name: no letter or number",
-    );
-    expect(output).toContain("another playback: started");
-    expect(output).toContain("ears: listening, muted");
     expect(output).not.toContain(said);
-    const listeningLines = output
+    const shown = output
       .split("\n")
-      .filter((line) => /^\d+\.\d+s ears: listening$/.test(line));
-    expect(listeningLines).toHaveLength(1);
+      .filter((line) => /^\d+\.\d+s /.test(line))
+      .map((line) => line.replace(/^\d+\.\d+s /, ""));
+    expect(shown).toEqual([
+      "ears: listening",
+      "heard: (26 UTF-16 units, shown only on a terminal), after the name: (15 UTF-16 units, shown only on a terminal)",
+      "heard: (11 UTF-16 units, shown only on a terminal), no name in it",
+      "heard: (10 UTF-16 units, shown only on a terminal), after the name: no letter or number",
+      "another playback: started",
+      "ears: listening, muted",
+    ]);
+    expect(output).toContain(
+      "phrase: 3 transcripts, 1 with a letter or number after the name, 1 changes of the ears",
+    );
+  }, 20_000);
+
+  it("gives each report its own seconds", async () => {
+    let conn!: Socket;
+    const side = await standIn((command, sock) => {
+      conn = sock;
+      if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
+    });
+    const run = launch([...baseArgs(side.socket), "--only", "phrase"]);
+    await until(
+      () => run.output().includes("Press Enter after five questions"),
+      "the phrase prompt",
+    );
+    send(conn, [transcript("hey jarvis one")]);
+    await until(() => (run.output().match(/heard: /g) ?? []).length === 1, "the first report");
+    await wait(300);
+    send(conn, [transcript("hey jarvis two")]);
+    await until(() => (run.output().match(/heard: /g) ?? []).length === 2, "the second report");
+    run.send("\n");
+    expect(await run.done).toBe(0);
+    const times = run
+      .output()
+      .split("\n")
+      .filter((line) => line.includes("heard: "))
+      .map((line) => /^(\d+\.\d+)s /.exec(line)?.[1]);
+    expect(times).toHaveLength(2);
+    expect(times[0]).toBeDefined();
+    expect(times[1]).toBeDefined();
+    expect(times[0]).not.toBe(times[1]);
   }, 20_000);
 
   it("prints no ears state bob does not know, never a mute or a stack trace", async () => {
@@ -400,6 +437,94 @@ describe("exercises", () => {
     );
     expect(run.output()).toContain("the exercises were run; compare with the table in the RUNBOOK");
   }, 20_000);
+
+  it("prints the ears lines it was sent and counts the changes", async () => {
+    let conn!: Socket;
+    let generation = 1;
+    const side = await standIn((command, sock) => {
+      conn = sock;
+      if (command.command === "configure") {
+        generation = command.args.generation as number;
+        send(sock, [health(generation)]);
+      }
+    });
+    const run = launch([...baseArgs(side.socket), "--only", "phrase"]);
+    await until(
+      () => run.output().includes("Press Enter after five questions"),
+      "the phrase prompt",
+    );
+    const error = (code: string) => ({ ears: { state: "error", code, sttModelHash: SHA_B } });
+    send(conn, [
+      health(generation, { modelHash: SHA_B }),
+      health(generation, { modelHash: SHA_B }),
+      health(generation),
+      health(generation, { muted: true }),
+      health(generation),
+      health(generation, error("VOICE_DEVICE_UNAVAILABLE")),
+      health(generation),
+    ]);
+    const earsLines = () =>
+      run
+        .output()
+        .split("\n")
+        .filter((line) => /^\d+\.\d+s ears: /.test(line))
+        .map((line) => line.replace(/^\d+\.\d+s /, ""));
+    await until(() => earsLines().length === 7, "the last ears line");
+    run.send("\n");
+    expect(await run.done).toBe(0);
+    expect(earsLines()).toEqual([
+      "ears: listening",
+      "ears: listening, not as this test needs it: modelHash (differs from the wakeModelSha256 pin)",
+      "ears: listening",
+      "ears: listening, muted",
+      "ears: listening",
+      "ears: error VOICE_DEVICE_UNAVAILABLE",
+      "ears: listening",
+    ]);
+    expect(run.output()).toContain(
+      "phrase: 0 transcripts, 0 with a letter or number after the name, 6 changes of the ears",
+    );
+  }, 20_000);
+
+  it("runs all seven exercises in order, with one Enter each", async () => {
+    const side = await standIn((command, sock) => {
+      if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
+      if (command.command === "say") {
+        const id = command.args.playbackId as string;
+        send(sock, [play(id, "started"), play(id, "ended")]);
+      }
+    });
+    const run = launch(baseArgs(side.socket));
+    for (let press = 1; press <= 7; press++) {
+      await until(() => (run.output().match(/Press Enter/g) ?? []).length >= press, `prompt ${press}`);
+      await wait(60);
+      run.send("\n");
+    }
+    expect(await run.done).toBe(0);
+    const lines = run
+      .output()
+      .split("\n")
+      .filter((line) => /^(phrase|pause|talk|playback|long-line|mute|cable): /.test(line))
+      .map((line) => line.replace(/^\d+\.\d+s /, ""));
+    expect(lines).toEqual([
+      'phrase: ask five questions, each "Hey jarvis, ...".',
+      "phrase: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "pause: say the name, wait two seconds, then ask. Do that three times.",
+      "pause: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "talk: talk for a minute without saying the name.",
+      "talk: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "playback: the command asks the sidecar to speak one line.",
+      "playback: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "long-line: the command asks the sidecar to speak one line.",
+      "long-line: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "mute: press the device's mute button, then press it again.",
+      "mute: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+      "cable: pull the cable out, then put it back.",
+      "cable: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
+    ]);
+    expect(side.received.filter((c) => c.command === "say")).toHaveLength(2);
+    expect(run.output()).toContain("the exercises were run; compare with the table in the RUNBOOK");
+  }, 30_000);
 
   it("sends one say for playback and one for long-line, with the real handler's fields", async () => {
     const side = await standIn((command, sock) => {
