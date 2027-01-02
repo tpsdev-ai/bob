@@ -39,6 +39,7 @@ import {
   ECHO_WINDOW_MS,
   EchoGuard,
   estimatedPlaybackMs,
+  PLAYBACK_TAIL_MS,
 } from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { addressed, afterName } from "../../../src/capabilities/reachy/policy.js";
@@ -305,6 +306,17 @@ async function connectBob(
     results,
     settle,
     transcript,
+    /** Report started and ended for the last say, then advance the clock by
+     *  PLAYBACK_TAIL_MS. The estimate can still keep the guard active. */
+    played: async () => {
+      const said = store.all.findLast((e) => e.kind === "reachy.say");
+      const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
+      const before = results.length;
+      for (const phase of ["started", "ended"])
+        sidecar.send({ send: { type: "playback", playbackId, phase } });
+      await waitFor(() => results.length === before + 2, "the two playback lines");
+      clock.advance(PLAYBACK_TAIL_MS);
+    },
     close: () => {
       client.close();
       sidecar.close();
@@ -525,6 +537,7 @@ describe("bob#356 — a voice turn is submitted with only what follows the name"
         "say: The meeting is at noon today.",
       );
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       sidecar.send(bob.transcript("The meeting is at noon today. Hey Jarvis, what time is it?"));
       await waitFor(
         () => bob.logs.some((m) => m.includes("echo guard: say-match")),
@@ -619,10 +632,20 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
         subscribe: () => () => {},
         dispose() {},
         async prompt() {
+          // One say at a time on a capture-on link: each line is played before
+          // the next call, which is then judged for its authorization.
+          const played = async () => {
+            const said = store.all.findLast((e) => e.kind === "reachy.say");
+            const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
+            for (const phase of ["started", "ended"])
+              await wired.handleLine({ type: "playback", playbackId, phase });
+          };
           spoken = await pi.call("reachy_say", { text: "It is noon." });
+          await played();
           // The FRESH session's reachy_say goes through this function (the
           // runtime hands it the resident capability's speech bridge).
           bridgedKinds.push((await wired.speak("It is noon.")).kind);
+          await played();
         },
       }),
     });
@@ -680,7 +703,11 @@ describe("bob#356 V2a — an addressed transcript goes through admitTurn as voic
       confidence: 1,
       inputs: [],
     });
-    expect(later).toMatchObject({ kind: "refused" });
+    expect(later).toEqual({
+      kind: "refused",
+      action: "say",
+      reason: "a sidecar proposal cannot speak: free-form proposal speech is off before enrolment",
+    });
     expect(sent.filter((c) => c.command === "say")).toHaveLength(2);
   }, 30_000);
 });
@@ -955,6 +982,7 @@ describe("bob#356 V2a — the echo guard drops text recorded for an attempted sa
         "say: The meeting is at noon today.",
       );
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       // NFKC/case/punctuation-insensitive near-match of the emitted line.
       sidecar.send(bob.transcript("the meeting is at noon today"));
       await waitFor(
@@ -978,6 +1006,7 @@ describe("bob#356 V2a — the echo guard drops text recorded for an attempted sa
     try {
       expect(await bob.pi.call("reachy_say", { text: "One moment." })).toBe("say: One moment.");
       await waitFor(() => sidecar.command("say"), "the say command");
+      await bob.played();
       sidecar.send(bob.transcript("jarvis, what is on the calendar"));
       await waitFor(
         () => bob.logs.some((m) => m.includes("echo guard: playback")),
@@ -1861,10 +1890,12 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       nowMs: () => Date.now(),
       roomSpeechOrigins: ["run"],
     };
+    let playbackId: unknown;
     const wired = wireReachyCapability({
       pi,
       commands: {
-        async send() {
+        async send(command, args) {
+          if (command === "say") playbackId = args.playbackId;
           return null;
         },
       },
@@ -1889,9 +1920,12 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
     const receive = (text: string) =>
       wired.handleLine({ type: "transcript", text, ts: "t", wakeHeard: true });
     await handshake();
-    // bob sends the line as a `say`, and the same text sent back as a
-    // transcript is dropped by the say-match: the control.
+    // bob sends the line as a `say`, it is played, and the same text sent back
+    // as a transcript is dropped by the say-match: the control.
     expect(await pi.call("reachy_say", { text: SAID })).toBe(`say: ${SAID}`);
+    for (const phase of ["started", "ended"])
+      await wired.handleLine({ type: "playback", playbackId, phase });
+    clock.advance(PLAYBACK_TAIL_MS);
     expect(await receive(SAID)).toEqual({ kind: "none" });
     expect(logs.some((m) => m.includes("echo guard: say-match"))).toBe(true);
     expect(admissions).toEqual([]);
@@ -1922,17 +1956,18 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
     expect(await world.receive(SAID)).toMatchObject({ kind: "admitted", action: "voice" });
   });
 
-  it("a device mute flip (unmuted, muted, unmuted) on the same link: cleared", async () => {
+  it("a device mute flip (unmuted, muted, unmuted) on the same link: the line still drops", async () => {
     const world = await echoWorld();
     await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
     expect(world.wired.link().effectiveMuted).toBe(true);
     await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: false }));
     expect(world.wired.link().phase).toBe("ready");
     expect(world.wired.link().effectiveMuted).toBe(false);
-    expect(await world.receive(SAID)).toMatchObject({ kind: "admitted", action: "voice" });
+    expect(await world.receive(SAID)).toEqual({ kind: "none" });
+    expect(world.admissions).toEqual([]);
   });
 
-  it("each of the four link changes clears the guard itself", async () => {
+  it("each of the three link changes clears the guard itself, and a mute flip does not", async () => {
     // A later handshake also clears, so the behaviour above does not tell a
     // disconnect's or a refusal's own clear from the reconnect's. Count them.
     const clears = spyOn(EchoGuard.prototype, "clear");
@@ -1947,13 +1982,11 @@ describe("bob#356 V2a — wireReachyCapability clears its echo guard on link cha
       await world.wired.handleLine(captureOnHealth(world.wired, world.state));
       expect(count()).toBe(at + 2); // the first health line of a link is no change
       await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
-      expect(count()).toBe(at + 3);
-      await world.wired.handleLine(captureOnHealth(world.wired, world.state, { muted: true }));
-      expect(count()).toBe(at + 3); // no flip, no clear
+      expect(count()).toBe(at + 2);
       await world.wired.handleLine(
         healthLine(world.wired, world.state, { version: "another-sidecar" }),
       );
-      expect(count()).toBe(at + 4);
+      expect(count()).toBe(at + 3);
     } finally {
       clears.mockRestore();
     }

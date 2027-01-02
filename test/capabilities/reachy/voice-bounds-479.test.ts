@@ -15,6 +15,11 @@ import {
   type PiLike,
   wireReachyCapability,
 } from "../../../src/capabilities/reachy/capability.js";
+import {
+  ECHO_WINDOW_MS,
+  estimatedPlaybackMs,
+  PLAYBACK_TAIL_MS,
+} from "../../../src/capabilities/reachy/echo.js";
 import type { OrgEvent, PolicyState } from "../../../src/capabilities/reachy/policy.js";
 import { boundOrigin } from "../../../src/shell/turn-admission.js";
 import type { TurnOrigin } from "../../../src/shell/turn-origin.js";
@@ -148,11 +153,13 @@ function world(
     roomSpeechOrigins: o.roomSpeechOrigins ?? [],
   };
   const admit: AdmitVoice = o.admitVoiceTurn ?? admission.admitTurn;
+  let playbackId: unknown;
   const wired = wireReachyCapability({
     pi: new NoPi(),
     commands: {
-      async send(command: string) {
+      async send(command, args) {
         if (command === "say" && o.sendFailsWith !== undefined) throw new Error(o.sendFailsWith);
+        if (command === "say") playbackId = args.playbackId;
         sent.push(command);
         return null;
       },
@@ -183,6 +190,10 @@ function world(
     jumpWall: (ms: number) => {
       wall += ms;
     },
+    /** Move the monotonic clock only. */
+    advance: clock.advance,
+    /** The sidecar's report for the last line. */
+    report: (phase: string) => wired.handleLine({ type: "playback", playbackId, phase }),
     ready: () => readyVoiceLink(wired, state, clock),
     captureOnHealth: () => captureOnHealth(wired, state),
   };
@@ -354,13 +365,18 @@ describe("bob#479 — voice admission bounds, reserved before any await", () => 
 });
 
 describe("bob#479 — the echo window runs on bob's monotonic clock", () => {
-  // The say carries the wake name, so a transcript of it is addressed: only the
-  // echo guard stands between it and a voice turn.
+  // The say carries the wake name, so a transcript of it is addressed: once its
+  // playback is over, only say-match stands between it and a voice turn.
   const SAID = "jarvis here, the meeting starts in five minutes";
+  const sayMatch = "reachy: dropped a transcript (echo guard: say-match); not admitted";
   async function spoke() {
     const w = world({ readOrigin: () => ({ kind: "run" }), roomSpeechOrigins: ["run"] });
     await w.ready();
     expect(await w.wired.speak(SAID)).toEqual({ kind: "admitted", action: "say" });
+    for (const phase of ["started", "ended"]) {
+      expect(await w.report(phase)).toEqual({ kind: "none" });
+    }
+    w.advance(estimatedPlaybackMs(SAID) + PLAYBACK_TAIL_MS + 1);
     return w;
   }
 
@@ -373,16 +389,21 @@ describe("bob#479 — the echo window runs on bob's monotonic clock", () => {
     } finally {
       jump.mockRestore();
     }
+    expect(w.logs.at(-1)).toBe(sayMatch);
     expect(w.submissions()).toBe(0);
-    expect(w.logs.some((m) => m.includes("echo guard"))).toBe(true);
+    w.advance(ECHO_WINDOW_MS);
+    expect(await w.wired.handleLine(line(SAID))).toEqual(ADMITTED);
   }, 10_000);
 
   it("a spoofed `ts` does not move the echo window", async () => {
     const w = await spoke();
     for (const ts of ["1970-01-01T00:00:00.000Z", "9999-12-31T23:59:59.999Z"]) {
       expect(await w.wired.handleLine(line(SAID, ts))).toEqual({ kind: "none" });
+      expect(w.logs.at(-1)).toBe(sayMatch);
     }
     expect(w.submissions()).toBe(0);
+    w.advance(ECHO_WINDOW_MS);
+    expect(await w.wired.handleLine(line(SAID, "1970-01-01T00:00:00.000Z"))).toEqual(ADMITTED);
   }, 10_000);
 });
 
