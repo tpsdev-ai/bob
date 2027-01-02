@@ -533,6 +533,27 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(await sc.run("dirty()")).toBe(0);
     });
 
+    it.concurrent("once the loop reads bob's end of the connection the rest of a text does not go, also when the connection takes it", async () => {
+      const sc = await start({ manner: { answer: "\u{1f600}".repeat(1000) } });
+      const b = await bob(sc);
+      await b.take(1);
+      const before = b.conn.bytesRead;
+      await sc.run("setattr(it._link, 'conn', Narrow(it._link.conn, room=1000))");
+      await sc.run("say_aloud()");
+      await until(() => sc.run("any(entry[1] == 1000 for entry in it._link._out)"), "the part");
+      await sc.run("[link := it._link] and gate.shut()");
+      await sc.run("setattr(link.conn, 'room', 1 << 20)");
+      b.conn.end();
+      const ready =
+        "[len(s) for s in real_select.select([link.conn.conn], [link.conn.conn], [], 0)]";
+      await until(async () => (await sc.run(ready)).join() === "1,1,0", "bob's end");
+      await sc.run("gate.passes.set()");
+      await until(() => b.conn.closed, "the close");
+      expect(b.conn.bytesRead - before).toBe(1000);
+      expect(b.seen).toEqual([]);
+      expect(await sc.run("dirty()")).toBe(0);
+    });
+
     it.concurrent("when closing a connection raises, its buffers are overwritten and the loop goes on", async () => {
       const sc = await start({ manner: "wait" });
       const b = await bob(sc);
@@ -904,6 +925,35 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(opens).toBe(2);
   });
 
+  it.concurrent("a later line, also one without sound, replaces the uncertain end and its 500 ms", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run(
+      "[clock := [time.monotonic()]] and setattr(sidecar, 'time', Conn(time, monotonic=lambda: clock[0]))",
+    );
+    const passes = (seconds: number) =>
+      sc.run(`clock.append(clock.pop() + ${seconds}) or settle()`);
+    const state = async () => {
+      await b.send("state");
+      return [...(await b.take(1)), await sc.run("it._hearing.is_open()")];
+    };
+    await sc.run("output.fails.add('stop')");
+    await b.say("one");
+    const uncertain = "error VOICE_PLAYBACK_UNCERTAIN";
+    expect(await b.take(4)).toEqual(["playing", "started", "failed", uncertain]);
+    await passes(0.25);
+    expect(await state()).toEqual([uncertain, false]);
+    await b.say("fail");
+    expect(await b.take(2)).toEqual(["playing", "failed"]);
+    expect(await state()).toEqual(["playing", false]);
+    await passes(0.375);
+    expect(await state()).toEqual(["playing", false]);
+    await passes(0.25);
+    expect(await b.take(1)).toEqual(["listening"]);
+    expect(await state()).toEqual(["listening", true]);
+  });
+
   it.concurrent("a health line goes out when only the code is another one", async () => {
     const sc = await start();
     const b = await bob(sc);
@@ -1137,6 +1187,28 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
       expect(sc.stt.got).toEqual([]);
     },
   );
+
+  it.concurrent("when the rest is there, each configure with capture on looks for the program's socket file again; a state request leaves the result", async () => {
+    const sc = await start();
+    const gone = "os.unlink(it._hearing._stt_socket)";
+    await sc.run(gone);
+    const b = await bob(sc);
+    const now = async () => [
+      ...(await b.take(1)),
+      ...(await sc.run("[it._hearing.is_open(), len(loads)]")),
+    ];
+    expect(await now()).toEqual([`error ${unavailable}`, false, 0]);
+    await sc.run("dead_socket(it._hearing._stt_socket)");
+    await b.send("state");
+    expect(await now()).toEqual([`error ${unavailable}`, false, 0]);
+    await b.configure(2);
+    expect(await now()).toEqual(["listening", true, 1]);
+    await sc.run(gone);
+    await b.send("state");
+    expect(await now()).toEqual(["listening", true, 1]);
+    await b.configure(3);
+    expect(await now()).toEqual([`error ${unavailable}`, false, 1]);
+  });
 
   it.concurrent.each([
     [

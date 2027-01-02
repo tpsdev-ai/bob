@@ -71,8 +71,9 @@ Listening (capture on):
     before a transcript's first byte the loop looks whether a command waits to be
     read or a loss has not been handled; if so, the transcript waits. A command
     that arrives after that look can cross it. A transcript that has begun can
-    finish across a command or a loss. When the link ends, also when bob closes
-    only its sending direction, the loop discards what is still to be sent;
+    finish across a command or a loss. Once the loop reads the end of the link,
+    also when bob closed only its sending direction, it discards what is still to
+    be sent; a transcript that has begun can finish before the loop reads that;
   - a loss is handled at the loop's next step. Until then a `say` can still be
     accepted, and sound already heard can still go to the speech-to-text program
     on this machine; its text is dropped. Only a transcript's start is held back

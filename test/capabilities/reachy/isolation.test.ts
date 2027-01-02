@@ -670,7 +670,7 @@ _report("microphone", denied=_answer)
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP and UDP connects, those to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP connects, a UDP send, connects to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,

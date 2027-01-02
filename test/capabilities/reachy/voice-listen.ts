@@ -424,8 +424,8 @@ export class Utterance {
   get sound(): Buffer {
     return Buffer.concat(this.parts);
   }
-  /** Gives the text and the NUL that ends it. Resolves when it was handed over, or
-   *  could not be: the sidecar may have hung up. */
+  /** Gives the text and then `end`: the NUL that ends an answer, or nothing for one that is
+   *  cut off. Resolves when it was handed over, or could not be: the sidecar may have hung up. */
   reply(text: string | Buffer, end = "\0"): Promise<void> {
     const answer = Buffer.concat([Buffer.from(text), Buffer.from(end)]);
     return new Promise((done) => this.conn.end(answer, () => done()));
