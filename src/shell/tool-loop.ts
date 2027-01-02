@@ -104,12 +104,15 @@ function summarizeArgs(args: unknown): string {
 }
 
 // The line the runtime logs when it breaks a repeated call. Names the call and
-// points at a different mechanism.
+// points at a different mechanism. bob#356: the arguments of a private session's
+// call can repeat what is private, so they are left out.
 export function loopBreakMessage(
   name: string,
   toolName: string,
   args: unknown,
   count: number,
+  isPrivate: boolean,
 ): string {
-  return `bob run ${name}: LOOP BREAKER — the same tool call repeated ${count} times in a row: ${toolName} ${summarizeArgs(args)}; failing the turn and asking the session to stop. Use a different mechanism (for example replace_lines for a line-based edit), or stop and report BLOCKED.\n`;
+  const shown = isPrivate ? "(arguments not shown: private session)" : summarizeArgs(args);
+  return `bob run ${name}: LOOP BREAKER — the same tool call repeated ${count} times in a row: ${toolName} ${shown}; failing the turn and asking the session to stop. Use a different mechanism (for example replace_lines for a line-based edit), or stop and report BLOCKED.\n`;
 }

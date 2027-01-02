@@ -295,7 +295,7 @@ export async function startPersistent(opts: RunPersistentOptions): Promise<Persi
   // bob#356 V2a: a voice turn that starts runs in its OWN session, built fresh
   // from the same factory (a turn refused before that does not run). bob#356: it runs on
   // `voice.provider`, never falls back to the agent's own, and is private from its creation,
-  // so the provenance guard refuses it a model that is not local. Its config
+  // so the provenance guard refuses it every other model and address. Its config
   // drops the private bootstrap (flairBootstrap) and prior-round (prMemory)
   // context, loads the reachy capability, and allows the speech
   // tool, which the agent's own policy must already allow. It has no

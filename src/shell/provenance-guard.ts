@@ -8,8 +8,8 @@
 // (`streamSimple`, `stream`, `streamDeferred`, `fetchDeferred`, `cancelDeferred`) resolves its
 // provider row by id, takes auth and endpoint from the row and the endpoint bob
 // bound it to (never from the per-call model object, whose `baseUrl` a
-// capability can change), and is sent only when the
-// row is keyless and the endpoint is loopback (`127.0.0.1`, `[::1]`) or a
+// capability can change), and is sent only when the model is the session's
+// configured one, the row is keyless and the endpoint is loopback (`127.0.0.1`, `[::1]`) or a
 // host-ratified literal; anything else is refused with PRIVATE_MODEL_UNAVAILABLE
 // before the wrapped verb is called, with no fallback. pi's compaction and
 // branch summaries call these verbs too, which is why the guard sits here and
@@ -232,6 +232,8 @@ export interface ProvenanceRow {
 
 export interface ProvenanceBinding {
   readonly rows: readonly ProvenanceRow[];
+  /** The id of the session's configured model, the only one it may ask once it is private. */
+  readonly model: string;
   /** Host-ratified private address literals, compared exactly (no CIDR, no prefix); an
    *  entry that is not a canonical private address literal permits nothing. */
   readonly ratified: readonly string[];
@@ -240,17 +242,19 @@ export interface ProvenanceBinding {
 }
 
 /**
- * What the guard of a session on `row` reads. A keyless row is bound at `baseUrl` when the
- * session has one; the ratified addresses are those of the host's Google policy.
+ * What the guard of a session on `row` and `model` reads. A keyless row is bound at `baseUrl`
+ * when the session has one; the ratified addresses are those of the host's Google policy.
  */
 export function provenanceBinding(
   row: ProviderRecord | undefined,
+  model: string,
   baseUrl: string | undefined,
   policy: GooglePolicy | undefined,
 ): ProvenanceBinding {
   const endpoint = row?.auth.kind === "none" ? (baseUrl ?? row.endpoint) : row?.endpoint;
   return {
     rows: row === undefined ? [] : [{ runtime: row.runtime, auth: row.auth, endpoint }],
+    model,
     ratified: policy?.lanModelPins ?? [],
   };
 }
@@ -258,18 +262,21 @@ export function provenanceBinding(
 /**
  * Why a private session may not send this model's request, or undefined when
  * the request resolves local. Pure: reads the binding, the environment and the
- * model's provider id and baseUrl only.
+ * model's provider id, baseUrl and id only.
  */
 export function privateModelRefusal(
   binding: ProvenanceBinding,
   model: unknown,
 ): string | undefined {
-  const candidate = (model ?? {}) as { provider?: unknown; baseUrl?: unknown };
+  const candidate = (model ?? {}) as { provider?: unknown; baseUrl?: unknown; id?: unknown };
   const row = binding.rows.find((r) => r.runtime === candidate.provider);
   if (row === undefined) return "the request's provider id is not a row bob bound for this session";
   if (row.endpoint === undefined) return `provider row "${row.runtime}" has no endpoint bob bound`;
   if (candidate.baseUrl !== row.endpoint) {
     return `the request's model.baseUrl differs from the endpoint bob bound for "${row.runtime}"`;
+  }
+  if (candidate.id !== binding.model) {
+    return "the request's model is not the one bob bound for this session";
   }
   const env = (binding.env ?? (() => process.env))();
   const proxy = PROXY_VARIABLES.find((name) => env[name] !== undefined);

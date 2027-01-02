@@ -131,6 +131,34 @@ describe("runAgent loop breaker", () => {
     expect(fake.aborts()).toBeGreaterThanOrEqual(1);
   }, 15_000);
 
+  it("prints the arguments of the repeated call, and leaves them out for a private session", async () => {
+    for (const [reasons, shown] of [
+      [[], `edit ${JSON.stringify(editCall.args)};`],
+      [["google-read"], "edit (arguments not shown: private session);"],
+    ] as const) {
+      const fake = makeSession({ calls: [editCall, editCall, editCall], resolve: false });
+      Object.assign(fake.session, { provenance: { reasons } });
+      const stderr: string[] = [];
+      const write = process.stderr.write.bind(process.stderr);
+      process.stderr.write = ((chunk: string | Uint8Array) => {
+        stderr.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write;
+      try {
+        await runAgent({
+          name: "testbot",
+          prompt: "hi",
+          agentsRoot,
+          sessionFactory: factoryReturning(fake.session),
+          toolLoopLimit: 3,
+        });
+      } finally {
+        process.stderr.write = write;
+      }
+      expect(stderr.find((text) => text.includes("LOOP BREAKER"))).toContain(shown);
+    }
+  }, 15_000);
+
   it("reports an abort that fails or is missing, and still ends the run non-zero", async () => {
     for (const abort of ["rejects", "missing"] as const) {
       const fake = makeSession({ calls: [editCall, editCall, editCall], resolve: false, abort });

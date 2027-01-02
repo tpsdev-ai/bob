@@ -1501,7 +1501,10 @@ async function runBoundedSession(
           },
           false,
         );
-        process.stderr.write(loopBreakMessage(opts.name, toolName, args, observation.count));
+        const isPrivate = (session.provenance?.reasons.length ?? 0) > 0;
+        process.stderr.write(
+          loopBreakMessage(opts.name, toolName, args, observation.count, isPrivate),
+        );
         loopController.abort();
       }
     }

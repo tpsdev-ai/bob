@@ -531,9 +531,18 @@ async function openPrivateModel(
   });
   const tag = new ProvenanceTag();
   tag.write("private", "google-read");
-  const binding = { rows: [{ runtime: row.runtime, auth: row.auth, endpoint }], ratified: [] };
+  const rows = [{ runtime: row.runtime, auth: row.auth, endpoint }];
+  const binding = { rows, model: id, ratified: [] };
   const budget = { maxOutputTokens: OUTPUT_TOKENS, reasoning: "off" } as const;
-  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget, started?.key);
+  installBaseUrlTransport(
+    runtime,
+    PROVIDER,
+    endpoint,
+    row.request,
+    budget,
+    started?.key,
+    (requested) => assertPrivateModel(binding, requested),
+  );
   recordModelCalls(runtime, trail);
   installProvenanceGuard(runtime, { tag, binding });
   const model = runtime.getModel(PROVIDER, id);

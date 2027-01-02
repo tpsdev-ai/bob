@@ -68,16 +68,24 @@ export function boundedOutputCap(
 }
 
 /**
- * bob#306: the final request body for a row with a budget. An object body is
- * first copied as plain JSON data (`JSON.parse(JSON.stringify(body))`), so the
- * returned copy has no `toJSON` or getter left to change what the request
- * serializes. A copy that is not an object is refused. Its `max_tokens`, and its
+ * A request body as plain JSON data: an object is copied
+ * (`JSON.parse(JSON.stringify(body))`), so the copy has no `toJSON` or getter
+ * left to change what the request serializes. Any other value is returned as it is.
+ */
+export function plainBody(payload: unknown): unknown {
+  return typeof payload === "object" && payload !== null
+    ? JSON.parse(JSON.stringify(payload))
+    : payload;
+}
+
+/**
+ * bob#306: the final request body for a row with a budget, from its plain copy
+ * (`plainBody`). A copy that is not an object is refused. Its `max_tokens`, and its
  * `max_completion_tokens` when present, become at most `cap`: a lower positive
  * number is kept, and any other value becomes `cap`.
  */
 export function boundPayloadCap(payload: unknown, cap: number): Record<string, unknown> {
-  const plain: unknown =
-    typeof payload === "object" && payload !== null ? JSON.parse(JSON.stringify(payload)) : payload;
+  const plain = plainBody(payload);
   if (typeof plain !== "object" || plain === null || Array.isArray(plain)) {
     throw new Error(
       "bob: refusing a keyless provider request whose body is not an object, so the row's output cap cannot be applied. Remedy: a payload hook (before_provider_request or onPayload) must return the payload object or undefined.",

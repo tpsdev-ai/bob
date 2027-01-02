@@ -1839,6 +1839,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         throw new Error("bob: run bob models <agent> to apply provider.base_url");
       }
     }
+    const binding = provenanceBinding(row, config.model, baseUrl, granted);
     if (row?.auth.kind === "none") {
       const effective = modelRuntime.getModel(config.provider, config.model);
       const endpoint = baseUrl ?? row.endpoint ?? effective?.baseUrl;
@@ -1852,7 +1853,19 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         );
       }
       assertProviderEndpointAllowed(row, endpoint);
-      installBaseUrlTransport(modelRuntime, config.provider, endpoint, row.request, row.budget);
+      // bob#356: pi retries a request below the guard's verbs, so a private session's
+      // request is decided again before each fetch.
+      installBaseUrlTransport(
+        modelRuntime,
+        config.provider,
+        endpoint,
+        row.request,
+        row.budget,
+        undefined,
+        (model) => {
+          if (tag.isPrivate) assertPrivateModel(binding, model);
+        },
+      );
     }
     // A keyed row is bob's OWN provider (round 3): construct it in memory and
     // refuse any on-disk entry, so no `models.json`/`auth.json` field can
@@ -1935,7 +1948,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // configured model does not resolve local is refused now, before any
     // provider request.
     if (guarded) {
-      const binding = provenanceBinding(row, baseUrl, granted);
       installProvenanceGuard(modelRuntime, { tag, binding });
       if (tag.isPrivate) {
         assertPrivateModel(binding, modelRuntime.getModel(config.provider, config.model));

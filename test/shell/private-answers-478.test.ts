@@ -555,6 +555,18 @@ describe("private answers (bob#478)", () => {
       expect(h.requests, name).toHaveLength(1);
       expect(h.reasons.at(-1)).toBe("local model refused");
       await cleanUp();
+      // It also stops pi's own repetition of a request that failed.
+      const request = { idleTimeoutMs: 10_000, totalTimeoutMs: 0, maxRetries: 1 };
+      const failed = () => {
+        setVariable(name, value);
+        return { status: 500 };
+      };
+      const repeated = harness([failed], {
+        registry: { find: () => ({ ...row, request }) as never },
+      });
+      expect(await repeated.ask("hi")).toBe(NO_ANSWER_LINE);
+      expect(repeated.requests, name).toHaveLength(1);
+      await cleanUp();
     }
   });
 

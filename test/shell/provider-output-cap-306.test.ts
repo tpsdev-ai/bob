@@ -454,6 +454,45 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
     20_000,
   );
 
+  // bob#356
+  it.each([
+    { row: "with a budget", setup: budget },
+    { row: "without a budget", setup: {} },
+  ] as Array<{ row: string; setup: Setup }>)(
+    "on a row $row, a body that a payload hook makes serialize with another model is refused, and a body is serialized once",
+    async ({ setup }) => {
+      const server = await serve("obey", 3);
+      const { session } = await sessionFor(server.url, setup);
+      try {
+        const model = session.model;
+        if (model === undefined) throw new Error("no session model");
+        const context = { messages: [{ role: "user" as const, content: "hi", timestamp: 0 }] };
+        /** One request whose body names `named(n)` the n-th time that it is serialized. */
+        const ask = (named: (n: number) => string) => {
+          let n = 0;
+          const onPayload = (payload: unknown) => ({
+            ...(payload as object),
+            toJSON() {
+              n += 1;
+              return { ...(payload as object), model: named(n) };
+            },
+          });
+          return session.modelRuntime.stream(model, context, { onPayload }).result();
+        };
+        expect((await ask(() => "another-model")).errorMessage).toContain(
+          "refusing a request for another model than the session's",
+        );
+        expect(server.bodies).toEqual([]);
+        // What is sent is what was checked.
+        await ask((n) => (n === 1 ? "m" : "another-model"));
+        expect(server.bodies.map((body) => body.model)).toEqual(["m"]);
+      } finally {
+        session.dispose();
+      }
+    },
+    20_000,
+  );
+
   it.each([
     { name: "a string", hook: 'return "not a body";' },
     { name: "null", hook: "return null;" },

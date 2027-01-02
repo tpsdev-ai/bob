@@ -113,6 +113,30 @@ describe("persistent turn path — the loop breaker", () => {
     await handleFull.shutdown();
   }, 15_000);
 
+  it("logs the arguments of the repeated call, and leaves them out for a private session", async () => {
+    scaffold(root, "pulse");
+    for (const [reasons, shown] of [
+      [undefined, 'edit {"path":"f.ts","oldText":"a"};'],
+      [[], 'edit {"path":"f.ts","oldText":"a"};'],
+      [["google-read"], "edit (arguments not shown: private session);"],
+    ] as const) {
+      const { session } = loopSession([editCall, editCall, editCall, editCall]);
+      if (reasons !== undefined) Object.assign(session, { provenance: { reasons } });
+      const logs: string[] = [];
+      const handle = await startPersistent({
+        name: "pulse",
+        agentsRoot: root,
+        sessionFactory: async () => session,
+        log: (line) => logs.push(line),
+      });
+      await expect(handle.admitTurn({ kind: "cron", job: "b" }, "hi")).rejects.toBeInstanceOf(
+        ToolLoopError,
+      );
+      expect(logs.find((line) => line.includes("LOOP BREAKER"))).toContain(shown);
+      await handle.shutdown();
+    }
+  }, 15_000);
+
   it("does not fire one short of the limit", async () => {
     scaffold(root, "pulse");
     const fake = loopSession([editCall, editCall, editCall]);

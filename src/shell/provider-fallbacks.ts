@@ -160,10 +160,15 @@ export async function assertVoiceProvider(
   );
   const binding = provenanceBinding(
     row,
+    entry.model,
     entry.baseUrl,
     google && readGooglePolicy(google.hostRoot, google.agent),
   );
-  const refused = privateModelRefusal(binding, { provider, baseUrl: binding.rows[0]?.endpoint });
+  const refused = privateModelRefusal(binding, {
+    provider,
+    id: entry.model,
+    baseUrl: binding.rows[0]?.endpoint,
+  });
   if (refused !== undefined) {
     throw refusal(
       where,

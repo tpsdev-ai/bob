@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, type Node, parseDocument } from "yaml";
 import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRegistry,
@@ -984,31 +984,24 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
   return 1;
 }
 
-// 1-based line of a sub-key inside a top-level block, falling back to the
-// block's own line. A key that is indented more than the block's first one
-// belongs to another mapping.
+/** Whether a top-level block has nothing after its colon: no keys, and no `null` or `~` either. */
+export function isEmptyBlock(yamlText: string, blockKey: string): boolean {
+  const value = parseDocument(yamlText).get(blockKey, true);
+  return isScalar(value) && value.value === null && value.source === "";
+}
+
+// 1-based line of a direct sub-key of a top-level block, as YAML reads the file:
+// falling back to the block's own line.
 export function lineOfKey(yamlText: string, blockKey: string, subKey: string): number {
-  const lines = yamlText.split(/\r?\n/);
-  let inBlock = false;
-  let blockLine = 1;
-  let indent: number | undefined;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^[A-Za-z0-9_-]+\s*:/.test(line)) {
-      inBlock = new RegExp(`^${blockKey}\\s*:`).test(line);
-      if (inBlock) blockLine = i + 1;
-      continue;
-    }
-    if (!inBlock) continue;
-    const t = line.trim();
-    if (t === "" || t.startsWith("#")) continue;
-    const at = line.search(/\S/);
-    indent ??= at;
-    if (at !== indent) continue;
-    const m = t.match(/^([A-Za-z0-9_-]+)\s*:/);
-    if (m && m[1] === subKey) return i + 1;
-  }
-  return blockLine;
+  const lineCounter = new LineCounter();
+  const { contents } = parseDocument(yamlText, { lineCounter });
+  const pairIn = (map: unknown, name: string) =>
+    isMap(map)
+      ? map.items.find(({ key }) => isScalar(key) && String(key.value) === name)
+      : undefined;
+  const block = pairIn(contents, blockKey);
+  const key = (pairIn(block?.value, subKey) ?? block)?.key as Node | undefined;
+  return key?.range ? lineCounter.linePos(key.range[0]).line : 1;
 }
 
 // A shape `readBlock` deliberately does not support. Thrown rather than guessed

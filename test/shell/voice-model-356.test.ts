@@ -7,6 +7,8 @@
 // it to the resident session's tools; the seam also registers the speech bridge, because the
 // built extension and the runtime under test have a copy each of the module that holds it.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import type { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,20 +17,24 @@ import { join } from "node:path";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readVoiceProvider } from "../../src/shell/capability-loader.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
+import { type LoginDeps, runLogin, runLogout } from "../../src/shell/login.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../src/shell/persistent.js";
 import { deriveOperatorVariable } from "../../src/shell/provider-custody.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
 import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
+import { ToolLoopError } from "../../src/shell/tool-loop.js";
+import { auditTrail } from "../../src/shell/trail/audit.js";
 import { registerVoiceSpeech } from "../../src/shell/turn-admission.js";
+import { type SpawnError, spawnNode } from "../cli-spawn.js";
 import { basePolicy } from "./google-fake-478.js";
 
 const AGENT = "listener";
 const OWN = "https://own.example/v1";
 const OWN_KEY = deriveOperatorVariable("own");
 const LOOPBACK_KEY = deriveOperatorVariable("keyed-loopback");
-// The agent's own provider, a keyed row at a loopback address, and a keyless row whose name is
-// not pi's.
+// The agent's own provider, a keyed row at a loopback address, and two keyless rows whose names
+// are not pi's; pi repeats a request to the second once.
 const REGISTRY_YAML = `version: 1
 providers:
   - id: own
@@ -50,6 +56,14 @@ providers:
     endpoint: http://127.0.0.1:11434/v1
     api: openai-completions
     override: {}
+  - id: repeating
+    aliases: []
+    runtime: repeating-runtime
+    auth: bob/none
+    endpoint: http://127.0.0.1:11434/v1
+    api: openai-completions
+    override: {}
+    request: { idleTimeoutMs: 10000, totalTimeoutMs: 0, maxRetries: 1 }
 `;
 const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
 const SPOKEN = "what time is it";
@@ -151,18 +165,25 @@ interface Asked {
 const sse = (delta: object, finish: string) =>
   `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
 
-/** The voice model's answer: it calls reachy_say, and ends the turn after the tool's result. */
-function voiceAnswer(body: Asked): string {
-  const call = { name: "reachy_say", arguments: '{"text":"It is noon."}' };
-  return body.messages.at(-1)?.role === "tool"
-    ? sse({ content: "done" }, "stop")
-    : sse({ tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] }, "tool_calls");
-}
+/** The voice model says a line: it calls reachy_say. */
+const say = (text: string) => {
+  const call = { name: "reachy_say", arguments: JSON.stringify({ text }) };
+  return sse(
+    { tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] },
+    "tool_calls",
+  );
+};
 
-/** The voice provider. `seen` runs before each answer. */
+/** The voice model's answer: it calls reachy_say, and ends the turn after the tool's result. */
+const voiceAnswer = (body: Asked): string =>
+  body.messages.at(-1)?.role === "tool" ? sse({ content: "done" }, "stop") : say("It is noon.");
+
+/** The voice provider. `status` is that of each answer, or of the n-th one; `seen` runs before
+ *  each answer. */
 async function voiceServer(
-  status = 200,
+  status: number | ((n: number) => number) = 200,
   seen = () => {},
+  answer = voiceAnswer,
 ): Promise<{ baseUrl: string; asked: Asked[] }> {
   const asked: Asked[] = [];
   const server = createServer(async (req, res) => {
@@ -171,8 +192,10 @@ async function voiceServer(
     const body = JSON.parse(text) as Asked;
     asked.push(body);
     seen();
-    res.writeHead(status, { "content-type": "text/event-stream" });
-    res.end(voiceAnswer(body));
+    res.writeHead(typeof status === "number" ? status : status(asked.length), {
+      "content-type": "text/event-stream",
+    });
+    res.end(answer(body));
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -207,13 +230,14 @@ async function start(change: (config: RunSessionConfig) => RunSessionConfig = (c
   const reg = registry();
   const factory = defaultPersistentFactory(reg);
   const built: Built[] = [];
+  const logs: string[] = [];
   const handle = await startPersistent({
     name: AGENT,
     agentsRoot: root,
     hostRoot: join(root, "host"),
     registry: reg,
     installSignalHandlers: false,
-    log: () => {},
+    log: (line) => logs.push(line),
     sessionFactory: async (config) => {
       if (config.persistent === true && config.turnAdmission !== undefined) {
         config.tools = [...config.tools, "reachy_say", "reachy_state"];
@@ -231,7 +255,8 @@ async function start(change: (config: RunSessionConfig) => RunSessionConfig = (c
       return session;
     },
   });
-  return { handle, voice: () => built.filter((b) => b.config.voiceSpeech !== undefined), built };
+  const voice = () => built.filter((b) => b.config.voiceSpeech !== undefined);
+  return { handle, voice, built, logs };
 }
 
 describe("a voice turn and its model (#356)", () => {
@@ -366,6 +391,30 @@ describe("a voice turn and its model (#356)", () => {
       await world.handle.shutdown();
     }
   }, 60_000);
+
+  it("a voice turn that repeats what was said ends, and the log, the error and the trail do not hold it", async () => {
+    ownProvider();
+    const voice = await voiceServer(200, undefined, () => say(SPOKEN));
+    writeAgent(entry("room", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    try {
+      const turn = world.handle.admitTurn(VOICE, SPOKEN);
+      const error = await turn.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(ToolLoopError);
+      const line = world.logs.find((text) => text.includes("LOOP BREAKER"));
+      expect(line).toContain("reachy_say (arguments not shown: private session);");
+      const trail = auditTrail(AGENT).files.flatMap((file) => file.lines);
+      expect(trail.filter(({ k }) => k === "tool").length).toBeGreaterThan(1);
+      const written = [...world.logs, String(error), JSON.stringify(trail)].join("\n");
+      expect(written).not.toContain(SPOKEN);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
 });
 
 describe("what a voice turn's request holds (#356)", () => {
@@ -405,6 +454,76 @@ describe("what a voice turn's request holds (#356)", () => {
     "goes to %s (%s, before the start: %p)",
     async (_, name, before, samplingParams, asked) => {
       expect(await turnWith(name, before, { samplingParams })).toEqual([asked, 0]);
+    },
+    60_000,
+  );
+
+  it.each([
+    ["ollama", "voice-model:local", "large:cloud"],
+    ["room", "voice-model", "another-model"],
+  ])(
+    "goes to the configured model only: %s, a switch of the session from %s to %s at the same address",
+    async (name, configured, id) => {
+      const own = ownProvider();
+      const world: { voice?: () => Built[] } = {};
+      const switched = async () => {
+        const session = world.voice?.()[0]?.session as unknown as {
+          model: object;
+          setModel(model: object): Promise<void>;
+        };
+        await session.setModel({ ...session.model, id });
+        expect(session.model).toMatchObject({ id });
+      };
+      const switches: Promise<void>[] = [];
+      const voice = await voiceServer(200, () => {
+        switches.push(switched());
+      });
+      writeAgent(entry(name, voice.baseUrl));
+      applyModelScaffold(AGENT, root, registry());
+      const started = await start();
+      world.voice = started.voice;
+      try {
+        await started.handle.admitTurn(VOICE, SPOKEN).catch(() => {});
+        await Promise.all(switches);
+        expect(voice.asked.map(({ model }) => model)).toEqual([configured]);
+        expect(own).toEqual([]);
+      } finally {
+        await started.handle.shutdown();
+      }
+    },
+    60_000,
+  );
+
+  it.each([
+    ["is not repeated after a 503 when HTTP_PROXY was set in between", "HTTP_PROXY", 1],
+    ["is not repeated after a 503 when OPENAI_LOG became debug in between", "OPENAI_LOG", 1],
+    ["is repeated after a 503 when neither changed", undefined, 3],
+  ])(
+    "%s",
+    async (_title, name, asked) => {
+      const own = ownProvider();
+      const proxy = await voiceServer();
+      const values = { HTTP_PROXY: new URL(proxy.baseUrl).origin, OPENAI_LOG: "debug" };
+      const voice = await voiceServer(
+        (n) => (n === 1 ? 503 : 200),
+        () => {
+          if (name !== undefined) process.env[name] = values[name as keyof typeof values];
+        },
+      );
+      writeAgent(entry("repeating", voice.baseUrl));
+      applyModelScaffold(AGENT, root, registry());
+      const world = await start();
+      try {
+        const turn = world.handle.admitTurn(VOICE, SPOKEN);
+        const answered = await turn.then(
+          () => true,
+          () => false,
+        );
+        expect([answered, voice.asked.length]).toEqual([name === undefined, asked]);
+        expect([proxy.asked, own]).toEqual([[], []]);
+      } finally {
+        await world.handle.shutdown();
+      }
     },
     60_000,
   );
@@ -573,6 +692,7 @@ describe("voice.provider at the start (#356)", () => {
       readVoiceProvider(["voice:", ...entry(name, undefined, id)].join("\n"), registry())?.model;
     expect(model("ollama", "m:12b")).toBe("m:12b:local");
     expect(model("ollama-newton", "m")).toBe("m:local");
+    expect(model("ollama-newton", "m:local")).toBe("m:local");
     expect(model("ollama", "m:Local")).toBe("m:Local");
     expect(model("room", "m")).toBe("m");
   });
@@ -622,21 +742,78 @@ describe("voice.provider at the start (#356)", () => {
     expect((await startOf(voice, own)).said).toBe("started");
   });
 
+  it("`bob login` and `bob logout` take a voice provider that the operator's registry adds, so that remedy can be followed", async () => {
+    const voice = entry("room", "http://127.0.0.1:11434/v1");
+    const own = ["  name: openai", "  model: gpt-5.6-sol", "  context_window: 200000"];
+    writeAgent(voice, own);
+    applyModelScaffold(AGENT, root, registry());
+    const auth = join(root, AGENT, ".pi-agent", "auth.json");
+    const store = (stored: object) => writeFileSync(auth, JSON.stringify(stored), { mode: 0o600 });
+    store({ openai: { type: "api_key", key: "$OPENAI_API_KEY" } });
+    expect((await startOf(voice, own)).said).toContain(`with bob login ${AGENT} openai.`);
+    // The command, up to the point where it needs a terminal. It reads the operator's file itself.
+    const host = join(root, ".config", "bob");
+    mkdirSync(host, { recursive: true });
+    writeFileSync(join(host, "providers.yaml"), REGISTRY_YAML);
+    const cli = join(import.meta.dir, "../../dist/cli.js");
+    for (const [verb, ...named] of [["login", "openai"], ["logout"]] as const) {
+      let said = "";
+      try {
+        spawnNode([cli, verb, AGENT, ...named, "--agents-root", root], {
+          env: { ...process.env, HOME: root },
+        });
+      } catch (err) {
+        said = (err as SpawnError).stdout;
+      }
+      expect(said).toStartWith(`bob ${verb}: pi's /${verb} flow is interactive`);
+    }
+    // The same with a terminal, and pi replaced by what it leaves in the store.
+    const pi = (after: object): LoginDeps => ({
+      agentsRoot: root,
+      registry: registry(),
+      piBin: "pi",
+      stdinIsTTY: true,
+      stdoutIsTTY: true,
+      out: () => {},
+      err: () => {},
+      spawnFn: (() => {
+        store(after);
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit("exit", 0, null));
+        return child;
+      }) as unknown as typeof spawn,
+    });
+    const stored = { openai: { type: "api_key", key: "sk-fixture" } };
+    expect(await runLogin({ name: AGENT, provider: "openai", ...pi(stored) })).toBe(0);
+    expect((await startOf(voice, own)).said).toBe("started");
+    expect(await runLogout({ name: AGENT, ...pi({}) })).toBe(0);
+  }, 30_000);
+
   it("refuses a voice block that is not a mapping, and an unknown key in it, with the line", () => {
     const keys = "wakeName, capture, provider.";
     for (const above of [0, 2]) {
       const read = (voice: string) => () =>
         readVoiceProvider(`${"# a line\n".repeat(above)}${voice}`);
-      expect(read("voice: jarvis\n")).toThrow(
-        `bob.yaml "voice:" block, line ${above + 1}: must be a mapping with the keys ${keys}`,
-      );
-      expect(read("voice:\n  capture: false\n  bogus: 1\n")).toThrow(
-        `bob.yaml "voice:" block, line ${above + 3}: unknown key "bogus" — supported keys are ${keys}`,
-      );
+      for (const value of [" jarvis", " [capture]", " null", " ~", "\n  null"]) {
+        expect(read(`voice:${value}\n`), value).toThrow(
+          `bob.yaml "voice:" block, line ${above + 1}: must be a mapping with the keys ${keys}`,
+        );
+      }
+      for (const key of ["bogus", "provider.model", '"bogus"']) {
+        expect(read(`voice:\n  capture: false\n  ${key}: 1\n`), key).toThrow(
+          `bob.yaml "voice:" block, line ${above + 3}: unknown key "${key.replaceAll('"', "")}" — supported keys are ${keys}`,
+        );
+      }
       // `provider` has a key of the same name.
       expect(read(["voice:", ...entry("ollama"), "  model: m\n"].join("\n"))).toThrow(
         `bob.yaml "voice:" block, line ${above + 6}: unknown key "model" — supported keys are ${keys}`,
       );
+      expect(read("voice:\n  wakeName: jarvis\n  'provider': ollama\n")).toThrow(
+        `bob.yaml "voice:" block, line ${above + 3}: voice.provider: must be a mapping with name`,
+      );
+      // Nothing under `voice:` is no setting, as without the block.
+      expect(read("voice:\n")()).toBeUndefined();
+      expect(read("voice: # later\n  # wakeName: jarvis\nagent:\n  id: a\n")()).toBeUndefined();
     }
   });
 
@@ -665,7 +842,17 @@ describe("bob models writes the voice provider's model (#356)", () => {
   const scaffold = () =>
     JSON.parse(readFileSync(applyModelScaffold(AGENT, root, registry()), "utf8")).providers;
 
-  it("keeps the address of the agent's other models on the same provider, and pi reads both", async () => {
+  /** The address that pi reads for each of `ids` on ollama. */
+  const addresses = async (...ids: string[]) => {
+    const piDir = join(root, AGENT, ".pi-agent");
+    const models = await ModelRuntime.create({
+      authPath: join(piDir, "auth.json"),
+      modelsPath: join(piDir, "models.json"),
+    });
+    return ids.map((id) => models.getModel("ollama", id)?.baseUrl);
+  };
+
+  it("adds the voice model without a change to the provider's address, and pi reads both", async () => {
     writeAgent(entry("ollama", LOCAL), OLLAMA);
     const own = { baseUrl: "http://localhost:11434/v1", api: "openai-completions" };
     writeFileSync(
@@ -678,14 +865,21 @@ describe("bob models writes the voice provider's model (#356)", () => {
       { id: "own-model:local" },
       expect.objectContaining({ id: "voice-model:local", contextWindow: 65536, baseUrl: LOCAL }),
     ]);
-    const piDir = join(root, AGENT, ".pi-agent");
-    const models = await ModelRuntime.create({
-      authPath: join(piDir, "auth.json"),
-      modelsPath: join(piDir, "models.json"),
-    });
-    const address = (id: string) => models.getModel("ollama", id)?.baseUrl;
-    expect([address("own-model:local"), address("voice-model:local")]).toEqual([
-      own.baseUrl,
+    expect(await addresses("own-model:local", "voice-model:local")).toEqual([own.baseUrl, LOCAL]);
+  });
+
+  it("leaves the provider the address that the provider block gives it, which a model without one of its own takes", async () => {
+    const block = "http://127.0.0.1:1234/v1";
+    writeAgent(entry("ollama", LOCAL), [...OLLAMA, `  base_url: ${block}`]);
+    const before = { baseUrl: "http://127.0.0.1:7777/v1", models: [{ id: "third:local" }] };
+    writeFileSync(
+      join(root, AGENT, ".pi-agent", "models.json"),
+      JSON.stringify({ providers: { ollama: { ...before, api: "openai-completions" } } }),
+    );
+    expect(scaffold().ollama.baseUrl).toBe(block);
+    expect(await addresses("third:local", "own-model:local", "voice-model:local")).toEqual([
+      block,
+      block,
       LOCAL,
     ]);
   });
@@ -720,10 +914,34 @@ describe("bob models writes the voice provider's model (#356)", () => {
     expect(readFileSync(path, "utf8")).toBe(before);
   });
 
+  it("compares the provider and the model id that pi gets: the same id on two providers, and an id that differs by `:local`, are two models", async () => {
+    const elsewhere = `  base_url: http://127.0.0.2/v1`;
+    const ids = (provider: { models: { id: string }[] }) => provider.models.map(({ id }) => id);
+    writeAgent(entry("room", LOCAL, "shared:local"), [
+      "  name: ollama",
+      "  model: shared:local",
+      "  context_window: 65536",
+      elsewhere,
+    ]);
+    const two = scaffold();
+    expect([ids(two.ollama), ids(two["room-runtime"])]).toEqual([
+      ["shared:local"],
+      ["shared:local"],
+    ]);
+    writeAgent(entry("ollama", LOCAL, "shared"), [
+      "  name: ollama",
+      "  model: shared",
+      "  context_window: 65536",
+      elsewhere,
+    ]);
+    scaffold();
+    expect(await addresses("shared", "shared:local")).toEqual(["http://127.0.0.2/v1", LOCAL]);
+  });
+
   it("takes a model that the provider block names at the same address, and another model of a fallback", () => {
     writeAgent(entry("ollama", LOCAL, "own-model:local"), [...OLLAMA, `  base_url: ${LOCAL}`]);
     expect(scaffold().ollama.models).toHaveLength(1);
-    // An own provider without a base_url is at its row's address.
+    // `room` without a base_url is at its row's address.
     const room = [OLLAMA[0]?.replace("ollama", "room") ?? "", ...OLLAMA.slice(1)];
     writeAgent(entry("room", LOCAL, "own-model:local"), room);
     expect(scaffold()["room-runtime"].models).toHaveLength(1);

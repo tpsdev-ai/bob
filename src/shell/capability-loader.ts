@@ -23,6 +23,7 @@ import {
 } from "../capabilities/reachy/config.js";
 import {
   BobYamlError,
+  isEmptyBlock,
   isOwnServerModel,
   lineOf,
   lineOfKey,
@@ -206,13 +207,15 @@ export function capabilityConfigEnv(resolution: CapabilityResolution): Record<st
 const VOICE_KEYS = ["wakeName", "capture", "provider"] as const;
 
 /** The `voice:` block, {} when absent: then an error elsewhere in the file is not reported
- *  as one of this block. Read as YAML, because `provider` is a mapping, which `readBlock`
+ *  as one of this block. {} too for a `voice:` with nothing under it, for example with its
+ *  keys in comments. Read as YAML, because `provider` is a mapping, which `readBlock`
  *  refuses. Throws on a key bob does not know. */
 function readVoiceBlock(yamlText: string): Record<string, unknown> {
   if (!/^voice\s*:/m.test(yamlText)) return {};
-  const block = parseBobYamlBlock(yamlText, "voice") ?? {};
+  const block = parseBobYamlBlock(yamlText, "voice");
+  if (block === undefined || (block === null && isEmptyBlock(yamlText, "voice"))) return {};
   const supported = VOICE_KEYS.join(", ");
-  if (typeof block !== "object" || Array.isArray(block)) {
+  if (block === null || typeof block !== "object" || Array.isArray(block)) {
     const line = lineOf(yamlText, /^voice\s*:/);
     throw new BobYamlError("voice", line, `must be a mapping with the keys ${supported}.`);
   }
@@ -245,9 +248,10 @@ export function readVoiceWakeName(yamlText: string): string {
   return name as string;
 }
 
-/** bob#356: `voice.provider`, the provider that answers voice turns, in the form of one
- *  `provider.fallbacks` entry, with a model that the local server runs itself. Undefined when
- *  bob.yaml sets none. */
+/** bob#356: `voice.provider`, the provider of voice turns, in the form of one
+ *  `provider.fallbacks` entry. Throws on an entry that is not right and on a model with an
+ *  Ollama cloud tag, and gives an Ollama model `:local`. It does not check where the provider
+ *  is: the start does (`assertVoiceProvider`). Undefined when bob.yaml sets none. */
 export function readVoiceProvider(
   yamlText: string,
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,

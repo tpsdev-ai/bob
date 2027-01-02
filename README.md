@@ -1416,7 +1416,7 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
   (`isolation.test.ts`; `voice-sidecar.test.ts`; `handshake-socket.test.ts`.)
 
 **The model of a voice turn.** A voice turn runs on `voice.provider` and never falls back to the
-agent's own provider. Its session is private from its creation: it may ask only a model without a
+agent's own provider. Its session is private from its creation: it may ask only that model, without a
 key, on this machine by its literal address or at a private-network address that the host's Google
 policy lists when the session is built. bob does not know what the server at that address does with
 the text. Ollama can pass it on for some models, so bob refuses a model with the tag `cloud` or one

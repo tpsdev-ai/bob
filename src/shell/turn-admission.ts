@@ -277,7 +277,9 @@ export function createTurnAdmission(
           const abort = turn.abort;
           turn.abort = undefined;
           turn.loopBroken = true;
-          log(loopBreakMessage(agentName, toolName, args, observation.count));
+          // A voice session is private too: no other one is prompted for a voice turn.
+          const isPrivate = (source.provenance?.reasons.length ?? 0) > 0;
+          log(loopBreakMessage(agentName, toolName, args, observation.count, isPrivate));
           abort(new ToolLoopError(toolName, observation.count));
           // Ask the session to stop. The binding does not depend on the
           // answer: admitTurn releases it when the prompt settles.
