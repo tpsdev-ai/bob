@@ -28,7 +28,8 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
      For a `say` whose playbackId is valid, a capture-on connection gets
-     `playback` lines as long as it stands: `started` before the first write to the output,
+     `playback` lines as long as it stands: `started`, which the loop sends after
+     the speaker told it of the first write to come, so the sound can be first;
      then one `ended` (the output stopped and closed without an error) or
      `failed`; a line can fail then without having sounded. A `say` that is
      refused, muted or fails before `started` gets its `failed` alone. A
@@ -639,7 +640,7 @@ class Hearing:
                      which is no fault. After an open that raises no input runs, and
                      close() is not called.
       close()        the end of that; it also raises what broke the input.
-    open() and close() end the process when they cannot stop an input.
+    open() and close() end the process when they can neither stop nor dispose of an input.
 
     `fault` stays until a configure, or until look() gives another device than
     before: there was no device, or no socket file of the program when it was looked
@@ -858,7 +859,7 @@ class Changes:
     """Whether CoreAudio told of a change for which the loop has not read the device
     again. Until then no transcript begins to go out and no sound goes to the
     speech-to-text program (both look at it under `lock`), the ears get none, and no
-    input opens."""
+    input starts."""
 
     def __init__(self, waker):
         self.lock = threading.Lock()

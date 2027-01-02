@@ -19,7 +19,7 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or its health line has the code for which it does not. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or its health line says `muted: true` or has the code for which it does not. |
 | `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input, and which of them the sidecar takes (step 5). |
 | `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, up to 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone and a client asks for capture. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
