@@ -12,8 +12,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FlairHttpClient, tpsEd25519AuthHeader } from "../../../src/capabilities/flair/client.js";
 import * as reachyCapability from "../../../src/capabilities/reachy/capability.js";
+import { orgEventRecordId } from "../../../src/capabilities/reachy/capability.js";
 import { flairMemoryWriter, flairOrgEventStore } from "../../../src/capabilities/reachy/client.js";
 import reachyExtension from "../../../src/capabilities/reachy/index.js";
+import { explainMemory } from "../../../src/capabilities/reachy/query.js";
 import { runtimeEventBus } from "../../../src/shell/turn-admission.js";
 import { createBoundAdmission as createTurnAdmission } from "../../shell/bound-admission.js";
 import { type FlairDouble, startFlairDouble } from "./flair-double.js";
@@ -74,6 +76,36 @@ describe("bob#356 round 2 — reachy's Flair writes are owned by the signing age
     await client.write("without any", { metadata: "" });
     expect(Object.hasOwn(flair.memories.at(-1) ?? {}, "metadata")).toBe(false);
     expect(flair.refusals.filter((r) => r.status === 400)).toEqual([]);
+  });
+
+  it("explainMemory explains a memory read through the real client (#497)", async () => {
+    // The id of the `written` event is made before the memory is written
+    // (capability.ts: `orgEventRecordId(written)`), so the memory carries it.
+    const written = {
+      id: `evt_reachy.memory.written_${crypto.randomUUID()}`,
+      kind: "reachy.memory.written",
+      authorId: "jarvis",
+      summary: "",
+      refId: "orgevent-evt_reachy.memory.attempt_1",
+      targetIds: [],
+      createdAt: new Date(0).toISOString(),
+      nonce: crypto.randomUUID(),
+      tsMs: 0,
+    };
+    const { id } = await flairMemoryWriter(client).writePrivate({
+      content: "the fire drill is on Tuesday",
+      visibility: "private",
+      authorId: "jarvis",
+      metadata: { speakerId: "spk-1", correlationId: "c", orgEventId: orgEventRecordId(written) },
+    });
+    await flairOrgEventStore(client).write({ ...written, summary: `wrote ${id}`, targetIds: [id] });
+    const why = await explainMemory(id, {
+      getMemory: (memoryId) => client.get(memoryId),
+      store: flairOrgEventStore(client),
+    });
+    expect(why?.orgEvent.kind).toBe("reachy.memory.written");
+    expect(why?.orgEvent.targetIds).toEqual([id]);
+    expect(why?.speakerId).toBe("spk-1");
   });
 
   it("CONTROL: what the stand-in refuses changes no row, and a row goes to its owner alone", async () => {

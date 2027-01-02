@@ -71,10 +71,11 @@ class FakeMemory implements MemoryWriter {
     this.writes.push(w);
     return { id: `mem_${++this.n}` };
   }
-  metadata(id: string): { metadata?: Record<string, unknown> } | null {
+  metadata(id: string): { metadata?: string } | null {
     const i = Number(id.replace("mem_", "")) - 1;
     const w = this.writes[i];
-    return w ? { metadata: w.metadata } : null;
+    // Flair gives metadata back as the JSON text that was written, not an object.
+    return w ? { metadata: JSON.stringify(w.metadata) } : null;
   }
 }
 /** A DURABLE, id-keyed fake store: survives a "restart"; can be told to fail. */

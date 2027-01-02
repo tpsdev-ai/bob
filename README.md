@@ -1284,7 +1284,7 @@ naming its test (`test/capabilities/reachy/`):
   that reports none is accepted on readback). If the memory exists and
   its `written` audit failed — a thrown write, a mismatched id, or a null readback —
   the outcome is a linked `reachy.memory.failed` (logged) and an UNAUDITED refusal,
-  and the memory is RETAINED (bob's flair client cannot delete it); a refusal does
+  and the memory is RETAINED (bob does not delete it); a refusal does
   NOT assert that no written event targeting it exists — the query explains a memory
   when the `written` id in its metadata resolves to a `written` event whose `targetIds`
   contain that memory (an exact-id read, not a search), so a store
