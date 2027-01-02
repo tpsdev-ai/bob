@@ -1103,7 +1103,8 @@ function withJob(
   });
   const out = launchctl(["bootout", service]);
   attempt(() => {
-    if (loaded.status === 0) expect(out.status, `bootout: ${out.stderr}`).toBe(0);
+    // 36 is EINPROGRESS: the job is still ending, and the wait below sees it go.
+    if (loaded.status === 0) expect([0, 36], `bootout: ${out.stderr}`).toContain(out.status);
   });
   // launchd may still be taking the job down when bootout returns.
   let left = launchctl(["print", service]).status;
