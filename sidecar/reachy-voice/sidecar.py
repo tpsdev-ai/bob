@@ -49,9 +49,9 @@ Listening (capture on):
     on it is not checked) and a --stt-model that could be hashed;
   - an utterance goes to the socket --stt-socket, and its text comes back
     (stt.c). One at a time: one that ears.py gives while the connection for
-    another one is open is dropped and counted. An answer that was cut off but is
-    valid by itself cannot be told from a whole one. --stt-model is hashed at
-    startup, for the health line;
+    another one is open is dropped and counted. The program ends each answer with
+    a NUL byte; an answer without it was cut off and gives no text. --stt-model is
+    hashed at startup, for the health line;
   - an accepted `say`, a valid `configure`, the end of the connection and a change
     of the mute drop what was heard before, once the loop handles them. Right
     before a transcript's first byte the loop looks whether a command waits to be
@@ -163,7 +163,7 @@ WAKE_PHRASE = "jarvis"  # bob's name for what ears.py's model hears
 MAX_BLOCK_BYTES = 48000
 MAX_BLOCKS = 100  # blocks that wait for the loop; 2.0 s at 20 ms each
 STT_DEADLINE_S = 5  # for one utterance: connect, send, read
-MAX_ANSWER_BYTES = 4096  # as stt.c; no more characters than bob's schema takes
+MAX_ANSWER_BYTES = 4096  # as stt.c, without the NUL; no more characters than bob's schema takes
 
 DEVICE_UNAVAILABLE = "VOICE_DEVICE_UNAVAILABLE"
 MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
@@ -527,7 +527,7 @@ class Transcription:
         self.sending = True
         self._sound = sound
         self._sent = 0
-        self._answer = bytearray(MAX_ANSWER_BYTES + 1)  # one more, to notice it
+        self._answer = bytearray(MAX_ANSWER_BYTES + 2)  # the NUL, and one more to notice it
         self._length = 0
         self.conn = None
         try:
@@ -557,13 +557,15 @@ class Transcription:
         except OSError:
             raise NoText("stt_broken") from None
         self._length += got
-        if self._length > MAX_ANSWER_BYTES:
+        if self._length > MAX_ANSWER_BYTES + 1:
             raise NoText("stt_answer_too_long")
         if got:
             return None
+        if self._length == 0 or self._answer[self._length - 1] != 0:
+            raise NoText("stt_cut_off")
         try:
             with memoryview(self._answer) as answer:
-                text = one_line(str(answer[: self._length], "utf-8"))
+                text = one_line(str(answer[: self._length - 1], "utf-8"))
         except UnicodeDecodeError:
             raise NoText("stt_not_utf8") from None
         if not text:
@@ -591,8 +593,8 @@ class Hearing:
     or no connection to it could be made. A --stt-model that could not be hashed at
     startup gives it again at each configure with capture on: that needs a restart.
     What goes wrong on a connection that was made ends with its utterance: an error
-    of the connection, an answer that is empty, too long or not UTF-8, and the time
-    limit."""
+    of the connection, an answer that is cut off, empty, too long or not UTF-8, and
+    the time limit."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
         self._microphone = microphone

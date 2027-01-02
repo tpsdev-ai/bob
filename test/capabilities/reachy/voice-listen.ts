@@ -333,8 +333,14 @@ export async function until<T>(get: () => T | Promise<T>, what: string, ms = 20_
 }
 
 /** What the speech-to-text server does with a connection: an answer after the
- *  whole sound, `wait` for the test's reply(), `hang up`, or `deaf` (reads nothing). */
-export type Manner = { answer: string | Buffer } | "wait" | "hang up" | "deaf";
+ *  whole sound, the same without the NUL that ends it (`cut`), `wait` for the
+ *  test's reply(), `hang up`, or `deaf` (reads nothing). */
+export type Manner =
+  | { answer: string | Buffer }
+  | { cut: string | Buffer }
+  | "wait"
+  | "hang up"
+  | "deaf";
 
 /** One connection that it got. */
 export class Utterance {
@@ -354,9 +360,11 @@ export class Utterance {
   get sound(): Buffer {
     return Buffer.concat(this.parts);
   }
-  /** Resolves when the text was handed over, or could not be: the sidecar may have hung up. */
-  reply(text: string | Buffer): Promise<void> {
-    return new Promise((done) => this.conn.end(text, () => done()));
+  /** Gives the text and the NUL that ends it. Resolves when it was handed over, or
+   *  could not be: the sidecar may have hung up. */
+  reply(text: string | Buffer, end = "\0"): Promise<void> {
+    const answer = Buffer.concat([Buffer.from(text), Buffer.from(end)]);
+    return new Promise((done) => this.conn.end(answer, () => done()));
   }
 }
 
@@ -371,7 +379,10 @@ async function program(path: string, first: Manner) {
     else if (manner === "deaf") conn.pause();
     else {
       conn.resume();
-      if (manner !== "wait") conn.on("end", () => void utterance.reply(manner.answer));
+      if (manner !== "wait") {
+        const [text, end] = "cut" in manner ? [manner.cut, ""] : [manner.answer, "\0"];
+        conn.on("end", () => void utterance.reply(text, end));
+      }
     }
   });
   servers.push(server);

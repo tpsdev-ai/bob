@@ -141,6 +141,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
       expect(result.status).toBe(CODE.ok);
       expect(result.text).toMatch(/weather/i);
       expect(result.text).toMatch(/berlin/i);
+      expect(result.text.indexOf("\0")).toBe(result.text.length - 1);
       expect(result.stderr).toBe("");
     },
     PROOF_TIMEOUT,
@@ -202,7 +203,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
   // stdout is a datagram socket, where each write() arrives as one message; then
   // a pipe whose reader has gone.
   it(
-    "writes the text with one write, and ends with its own code when nobody reads it",
+    "writes the text and its NUL with one write, and ends with its own code when nobody reads it",
     () => {
       const sound = join(scratch, "sentence.pcm");
       writeFileSync(sound, sentence());
@@ -231,6 +232,7 @@ print(json.dumps({"first": first.returncode, "messages": messages, "second": sec
       expect(seen.first).toBe(CODE.ok);
       expect(seen.messages).toHaveLength(1);
       expect(seen.messages[0]).toMatch(/weather.*berlin/i);
+      expect(seen.messages[0].endsWith("\0")).toBe(true);
       expect(seen.second).toBe(CODE.write);
     },
     PROOF_TIMEOUT,
@@ -310,7 +312,7 @@ const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
 // "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit",
-// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes 19.
+// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes all, but not the NUL.
 const HARNESS = `#define _DARWIN_C_SOURCE
 #include <pthread.h>
 #include <signal.h>
@@ -539,10 +541,10 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     });
   });
 
-  it("writes a text of 4,096 bytes and refuses one of 4,097 without writing any of it", () => {
+  it("writes a text of 4,096 bytes and a NUL, and refuses a text of 4,097 without writing any of it", () => {
     const most = standIn("4096");
     expect(most.status).toBe(CODE.ok);
-    expect(most.text).toBe(`${"a".repeat(4095)}b`);
+    expect(most.text).toBe(`${"a".repeat(4095)}b\0`);
     const more = standIn("4097");
     expect(more.status).toBe(CODE.textLong);
     expect(more.text).toBe("");
@@ -550,12 +552,12 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
 
   it("ends with the code for a failed write when stdout takes all but the last byte, and does not write again", () => {
     const short = standIn("short");
-    expect(short).toMatchObject({ status: CODE.write, text: "a".repeat(19) });
+    expect(short).toMatchObject({ status: CODE.write, text: `${"a".repeat(19)}b` });
     expect(short.report.writes).toBe(1);
   });
 
-  it("writes nothing and ends well when whisper.cpp finds no text", () => {
-    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "" });
+  it("writes only the NUL and ends well when whisper.cpp finds no text", () => {
+    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "\0" });
   });
 
   it("ends with the code of the step that failed", () => {

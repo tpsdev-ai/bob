@@ -144,12 +144,13 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     }
   });
 
-  it.concurrent("an answer that is empty, too long or not UTF-8, a connection that reports an error, and an utterance without an end 15 s after the wake word are counted each under its name; no line goes out, and the next one has its text", async () => {
+  it.concurrent("an answer that is cut off, empty, too long or not UTF-8, a connection that reports an error, and an utterance without an end 15 s after the wake word are counted each under its name; no line goes out, and the next one has its text", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
     const counted = (name: string) => `reachy-voice: ears.${name} count=1\n`;
     for (const [manner, name] of [
+      [{ cut: "turn the heating on" }, "stt_cut_off"],
       [{ answer: "" }, "stt_empty"],
       [{ answer: "x".repeat(4097) }, "stt_answer_too_long"],
       [{ answer: Buffer.from([0x68, 0xff, 0x69]) }, "stt_not_utf8"],
@@ -163,10 +164,13 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     sc.stt.manner = { answer: " \n\u0007 " };
     await sc.run("say_aloud()");
     await until(() => sc.log().includes("ears.stt_empty count=2"), "the second empty one");
+    sc.stt.manner = { cut: "" };
+    await sc.run("say_aloud()");
+    await until(() => sc.log().includes("ears.stt_cut_off count=2"), "the one without any answer");
     // 15 s behind the wake word: ears.py drops it.
     await sc.run("say_aloud(15.5, end=False)");
     await until(() => sc.log().includes(counted("utterances_too_long")), "the long one");
-    expect(sc.stt.got.length).toBe(5);
+    expect(sc.stt.got.length).toBe(7);
     sc.stt.manner = { answer: "stop" };
     await sc.run("say_aloud()");
     expect(await b.take(1)).toEqual(["text: stop"]);
