@@ -33,6 +33,11 @@ function observe(path: unknown): void {
   observedModes.push(realStatSync(path).mode & 0o777);
 }
 
+function opensForReading(flags: unknown): boolean {
+  if (typeof flags !== "number") return flags === undefined || flags === "r";
+  return (flags & (realFs.constants.O_WRONLY | realFs.constants.O_RDWR)) === 0;
+}
+
 mock.module("node:fs", () => ({
   ...realFs,
   openSync: (...args: unknown[]) => {
@@ -44,7 +49,8 @@ mock.module("node:fs", () => ({
         expect(args[2]).toBe(0o600);
       }
     }
-    observe(args[0]);
+    // A read of the old file, which may be 0644, is not what these cases check.
+    if (!opensForReading(args[1])) observe(args[0]);
     return fd;
   },
   writeFileSync: (...args: unknown[]) => {

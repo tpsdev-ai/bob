@@ -1,0 +1,1 @@
+- **A named pipe in place of `.pi-agent/models.json` or `.pi-agent/auth.json` no longer stops bob (#674).** A start of the agent, `bob onboard --force`, `bob models`, `bob login` and `bob logout` refuse it and name the file.

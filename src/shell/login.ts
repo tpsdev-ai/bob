@@ -22,7 +22,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,9 @@ import { PROVIDER_LOGIN_STORE } from "./confined-read.js";
 import { parsePiConfigValueReference } from "./pi-config-value.js";
 import { agentDirFor } from "./position-runtime.js";
 import type { ProviderRegistry } from "./provider-registry.js";
+import { readRegularFile } from "./regular-file.js";
 import { resolveRunConfig } from "./run.js";
+import { assertPiFilesRegular } from "./session.js";
 import { sessionFolder } from "./session-folder.js";
 
 // The SCOPE of the `bob doctor` subscription check — a policy choice, not a
@@ -224,19 +226,19 @@ function stripBom(text: string): string {
 
 // Read and conservatively validate the agent's auth store. Absence is decided by
 // the READ itself, not by a separate existence probe: only ENOENT (no file) is
-// "none" — every other read error (EACCES, EISDIR, …) is a REASON, never "no
+// "none" — every other read error (EACCES, a folder in its place, …) is a REASON, never "no
 // credential", so an unreadable store cannot be mistaken for an absent one. A
 // failed parse, or any entry bob's validation rule refuses, is a REASON too.
 function readAuthStore(piAgentDir: string): AuthStoreRead {
   const path = join(piAgentDir, PROVIDER_LOGIN_STORE);
   let raw: string;
   try {
-    raw = readFileSync(path, "utf8");
+    raw = readRegularFile(path, "not a regular file");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ok: true, entries: {} };
     return {
       ok: false,
-      reason: `cannot read ${path} (${(err as NodeJS.ErrnoException).code ?? String(err)})`,
+      reason: `cannot read ${path} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})`,
     };
   }
   let parsed: unknown;
@@ -426,6 +428,7 @@ function runPi(input: {
   spawnFn: typeof spawn;
 }): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   const piAgentDir = resolve(input.piAgentDir);
+  assertPiFilesRegular(piAgentDir);
   sessionFolder(piAgentDir);
   const child = input.spawnFn(input.piBin, [], {
     cwd: input.cwd,
