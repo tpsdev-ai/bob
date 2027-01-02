@@ -867,14 +867,11 @@ Before bob may accept `voice.capture: true`, one person checks the listening
 sidecar on the real speakerphone once: the ears start listening, the wake name
 is heard with the question, also after a pause, a minute of talk without the
 name gives no transcript that holds it, the device's own speech does not come
-back as a transcript, and the mute button and the cable are reported. The
-command asks for capture and needs a sidecar that can listen: the sidecar as it
-is shipped today fails `listening`. The question steps count the words after the
-name; the command does not know whether they were the question, or how long the
-pause was: the person does that. The transcripts are shown only on a terminal,
-and the command makes no file with them. **Stop bob's reachy capability first**:
-the sidecar serves one
-connection at a time. From a built checkout:
+back as a transcript, and the mute button and the cable are reported. **The
+command only shows what the sidecar reports; the person judges it with the
+table below.** The transcripts are shown only on a terminal, and the command
+makes no file with them. **Stop bob's reachy capability first**: the sidecar
+serves one connection at a time. From a built checkout:
 
 ```sh
 export PATH=/path/to/bun:$PATH     # only to build
@@ -884,9 +881,38 @@ node scripts/reachy-listening-test.mjs --socket "$SOCKET" --wake-name "$NAME" \
   --stt-model-sha256 "$STT_SHA256"
 ```
 
-`--only mute,cable` adds the named steps after the listening step, which always
-runs; Enter alone skips the step that runs. The command exits 0 only when every
-step that was asked for is `ok`.
+The five values come from what the earlier steps installed:
+
+- `SOCKET` and `NAME`: `reachy.socket` and `voice.wakeName` in the agent's
+  `bob.yaml`, step 6.
+- `SIDECAR_VERSION`: `reachy.sidecarVersion` in that file, which must equal
+  `SIDECAR_VERSION` in `sidecar/reachy-voice/sidecar.py`.
+- `WAKE_SHA256`: the line for `pymicro_wakeword/models/hey_jarvis.tflite` in
+  `sidecar/reachy-voice/wakeword.sha256`, whose files step 3 installs.
+- `STT_SHA256`: `SILERO_SHA256` in step 3; the installed file's sha256, read back
+  with `shasum -a 256 $PIPER_DIR/models/silero_vad.onnx`.
+
+`--only mute,cable` runs the named exercises; Enter alone ends the exercise that
+runs. Each line from the sidecar is printed once, when it arrives, with the
+seconds since the command started. Press Enter when the text says to, and judge
+each exercise by this table:
+
+| Exercise | Passes when |
+| --- | --- |
+| before the first one | the last `ears:` line is `listening`, without `muted` and without `refused by bob` |
+| `phrase` | at least 4 of 5 questions are shown after the name as they were said |
+| `pause` | the name, two seconds of silence, the question: at least 2 of 3 |
+| `talk` | a minute of talk without the name: no transcript with the name |
+| `playback`, `long-line` | `started` and `ended` come, and no `heard:` from the start of the sound until ten seconds after `ended` |
+| `mute` | after the first press `muted`, after the second `listening` without `muted` |
+| `cable` | pulled out: `error VOICE_DEVICE_UNAVAILABLE`; back in: `listening` |
+
+Any `ears: error` outside `cable` fails the exercise it came in. After the last
+Enter the command prints `all exercises were run; compare with the table in the
+RUNBOOK` and exits 0; exit 0 says only that the exercises were run. The sidecar
+as it is shipped today reports its ears as off, so the first health line says
+`ears: off` with `refused by bob`, and the first exercise cannot pass; bob still
+accepts only `voice.capture: false`.
 
 ## The speech-to-text program (nothing uses it yet)
 
