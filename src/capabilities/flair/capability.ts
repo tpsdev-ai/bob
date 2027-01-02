@@ -19,6 +19,7 @@ import {
   memoryFrom,
   memorySourceField,
 } from "../../shell/memory-source.js";
+import { ROOMS, roomOf } from "../../shell/rooms.js";
 import { heldBack, memoryUse } from "../../shell/trail/tell.js";
 import type { Durability, FlairClient, FlairMemory, FlairSearchHit } from "./client.js";
 
@@ -207,24 +208,9 @@ function assertListArguments(args: {
 }
 
 // bob#600: why the running turn may not share a memory, or undefined when it may.
-// Only the kinds named here may share; everything else, an unknown origin
-// included, may not.
-function shareRefusal(origin: MemoryPath | undefined): string | undefined {
-  switch (origin?.kind) {
-    case "run":
-    case "cron":
-      return undefined;
-    case "discord":
-      return origin.guildId !== undefined
-        ? undefined
-        : "this turn came from a Discord message outside a server (a direct message)";
-    case "mail":
-      return "this turn came from a mail";
-    case "voice":
-      return "this turn came from the microphone";
-    default:
-      return "bob cannot tell where this turn came from";
-  }
+// bob#613: the room decides, in one table (rooms.ts); an unknown origin may not.
+export function shareRefusal(origin: MemoryPath | undefined): string | undefined {
+  return ROOMS[roomOf(origin)].shareRefusal;
 }
 
 // pi turns "true" and 1 into true before `execute`. Sharing needs the boolean itself, so

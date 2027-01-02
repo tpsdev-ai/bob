@@ -1001,7 +1001,14 @@ describe("what a scheduled job is sent (#234)", () => {
     expect(job?.tools).toBe(channel?.tools as string);
     expect(job?.system).toContain("You are Testbot.");
     expect(job?.system).toContain("a duty");
-    expect(job?.system).toBe(channel?.system as string);
+    // bob#613: the channel session is told where it is, in the first line of its contract; the
+    // job's contract is the same text without that sentence.
+    const channelSystem = channel?.system as string;
+    const told =
+      "You are in a Discord server channel or thread. Everybody who can read it reads your answers, not only the person who writes to you.";
+    expect(channelSystem).toContain(told);
+    // `system` is the JSON the request carried, so the sentence ends with an escaped newline.
+    expect(job?.system).toBe(channelSystem.replace(`${told}\\n`, ""));
   }, 30_000);
 
   it("the running agent's model, `--model` included, and on a fallback that provider's", async () => {

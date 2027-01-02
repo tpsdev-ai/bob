@@ -7,6 +7,7 @@
 // turn's origin; the record of a pull request passes `run`, and reachy passes `voice`. No tool
 // argument, prompt or replaced row is read.
 
+import { ROOMS, roomOf } from "./rooms.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
 export type MemoryVia = "channel" | "dm" | "mail" | "job" | "run" | "voice";
@@ -34,23 +35,28 @@ export type MemoryPath = TurnOrigin | { readonly kind: "mail" | "launch" | "voic
  * `discord.ownerUserId` names (bob#609). Everybody else is `unknown`.
  */
 export function memorySource(path: MemoryPath | undefined): MemorySource {
+  const room = ROOMS[roomOf(path)];
+  return {
+    v: 1,
+    ...(room.via !== undefined ? { via: room.via } : {}),
+    author: memoryAuthor(path),
+    label: room.label,
+  };
+}
+
+/** Who wrote the memory, as far as bob knows: `self` for a job and a run (and the record of a
+ *  launch), the owner when `discord.ownerUserId` says so, `unknown` otherwise. The room does
+ *  not decide this; the message does. */
+function memoryAuthor(path: MemoryPath | undefined): MemoryAuthor {
   switch (path?.kind) {
     case "run":
     case "launch": // bob#609
-      return { v: 1, via: "run", author: "self", label: "office" };
     case "cron":
-      return { v: 1, via: "job", author: "self", label: "office" };
-    case "discord": {
-      // Without a server id the message is a direct one (turn-origin.ts).
-      const via = path.guildId !== undefined ? "channel" : "dm";
-      return { v: 1, via, author: path.owner === true ? "owner" : "unknown", label: "office" };
-    }
-    case "mail":
-      return { v: 1, via: "mail", author: "unknown", label: "office" };
-    case "voice":
-      return { v: 1, via: "voice", author: "unknown", label: "private" };
+      return "self";
+    case "discord":
+      return path.owner === true ? "owner" : "unknown";
     default:
-      return { v: 1, author: "unknown", label: "private" };
+      return "unknown";
   }
 }
 
