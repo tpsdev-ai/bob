@@ -1352,3 +1352,205 @@ describe("bob#356 — the command as a process", () => {
     expect(text.trim().split("\n").pop()).toBe("interrupted");
   }, 20_000);
 });
+
+describe("bob#356 — what the steps already decide", () => {
+  it("keeps bob's talk limit", () => {
+    expect(DEFAULT_LIMITS.talk).toBe(60_000);
+  });
+
+  it("passes phrase with four of five and pause with two of three", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["phrase", "pause"],
+      limits: { phrase: 40, pause: 40 },
+      onOut: (text) => {
+        if (text.startsWith("Say: ")) {
+          const attempt = /\((\d+)\/(\d+)\)/.exec(text);
+          const [i, of] = [Number(attempt?.[1]), Number(attempt?.[2])];
+          // phrase: the first four; pause: the first two.
+          if ((of === 5 && i <= 4) || (of === 3 && i <= 2)) {
+            setTimeout(() => stub.write(transcript("Hey jarvis, what time is it?")), 1);
+          }
+        }
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "phrase", result: "ok", note: "after-name 4/5" });
+    expect(result.rows[3]).toMatchObject({ step: "pause", result: "ok", note: "after-name 2/3" });
+    expect(result.exit).toBe(0);
+  });
+
+  it("fails talk when the name comes alone", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["talk"],
+      limits: { talk: 120 },
+      onOut: (text) => {
+        if (text.startsWith("Talk for")) {
+          setTimeout(() => stub.write(transcript("Hey jarvis.")), 1);
+        }
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "talk", result: "failed" });
+    expect(result.rows[2].reason).toBe("1 of the transcripts had the name");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails mute while the button is still muted", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["mute"],
+      limits: { mute: 80 },
+      onOut: (text) => {
+        if (text.startsWith("Press the mute")) {
+          setTimeout(() => stub.write(healthLine({ muted: true })), 1);
+        }
+        if (text === "Press it again.") {
+          setTimeout(() => stub.write(healthLine({ muted: true })), 1);
+        }
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "mute", result: "failed" });
+    expect(result.rows[2].reason).toBe("no unmuted, listening line within 80 ms");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails cable when the device does not come back", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["cable"],
+      limits: { cable: 80 },
+      onOut: (text) => {
+        if (text === "Pull out the cable.") {
+          setTimeout(
+            () =>
+              stub.write(
+                healthLine({
+                  ears: {
+                    state: "error",
+                    code: "VOICE_DEVICE_UNAVAILABLE",
+                    sttModelHash: TEST_STT_PIN,
+                  },
+                }),
+              ),
+            1,
+          );
+        }
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "cable", result: "failed" });
+    expect(result.rows[2].reason).toBe(
+      "no listening line within 80 ms after the cable went back",
+    );
+    expect(result.exit).toBe(1);
+  });
+});
+
+describe("bob#356 — the playback reports", () => {
+  it("sends both texts, and takes only its own id", async () => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      const id = (cmd.args as Record<string, unknown>).playbackId as string;
+      // A report for another playback does nothing.
+      setTimeout(
+        () => stub.write(playback("play_00000000-0000-4000-8000-000000000000", "failed")),
+        1,
+      );
+      setTimeout(() => stub.write(playback(id, "started")), 5);
+      setTimeout(() => stub.write(playback(id, "ended")), 30);
+    });
+    const result = await runListening(stub, { only: ["playback", "long-line"] });
+    expect(result.exit).toBe(0);
+    const says = stub.commands.filter((cmd) => cmd.command === "say");
+    expect(says.map((cmd) => (cmd.args as Record<string, unknown>).text)).toEqual([
+      playbackSentence("jarvis"),
+      LONG_LINE,
+    ]);
+    const ids = says.map((cmd) => (cmd.args as Record<string, unknown>).playbackId);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(ids.every((id) => typeof id === "string" && id.startsWith("play_"))).toBe(true);
+  });
+
+  it.each([
+    ["ended", "the playback ended before it started"],
+    ["failed", "the playback failed before it started"],
+    ["cancelled", "the playback cancelled before it started"],
+  ])("fails when the playback reports %s first", async (phase, reason) => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      const id = (cmd.args as Record<string, unknown>).playbackId as string;
+      setTimeout(() => stub.write(playback(id, phase)), 5);
+    });
+    const result = await runListening(stub, { only: ["playback"], limits: { say: 200 } });
+    expect(result.rows[2]).toMatchObject({ step: "playback", result: "failed" });
+    expect(result.rows[2].reason).toBe(reason);
+    expect(result.exit).toBe(1);
+  });
+
+  it.each([
+    ["failed", "the playback failed"],
+    ["cancelled", "the playback cancelled"],
+  ])("fails when the playback reports %s after started", async (phase, reason) => {
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      const id = (cmd.args as Record<string, unknown>).playbackId as string;
+      setTimeout(() => stub.write(playback(id, "started")), 5);
+      setTimeout(() => stub.write(playback(id, phase)), 20);
+    });
+    const result = await runListening(stub, { only: ["playback"], limits: { ended: 300 } });
+    expect(result.rows[2]).toMatchObject({ step: "playback", result: "failed" });
+    expect(result.rows[2].reason).toBe(reason);
+    expect(result.exit).toBe(1);
+  });
+
+  it.each([
+    [0, 0],
+    [1, 1],
+  ])("uses the calculated limit for ended, %d ms past it", async (after, expected) => {
+    const clock = { t: 1_000 };
+    let printedLimit = 0;
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      const id = (cmd.args as Record<string, unknown>).playbackId as string;
+      setTimeout(() => stub.write(playback(id, "started")), 5);
+      setTimeout(() => {
+        const say = stub.commands.find((cmd) => cmd.command === "say") as Record<string, unknown>;
+        expect((say.args as Record<string, unknown>).text).toBe(playbackSentence("jarvis"));
+      }, 10);
+    });
+    const result = await runListening(stub, {
+      only: ["playback"],
+      now: () => clock.t,
+      onOut: (text) => {
+        const printed = /it has (\d+) ms to end/.exec(text);
+        if (!printed) return;
+        const limit = Number(printed[1]);
+        printedLimit = limit;
+        const id = (stub.commands.find((cmd) => cmd.command === "say")?.args as Record<
+          string,
+          unknown
+        >).playbackId as string;
+        clock.t = 1_000 + limit + after;
+        stub.write(playback(id, "ended"));
+      },
+    });
+    expect(result.rows[2].result).toBe(expected === 0 ? "ok" : "failed");
+    if (expected !== 0) expect(result.rows[2].reason).toBe(`no ended within ${printedLimit} ms`);
+    expect(result.exit).toBe(expected === 0 ? 0 : 1);
+  });
+});
