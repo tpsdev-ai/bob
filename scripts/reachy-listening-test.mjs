@@ -34,11 +34,18 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const key = names[flag];
-    if (!key || i + 1 >= argv.length) throw new Error(`unknown argument: ${flag}`);
+    if (!key) throw new Error(`unknown argument: ${flag}`);
+    if (i + 1 >= argv.length) throw new Error(`${flag} needs a value`);
     const value = argv[i + 1];
     i += 1;
-    if (key === "only") out.only = value.split(",").filter((name) => name !== "");
-    else out[key] = value;
+    if (out[key] !== undefined) throw new Error(`${flag} is given twice`);
+    if (key === "only") {
+      const steps = value.split(",").filter((name) => name !== "");
+      if (steps.length === 0) throw new Error("--only names no step");
+      out.only = steps;
+    } else {
+      out[key] = value;
+    }
   }
   for (const key of ["socket", "wakeName", "version", "wakeModelSha256", "sttModelSha256"]) {
     if (!out[key])
@@ -60,7 +67,7 @@ try {
 }
 
 process.on("SIGINT", () => {
-  write("interrupted: the connection is closed");
+  write("interrupted");
   process.exit(130);
 });
 

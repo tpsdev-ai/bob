@@ -1184,3 +1184,171 @@ describe("bob#356 — the words of a transcript only on a terminal", () => {
     expect(bannerText).not.toContain("\u001b");
   });
 });
+
+/** Run the command as a process, with each line of its output handed to
+ *  `onLine` as it arrives. */
+async function drive(
+  stub: Stub,
+  args: string[],
+  onLine: (text: string) => void = () => {},
+  stdin: "ignore" | { text: string; afterMs: number } = "ignore",
+): Promise<{ code: number; sentinel: number; text: string; lines: string[] }> {
+  const proc = Bun.spawn(["node", COMMAND, ...baseArgs(stub.path), ...args], {
+    stdin: stdin === "ignore" ? "ignore" : "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (stdin !== "ignore") {
+    const { text, afterMs } = stdin;
+    setTimeout(() => {
+      proc.stdin.write(text);
+      proc.stdin.flush();
+    }, afterMs);
+  }
+  const lines: string[] = [];
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const reader = proc.stdout.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value);
+    let at = buffer.indexOf("\n");
+    while (at >= 0) {
+      const text = buffer.slice(0, at);
+      buffer = buffer.slice(at + 1);
+      lines.push(text);
+      onLine(text);
+      at = buffer.indexOf("\n");
+    }
+  }
+  const code = await proc.exited;
+  const stderr = await new Response(proc.stderr).text();
+  return { code, sentinel: 0, text: `${lines.join("\n")}\n${stderr}`, lines };
+}
+
+/** The steps of the table the command printed. */
+const tableSteps = (lines: string[]) => {
+  const at = lines.indexOf("--- steps ---");
+  return lines
+    .slice(at + 1)
+    .filter((line) => !line.startsWith("exit:"))
+    .map((line) => line.split(/\s+/)[0]);
+};
+
+describe("bob#356 — the command as a process", () => {
+  it("asks for capture on, with its own generation", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      const args = cmd.args as Record<string, unknown>;
+      s.write(healthLine({ generation: args.generation }));
+    });
+    const result = await drive(stub, ["--only", "listening"]);
+    expect(result.code).toBe(0);
+    expect(stub.commands[0]).toMatchObject({
+      command: "configure",
+      args: { capture: true, profile: "voice", wakeName: "jarvis" },
+    });
+    expect(typeof (stub.commands[0].args as Record<string, unknown>).generation).toBe("number");
+  }, 20_000);
+
+  it("exits 1 when a step fails", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine({ version: "other" }));
+    });
+    const result = await drive(stub, ["--only", "listening"]);
+    expect(result.code).toBe(1);
+    expect(result.lines[result.lines.indexOf("--- steps ---") + 1]).toContain("handshake");
+    expect(result.text).toContain("exit: a step did not pass");
+  }, 20_000);
+
+  it("skips the step that runs when the person presses Enter", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      s.write(
+        healthLine({
+          ears: { state: "error", code: "VOICE_CAPTURE_INCONCLUSIVE", sttModelHash: TEST_STT_PIN },
+        }),
+      );
+    });
+    const result = await drive(stub, ["--only", "listening"], () => {}, {
+      text: "\n",
+      afterMs: 300,
+    });
+    expect(result.code).toBe(1);
+    expect(result.text).toContain("listening  skipped");
+  }, 20_000);
+
+  it("runs the listening step before mute and cable, and nothing else", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      const args = cmd.args as Record<string, unknown>;
+      s.write(healthLine({ generation: args.generation }));
+    });
+    // The generation is the one the command sent, read when the line is made.
+    const line = (over: Record<string, unknown> = {}) =>
+      healthLine({
+        generation: (stub.commands[0]?.args as Record<string, unknown>)?.generation,
+        ...over,
+      });
+    const result = await drive(stub, ["--only", "mute,cable"], (text) => {
+      if (text.startsWith("Press the mute")) {
+        setTimeout(() => stub.write(line({ muted: true })), 5);
+      }
+      if (text === "Press it again.") setTimeout(() => stub.write(line()), 5);
+      if (text === "Pull out the cable.") {
+        setTimeout(
+          () =>
+            stub.write(
+              line({
+                ears: {
+                  state: "error",
+                  code: "VOICE_DEVICE_UNAVAILABLE",
+                  sttModelHash: TEST_STT_PIN,
+                },
+              }),
+            ),
+          5,
+        );
+      }
+      if (text === "Plug it in again.") setTimeout(() => stub.write(line()), 5);
+    });
+    expect(result.code).toBe(0);
+    expect(tableSteps(result.lines)).toEqual(["handshake", "listening", "mute", "cable"]);
+  }, 20_000);
+
+  it.each([
+    [["--only", ""], "names no step"],
+    [["--socket", "again.sock"], "is given twice"],
+    [["--socket"], "needs a value"],
+  ])("refuses %j with exit 2", async (args, words) => {
+    const stub = await startStub(() => {});
+    const result = await drive(stub, args);
+    expect(result.code).toBe(2);
+    expect(result.text).toContain(words);
+    expect(stub.connections()).toBe(0);
+  }, 20_000);
+
+  it("says interrupted on Ctrl-C", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      const args = cmd.args as Record<string, unknown>;
+      s.write(
+        healthLine({
+          generation: args.generation,
+          ears: { state: "error", code: "VOICE_CAPTURE_INCONCLUSIVE", sttModelHash: TEST_STT_PIN },
+        }),
+      );
+    });
+    const proc = Bun.spawn(["node", COMMAND, ...baseArgs(stub.path), "--only", "listening"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    setTimeout(() => proc.kill("SIGINT"), 400);
+    const code = await proc.exited;
+    const text = await new Response(proc.stdout).text();
+    expect(code).toBe(130);
+    expect(text.trim().split("\n").pop()).toBe("interrupted");
+  }, 20_000);
+});
