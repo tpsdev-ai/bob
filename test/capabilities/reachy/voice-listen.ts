@@ -179,7 +179,7 @@ class Microphone:
     def close(self):
         self.did("close")
     def hear(self, data, take=-1, hurry=False):
-        """Hands over 48-kHz sound in blocks of 20 ms, as the audio library would."""
+        """Hands over 48-kHz sound in blocks of 20 ms; the last one can be shorter."""
         for at in range(0, len(data), 1920):
             while not hurry and waiting() > 50:
                 time.sleep(0.001)
@@ -209,7 +209,8 @@ class Hears:
         pass
 
 def speech(seconds=0.2, hit=True, end=True):
-    """16-kHz samples: 20 ms, the wake word, and the end in the last 10 ms."""
+    """16-kHz samples; with \`hit\` the wake word after 20 ms, with \`end\` the end of
+    speech in the last 10 ms."""
     samples = array.array("h", (random.randrange(1, 30000) for _ in range(int(16000 * seconds))))
     if hit:
         samples[330] = HIT
@@ -221,7 +222,8 @@ def at_48k(samples):
     return array.array("h", (s for s in samples for _ in range(3))).tobytes()
 
 def say_aloud(seconds=0.2, **marks):
-    """One utterance into the microphone; the sha256 of what the ears must give."""
+    """Such samples into the microphone; their sha256, which is the utterance's when
+    they have both marks."""
     samples = speech(seconds, **marks)
     microphone.hear(at_48k(samples))
     return sidecar.hashlib.sha256(samples.tobytes()).hexdigest()
@@ -296,6 +298,8 @@ sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watche
 if options.get("ears") != "real":
     sidecar.bytearray = Recorded
     sidecar.load_ears = load_ears
+loads, loading = [], sidecar.load_ears  # one entry for each time the ears are loaded
+sidecar.load_ears = lambda install: loads.append(install) or loading(install)
 threading.Thread(target=control, daemon=True).start()
 threading.Timer(120, os._exit, (1,)).start()  # whatever hangs, this ends
 sidecar.main(sys.argv[3:], microphone)
@@ -413,7 +417,8 @@ export interface Options {
   /** `mismatch`: the wake word model is another; `real`: ears.py with its packages. */
   ears?: "mismatch" | "real";
   microphone?: boolean;
-  noSocket?: boolean;
+  /** The file in the test's folder that --stt-socket names, if not the server's socket. */
+  socket?: string;
   noModel?: boolean;
   lane?: string;
 }
@@ -438,7 +443,7 @@ export async function start(options: Options = {}) {
     ...["--piper", options.lane === undefined ? at("tts/piper") : join(options.lane, "piper")],
     ...["--piper-model", voice, "--piper-model-sha256", sha256(readFileSync(voice))],
     ...["--device-mute", options.mute ?? "absent"],
-    ...["--stt-socket", at(options.noSocket ? "none.sock" : "stt.sock")],
+    ...["--stt-socket", at(options.socket ?? "stt.sock")],
     ...["--stt-model", options.stt?.model ?? at(options.noModel ? "none.bin" : "stt.bin")],
   ];
   const given = JSON.stringify({ ...options, fixtures: FIXTURES });
@@ -496,13 +501,13 @@ export async function connect(
   });
   const send = (command: string, args: Record<string, unknown> = {}) =>
     new Promise<void>((done) => conn.write(`${JSON.stringify({ command, args })}\n`, () => done()));
-  const configure = (next: number) =>
+  const configure = (next: number, asks = capture) =>
     send("configure", {
       protocol: "reachy-voice/2",
       profile: "voice",
       wakeName: "jarvis",
       generation: next,
-      capture,
+      capture: asks,
     });
   /** Gives the line's playback id. */
   const say = async (text: string) => {

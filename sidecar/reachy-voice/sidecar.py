@@ -49,8 +49,9 @@ Listening (capture on):
     on it is not checked) and a --stt-model that could be hashed;
   - an utterance goes to the socket --stt-socket, and its text comes back
     (stt.c). One at a time: one that ears.py gives while the connection for
-    another one is open is dropped and counted. --stt-model is hashed at startup,
-    for the health line;
+    another one is open is dropped and counted. An answer that was cut off but is
+    valid by itself cannot be told from a whole one. --stt-model is hashed at
+    startup, for the health line;
   - an accepted `say`, a valid `configure`, the end of the connection and a change
     of the mute drop what was heard before, once the loop handles them. Right
     before a transcript's first byte the loop looks whether a command waits to be
@@ -149,7 +150,7 @@ OUTPUT_PACKAGES = ("cffi", "_sounddevice_data")
 # Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
 MAX_SAYS = 5  # the line that plays and those that wait, with capture on
-MAX_UNSENT_BYTES = 256 * 1024  # what may still be to send; over it, bob does not read
+MAX_UNSENT_BYTES = 256 * 1024  # what may still be to send; over it, we hang up on bob
 
 # How a playback ended.
 CERTAIN = "certain"  # close() returned and stop() did not raise, or the output never opened
@@ -583,7 +584,15 @@ class Hearing:
 
     The microphone is an object with open(take) and close(). Between the two, a
     thread of its own calls take(block). Either may raise. An open() that raises
-    leaves the microphone closed itself: close() is not called after it."""
+    leaves the microphone closed itself: close() is not called after it.
+
+    `fault` stays until a configure: there is no microphone, or it did not open or
+    close; ears.py did not load, or failed; the program's socket file is not there,
+    or no connection to it could be made. A --stt-model that could not be hashed at
+    startup gives it again at each configure with capture on: that needs a restart.
+    What goes wrong on a connection that was made ends with its utterance: an error
+    of the connection, an answer that is empty, too long or not UTF-8, and the time
+    limit."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
         self._microphone = microphone
@@ -630,7 +639,7 @@ class Hearing:
 
     def _stt_listens(self):
         """Whether the path is a socket file. Nobody need listen on it: only connecting
-        would tell, and that would start the program."""
+        would tell, and that could start the program."""
         try:
             return stat.S_ISSOCK(os.lstat(self._stt_socket or "").st_mode)
         except OSError:
@@ -648,6 +657,7 @@ class Hearing:
         except Exception as err:
             log("input.open_failed", error=type(err).__name__)
             self._input.close()
+            self._count_dropped()  # as in drop()
             self._input = None
             self.fault = DEVICE_UNAVAILABLE
 
@@ -762,7 +772,7 @@ class Link:
         conn.setblocking(False)
         self.conn = conn
         self._mutes = mutes
-        self.over = False  # bob is gone, or does not read
+        self.over = False  # bob is gone, or too much is still to send
         self.configured = None  # {wakeName, generation} once bob configured us
         self.capture = False  # as bob's last configure asked
         self.announced = None  # what the last health line said of ears and mute
@@ -802,7 +812,7 @@ class Link:
         self._out.append([line, 0, transcript])
         self.flush()
         if sum(len(line) - sent for line, sent, _ in self._out) > MAX_UNSENT_BYTES:
-            log("send.not_read")
+            log("send.over_limit")
             self.over = True
 
     def unsent(self):
@@ -883,14 +893,15 @@ class Sidecar:
     program on this machine; its text is dropped. Only a transcript's start is held
     back at once (Mutes).
 
-    The ears, as bob sees them, the first of these that applies:
+    The ears' state is the first of these that applies; the loop tells bob of a
+    change with a health line, when it gets to it:
       off        with capture off;
       error      with a code: a fault of Hearing, until a configure clears it; an
                  output that did not close, for as long as the sidecar runs; a mute
                  that cannot be read, until a later reading gives one;
-      playing    from before a line's synthesis to 500 ms after its end. When
-                 stopping the output raised, those 500 ms are an error instead,
-                 unless another line waits;
+      playing    from the accepted `say` to 500 ms after the line's end. When
+                 stopping the output raised, the ears report an error in those
+                 500 ms, as long as no other line waits;
       listening  the input is open then, unless the sidecar reports muted."""
 
     def __init__(self, server, mouth, mute, hearing, waker):
