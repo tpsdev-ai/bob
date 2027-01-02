@@ -19,7 +19,7 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. It listens for a client that asks for capture, with the microphone that step 5's record names; without it, it reports `VOICE_DEVICE_UNAVAILABLE` and goes on speaking. |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or reports `VOICE_DEVICE_UNAVAILABLE`. |
 | `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input (step 5). |
 | `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, up to 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone and a client asks for capture. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
@@ -42,7 +42,7 @@ Files in this directory:
 **What bob's audit covers.** bob audits every `say` it sends. The socket below
 is 0660, owner `jarvis-sidecar`, group `jarvis-voice`: any process with access
 to it — bob's own OS user, or another member of that group — can make the
-sidecar speak, and with `capture` in its `configure` listen and get the text,
+sidecar speak, and with `capture: true` in its `configure` listen and get the text,
 without bob's policy or audit. Keep that group to bob's user.
 
 ## 0. Set the names once
@@ -127,10 +127,8 @@ deployed mode and group, [P8] on the deployed one).
 
 **This rule and the microphone.** The `probe` and `sidecar` subcommands run under
 the profile without its `MICROPHONE` parameter, and then the profile refuses the
-microphone, whatever grant `jarvis-sidecar` has ([P1], [P3]). The command with the
-parameter is the launch job's (step 5): root, or that account itself, loads it, and
-it runs as that account. bob's user cannot start it through this rule, and another
-account can start that command only as itself.
+microphone ([P1] to [P4]). The command with the parameter is the launch job's (step
+5), which bob's user cannot start through this rule.
 
 ## 3. Install the sidecar and Piper (root-owned, hash-recorded)
 
@@ -559,11 +557,12 @@ sudo chmod 0644 $INSTALL/microphone.record
 ```
 
 The sidecar takes a device only when it is the one device with this UID, its
-`transport` is `usb` or `bltn` (built in) and its `rate` is 48000. Otherwise, and
-without the record, its ears report `VOICE_DEVICE_UNAVAILABLE`, its log names the
-reason (`input.no_device`), and it goes on speaking. It reads the record again at
-each `configure` with capture and when the devices change, so a new record needs no
-new bootstrap. `--check` prints the UID, or `null` without a record.
+`transport` is `usb` or `bltn` (built in) and its `rate` is 48000, and it takes the
+record only from root's file that no other account may write. Otherwise a client that
+asks for capture gets `VOICE_DEVICE_UNAVAILABLE`, and the log names the reason
+(`input.no_device`). The sidecar reads the record again at each `configure` with
+capture, so a new record needs no new bootstrap. `--check` prints the UID, or `null`
+without a record.
 
 Render the two plists from the installed `launch.py`, with real paths for the
 profile parameters and arguments, and check them. **`--check` fails before the
@@ -670,8 +669,8 @@ again, configured as before, with the new binary at the same path.
 
 The mute bob sees is the **sidecar-reported mute**. While a client with capture on
 is connected and the microphone is there, it is the mute that CoreAudio has for
-that device's input: on, the sidecar closes the input and refuses each `say`; not
-readable, it does the same and reports `VOICE_MUTE_UNREADABLE`. Otherwise it is
+that device's input: on or not readable (`VOICE_MUTE_UNREADABLE`, unless another code
+goes before it), the sidecar closes the input and refuses each `say`. Otherwise it is
 what `--device-mute` says: with `absent`, as in the job's command, `muted: false`;
 without it `muted: true` (unknown is muted), and bob refuses every `say`. Whether
 the button on the speakerphone moves CoreAudio's mute is a host measurement.
@@ -786,16 +785,14 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release bob asks for no capture, so the one request is
-the grant probe's.
+grant Microphone. In this release bob asks for no capture: while no other client
+does, the one request is the grant probe's.
 
-With capture on the sidecar reads the account's decision before it opens the
-input. Refused: it opens nothing and its ears report
-`VOICE_MIC_PERMISSION_REQUIRED` until the next `configure` or another device. Not
-decided: it opens the input, and reports that code until sound comes. Otherwise
-`VOICE_CAPTURE_INCONCLUSIVE` holds until the first sample that is not 0. Once sound
-came, it is not reported again after a `say` or a mute; after capture was off, or
-the device was gone, it is.
+With capture on the sidecar reads the account's decision before each opening of the
+input. Refused: it opens nothing and its ears report `VOICE_MIC_PERMISSION_REQUIRED`;
+the next `configure` tries again. Not decided: it opens the input, with that code
+until the first sample that is not 0. Otherwise the code until that sample is
+`VOICE_CAPTURE_INCONCLUSIVE`.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a

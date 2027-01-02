@@ -1295,6 +1295,10 @@ ${PINS}
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("microphone", os.path.dirname(sys.argv[1]) + "/microphone.py")
+microphone = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(microphone)
 shipped = dict(vars(launch))
 me = os.getuid()
 
@@ -1377,6 +1381,19 @@ def microphone_of_another(w):
         return stt
     launch.check_stt_job = then
 
+def sidecars():
+    """What microphone.py makes of the record that --check saw."""
+    microphone.RECORD_OWNER = launch.INSTALL_OWNER
+    try:
+        return microphone.read_record(launch.MICROPHONE_RECORD)
+    except (microphone.Refused, OSError) as error:
+        return type(error).__name__
+
+def directory_for_a_record(w):
+    os.unlink(launch.MICROPHONE_RECORD)
+    os.mkdir(launch.MICROPHONE_RECORD)
+    os.chmod(launch.MICROPHONE_RECORD, 0o644)
+
 def record_to_nothing(w):
     os.unlink(launch.MICROPHONE_RECORD)
     os.symlink("nothing", launch.MICROPHONE_RECORD)
@@ -1422,6 +1439,8 @@ cases = {
     "microphone without a record": lambda w: os.unlink(launch.MICROPHONE_RECORD),
     "microphone's record behind a link": lambda w: link(w, launch.MICROPHONE_RECORD),
     "microphone's record a link to nothing": record_to_nothing,
+    "microphone's record a directory": directory_for_a_record,
+    "microphone's record under a file": lambda w: setattr(launch, "MICROPHONE_RECORD", launch.STT_PROGRAM + "/microphone.record"),
     "microphone's record of another account": microphone_of_another,
     "microphone's record 0666": lambda w: os.chmod(launch.MICROPHONE_RECORD, 0o666),
     "microphone's record empty": lambda w: write(launch.MICROPHONE_RECORD, "", 0o644),
@@ -1443,6 +1462,8 @@ for at, (name, change) in enumerate(cases.items()):
         seen[name] = json.loads(printed.getvalue())
     except (SystemExit, OSError) as error:
         seen[name] = type(error).__name__ + " " + str(error) + printed.getvalue()
+    if name == "valid" or name.startswith("microphone"):
+        seen["sidecar: " + name] = sidecars()
     w.listener.close()
 print(json.dumps(seen))
 `;
@@ -1515,6 +1536,16 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
       /\/microphone\.record is missing/,
     ],
     [
+      "microphone's record a directory",
+      "LAUNCH_MICROPHONE_PATH",
+      /\/microphone\.record is missing, of another kind/,
+    ],
+    [
+      "microphone's record under a file",
+      "LAUNCH_MICROPHONE_PATH",
+      /\/microphone\.record is missing/,
+    ],
+    [
       "microphone's record of another account",
       "LAUNCH_MICROPHONE_MODE",
       /\/microphone\.record is owned by .* mode 0644; write it root:wheel/,
@@ -1553,14 +1584,19 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     expect(pair("plist absent")).toMatch(/^FileNotFoundError .*dev\.tps\.reachy-stt\.plist'$/);
   });
 
-  it("holds the microphone's record to the form that microphone.py reads", () => {
+  it("microphone.py refuses each microphone's record of these that --check refuses, and both read one UID from a right one", () => {
+    expect(pair("sidecar: valid")).toBe("Caf\u00e9 1:2");
+    expect(pair("sidecar: microphone without a record")).toBe("FileNotFoundError");
+    const records = cases.map(([name]) => name).filter((name) => name.startsWith("microphone"));
+    for (const name of records)
+      expect(pair(`sidecar: ${name}`), name).toMatch(/^(\w+Error|Refused)$/);
     const pattern = (file: string, name: string) => {
       const source = readFileSync(join(tool, "..", file), "utf8");
       return new RegExp(`^${name} = re\\.compile\\(r"(.+)"\\)`, "m").exec(source)?.[1];
     };
-    const read = pattern("microphone.py", "RECORD");
-    expect(read).toBeTruthy();
-    expect(pattern("launch.py", "MICROPHONE_UID")?.replace(/[()]/g, "")).toBe(read ?? "");
+    const form = pattern("microphone.py", "RECORD");
+    expect(form).toBeTruthy();
+    expect(pattern("launch.py", "MICROPHONE_UID")).toBe(form ?? "");
   });
 
   it("has a row for each of its codes in the RUNBOOK's table", () => {

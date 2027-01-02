@@ -116,6 +116,30 @@ describe("bob#356 — proof.py, the one command the sudoers rule names", () => {
     expect(r.stderr).toContain("unknown subcommand or arguments");
   });
 
+  it("neither `probe` nor `sidecar` starts a command with the MICROPHONE parameter or a microphone's record", () => {
+    const source = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("proof", sys.argv[1])
+proof = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(proof)
+started = []
+proof.os.execv = lambda path, argv: started.append([path] + argv)
+places = ["/private/tmp/rv-never-created" + name for name in ("", "/w", "/s.sock")]
+proof.main(["probe"] + places + ["{}"])
+proof.main(["sidecar"] + places + ["0" * 64, "0600"])
+print(json.dumps(started))
+`;
+    const ran = spawnSync("python3", ["-I", "-c", source, PROOF], { encoding: "utf8" });
+    expect(ran.status, ran.stderr).toBe(0);
+    const started = JSON.parse(ran.stdout) as string[][];
+    expect(started).toHaveLength(2);
+    for (const argv of started) {
+      expect(argv).toContain("SOCKET=/private/tmp/rv-never-created/s.sock");
+      expect(argv.filter((arg) => /^(-D)?MICROPHONE|^--microphone/.test(arg))).toEqual([]);
+    }
+  });
+
   it("a caller-chosen EXECUTABLE, or any spec field off the whitelist, is refused before anything runs", () => {
     const dir = "/private/tmp/rv-never-created";
     const refuse = (spec: Record<string, unknown>, why: string) => {

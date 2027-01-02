@@ -65,6 +65,23 @@ async function client(sc: Started, capture = true) {
   return { ...link, seen, take };
 }
 
+/** A function that makes a change and lets bob configure: the last line that he gets,
+ *  and the last reason in the log since then. */
+function trying(sc: Started, b: Awaited<ReturnType<typeof client>>) {
+  let generation = 1;
+  return async (change: string) => {
+    const from = sc.log().length;
+    await sc.run(change);
+    await settled(sc);
+    await b.configure(++generation);
+    await until(() => sc.log().includes(`configured generation=${generation}\n`), "configure");
+    await settled(sc);
+    return { last: b.seen.splice(0).at(-1), reason: (await reasons(sc, from)).at(-1) };
+  };
+}
+const refused = (reason: string) => ({ last: MISSING, reason });
+const ACCEPTED = { last: SILENT, reason: undefined };
+
 /** The sidecar with a record of "the uid" and the stand-in, after `first`. */
 async function room(first: string, options: Options = {}) {
   const sc = await start({ standIn, record: "the uid\n", ...options });
@@ -86,12 +103,8 @@ async function reasons(sc: Started, from = 0) {
   return [...found].map((match) => match[1]);
 }
 
-const OPENED = [
-  "NewInput 48000 signed16 1 2 2 1",
-  "SetProperty the uid",
-  "Start 10 of 1920",
-  "GetProperty",
-];
+const PREPARED = ["NewInput 48000 signed16 1 2 2 1", "SetProperty the uid", "GetProperty"];
+const OPENED = [...PREPARED, "Start 10 of 1920", "GetProperty"];
 const CLOSED = ["Stop now", "Dispose now"];
 const STARTS = [
   "NewInput",
@@ -131,21 +144,16 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     const sc = await room("None", { record: "the uid" });
     const b = await client(sc);
     expect(await b.take(1)).toEqual([MISSING]);
-    let generation = 1;
-    const tried = async (before: string) => {
-      const from = sc.log().length;
-      await sc.run(before);
-      await settled(sc);
-      await b.configure(++generation);
-      await until(() => sc.log().includes(`configured generation=${generation}\n`), "configure");
-      await settled(sc);
-      return { last: b.seen.splice(0).at(-1), reason: (await reasons(sc, from)).at(-1) };
-    };
-    const refused = (reason: string) => ({ last: MISSING, reason });
+    const tried = trying(sc, b);
     const gone = "audio.unplug(7) or audio.unplug(8)";
     expect(await tried("plug(8, 'the uid, but longer')")).toEqual(refused("no-device"));
+    expect(await tried(`${gone} or plug(8, 'the uid\\0')`)).toEqual(refused("no-device"));
     expect(await tried(`${gone} or plug(7) or plug(8)`)).toEqual(refused("two-devices"));
-    expect(await tried(`${gone} or plug(7) or audio.die(7)`)).toEqual(refused("not-alive"));
+    // One whose UID cannot be read may be a second one.
+    expect(await tried(`${gone} or plug(7) or plug(8, None)`)).toEqual(refused("unreadable-uid"));
+    expect(await tried(`${gone} or plug(7) or audio.set_alive(7, 0)`)).toEqual(
+      refused("not-alive"),
+    );
     for (const transport of ["blue", "virt", "grup", "ccwd", "eth "]) {
       const other = await tried(`${gone} or plug(7, transport='${transport}')`);
       expect(other, transport).toEqual(refused("transport"));
@@ -161,21 +169,51 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       if (call === "NewInput") expect(last[1]).toBe(OPENED[0]);
       else expect(last).toEqual(CLOSED);
     }
-    expect(await tried("put(fails='', uses_another=1)")).toEqual(refused("another-device"));
-    expect((await calls(sc)).slice(-2)).toEqual(CLOSED);
+    // The queue's device is compared before the start and after it.
+    for (const [wrong, reason, until_then] of [
+      ["uses_another=2", "another-device", PREPARED],
+      ["uses_another=1", "another-device", OPENED],
+      ["uses_another=0, uid_size=4", "unreadable-device", PREPARED],
+    ] as const) {
+      expect(await tried(`put(fails='', ${wrong})`), wrong).toEqual(refused(reason));
+      expect(await calls(sc), wrong).toEqual([...until_then, ...CLOSED]);
+    }
     await b.say("hello");
     expect(await b.take(2)).toEqual(["started", "ended"]);
     await until(() => sc.run("it._tail_until is None"), "the tail");
-    const accepted = { last: SILENT, reason: undefined };
-    expect(await tried("put(uses_another=0)")).toEqual(accepted);
-    // A stream that does not stop is disposed of; one that is not is in the log.
+    expect(await tried("put(uid_size=8)")).toEqual(ACCEPTED);
     await calls(sc);
-    expect(await tried("put(fails='AudioQueueStop')")).toEqual(accepted);
-    expect((await calls(sc)).slice(0, 2)).toEqual(CLOSED);
-    const left = await tried("put(fails='AudioQueueDispose')");
-    expect(left).toEqual({ last: MISSING, reason: "AudioQueueDispose:-1" });
-    await sc.run("put(fails='')");
-    expect(await tried(`${gone} or plug(7, transport='bltn')`)).toEqual(accepted);
+    expect(await tried("put(fails='AudioQueueStop')")).toEqual(ACCEPTED);
+    expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
+    // While a queue is not disposed of, there is no other one.
+    const left = refused("AudioQueueDispose:-1");
+    expect(await tried("put(fails='AudioQueueStop AudioQueueDispose')")).toEqual(left);
+    expect(await calls(sc)).toEqual(CLOSED);
+    expect(await tried("None")).toEqual(left);
+    expect(await calls(sc)).toEqual(CLOSED);
+    expect(await tried("put(fails='')")).toEqual(ACCEPTED);
+    expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
+    expect(await tried(`${gone} or plug(7, transport='bltn')`)).toEqual(ACCEPTED);
+  });
+
+  it.concurrent("the record is read each time: one that is a link, no regular file, another account's or writable for others is refused", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    const tried = trying(sc, b);
+    const [at, away] = ["sys.argv[-1]", "sys.argv[-1] + '.away'"];
+    const back = `os.rename(${away}, ${at})`;
+    for (const [change, reason, undo] of [
+      [`os.rename(${at}, ${away}) or os.symlink(${away}, ${at})`, "OSError", back],
+      [`os.rename(${at}, ${away}) or os.mkdir(${at})`, "record-file", `os.rmdir(${at}) or ${back}`],
+      [`os.rename(${at}, ${away}) or os.mkfifo(${at})`, "record-file", back],
+      [`os.chmod(${at}, 0o664)`, "record-file", `os.chmod(${at}, 0o644)`],
+      [`os.chmod(${at}, 0o646)`, "record-file", `os.chmod(${at}, 0o644)`],
+      ["setattr(microphone_py, 'RECORD_OWNER', 0)", "record-file", "None"],
+    ]) {
+      expect(await tried(change), change).toEqual(refused(reason));
+      if (undo !== "None") expect(await tried(undo), undo).toEqual(ACCEPTED);
+    }
   });
 
   it.concurrent.each([
@@ -202,7 +240,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       await settled(sc);
       const used = (await calls(sc)).filter((call) => call.startsWith("Set"));
       expect(used).toEqual(["SetProperty the uid", "SetProperty caf\u00e9"]);
-      expect(await sc.run("[audio.listening(7), audio.listening(8)]")).toEqual([0, 2]);
+      expect(await sc.run("[audio.listening(7), audio.listening(8)]")).toEqual([0, 4]);
     },
   );
 
@@ -235,6 +273,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
+    // The answer counts at each opening, and sound from before still counts after a refusal.
+    await sc.run("put(permission=2)");
+    await calls(sc);
+    await b.say("hello");
+    expect(await b.take(4)).toEqual(["playing", "started", "ended", ASKED]);
+    expect(await calls(sc)).toEqual(CLOSED);
+    expect(await withStatus("put(permission=3)")).toEqual(["listening", 1]);
     // A refusal is asked for again when the device is another one.
     expect(await withStatus("put(permission=2)")).toEqual([ASKED, 0]);
     await sc.run("put(permission=3) or plug(9, 'another')");
@@ -254,7 +299,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await b.take(1)).toEqual(["listening"]);
     for (const [lose, left] of [
       ["audio.unplug(7)", "None"],
-      ["audio.die(7)", "audio.unplug(7)"],
+      ["audio.set_alive(7, 0)", "audio.unplug(7)"],
     ]) {
       const first = sc.stt.got.length;
       await sc.run("say_aloud(1.0) and say_aloud(1.0, end=False)");
@@ -287,6 +332,198 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     await sc.run("audio.unplug(9)");
     await settled(sc);
     expect([b.seen, await calls(sc)]).toEqual([[], []]);
+  });
+
+  const again = {
+    mute: "audio.set_mute(7, 1) or audio.set_mute(7, 0)",
+    life: "audio.set_alive(7, 0) or audio.set_alive(7, 1)",
+  };
+  it.concurrent.each([
+    ["the mute goes on and off", again.mute],
+    ["the device dies and is alive", again.life],
+  ])(
+    "when %s before the loop looks, what was heard is gone and the input is another one",
+    async (_, cycle) => {
+      const sc = await room("plug()", { manner: "wait" });
+      const b = await client(sc);
+      expect(await b.take(1)).toEqual([SILENT]);
+      await sc.run("say_aloud(1.0) and say_aloud(1.0, end=False)");
+      expect(await b.take(1)).toEqual(["listening"]);
+      const first = await until(() => sc.stt.got[0], "the utterance");
+      await until(() => first.whole, "its sound");
+      await until(() => sc.run("waiting() == 0"), "the ears");
+      await calls(sc);
+      // A text that the loop has not seen, and blocks that it has not seen.
+      await sc.run("gate.shut()");
+      await first.reply("from before");
+      const there = "len(real_select.select([it._hearing._text.conn], [], [], 0)[0])";
+      await until(() => sc.run(there), "the text");
+      await sc.run(`say_aloud(0.2, hit=False) and (${cycle})`);
+      await settled(sc);
+      expect(await sc.run("dirty()")).toBe(0);
+      expect([b.seen, await calls(sc)]).toEqual([[], [...CLOSED, ...OPENED]]);
+      const sound = await sc.run("say_aloud(0.4)");
+      const next = await until(() => sc.stt.got[1], "the next utterance");
+      await until(() => next.whole, "its sound");
+      expect(sha256(next.sound)).toBe(sound);
+    },
+  );
+
+  /** The loop's next call of this method waits for the test, before or after its work. */
+  const waiting = (sc: Started, object: string, method: string, does: string) =>
+    sc.run(`setattr(${object}, "${method}", lambda *args, works=${object}.${method}: ${does})`);
+  const reached = (sc: Started) =>
+    until(() => sc.run("pause.reached.is_set()"), "the loop at that place");
+
+  it.concurrent("a mute that comes while the loop looks counts before a say and a text that are there", async () => {
+    const sc = await room("plug()", { manner: "wait" });
+    const b = await client(sc);
+    await b.take(1);
+    await sc.run("say_aloud()");
+    await b.take(1);
+    const first = await until(() => sc.stt.got[0], "the utterance");
+    await until(() => first.whole, "its sound");
+    // The loop waits for the test before a round, and the mute comes in that round's look.
+    await waiting(sc, "it", "_wait", "[pause.here(), works(*args)][1]");
+    await sc.run("plug(9, 'another')");
+    await reached(sc);
+    await sc.run("plug(8, 'a third')");
+    const once = "noted or noted.append(audio.set_mute(7, 1))";
+    await waiting(sc, "it._hearing", "look", `[works(*args), ${once}][0]`);
+    await first.reply("from before");
+    await b.say("hello");
+    const there = "real_select.select([it._link.conn, it._hearing._text.conn], [], [], 0)[0]";
+    await until(() => sc.run(`len(${there}) == 2`), "the say and the text");
+    await sc.run("pause.over.set()");
+    expect(await b.take(2)).toEqual(["failed", "listening muted"]);
+    await settled(sc);
+    expect(b.seen).toEqual([]);
+  });
+
+  it.concurrent.each([
+    ["commands", "it", "_serve", "it._hearing._text", [0]],
+    ["program", "it._hearing", "step", "waiting()", []],
+  ])(
+    "a mute that comes while the loop is at the %s: no sound from before goes to the program",
+    async (_, object, method, when, sent) => {
+      const sc = await room("plug()");
+      const b = await client(sc);
+      await b.take(1);
+      await waiting(sc, object, method, `(pause.here() if ${when} else None) or works(*args)`);
+      await sc.run("say_aloud()");
+      await reached(sc);
+      await sc.run(again.mute);
+      await sc.run("pause.over.set()");
+      await settled(sc);
+      await until(() => sc.stt.got.every((u) => u.whole || u.over), "the end");
+      expect(sc.stt.got.map((u) => u.sound.length)).toEqual(sent);
+      expect(await sc.run("dirty()")).toBe(0);
+    },
+  );
+
+  it.concurrent("the mute goes off while bob's end, a configure without capture or a state request is there: only for the last one is there an input, and its answer knows it", async () => {
+    const sc = await room("plug(mute=1)");
+    const readable = "len(real_select.select([it._link.conn], [], [], 0)[0])";
+    for (const [ask, lines, opened] of [
+      ["end", [], []],
+      ["off", ["off"], []],
+      ["state", [ASKED, ASKED], OPENED],
+    ] as const) {
+      const b = await client(sc);
+      expect(await b.take(1)).toEqual([`${SILENT} muted`]);
+      await sc.run("gate.shut() or put(permission=0, asked=0) or audio.set_mute(7, 0)");
+      if (ask === "end") b.conn.end();
+      else if (ask === "off") await b.configure(2, false);
+      else await b.send("state");
+      await until(() => sc.run(readable), ask);
+      await settled(sc);
+      expect(await b.take(lines.length), ask).toEqual([...lines]);
+      const asked = "ctypes.c_int.in_dll(audio, 'asked').value";
+      expect([await calls(sc), await sc.run(asked)], ask).toEqual([
+        [...opened],
+        opened.length && 1,
+      ]);
+      b.conn.destroy();
+      await sc.run("audio.set_mute(7, 1)");
+    }
+  });
+
+  it.concurrent("a rate or streams that change: the input is closed, and with the right ones it opens again", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    for (const [wrong, right, reason] of [
+      ["audio.set_rate(7, 44100)", "audio.set_rate(7, 48000)", "rate"],
+      ["audio.set_streams(7, 0)", "audio.set_streams(7, 1)", "no-input-stream"],
+    ]) {
+      await calls(sc);
+      await sc.run(wrong);
+      expect(await b.take(1), wrong).toEqual([MISSING]);
+      expect((await reasons(sc)).at(-1)).toBe(reason);
+      await sc.run(right);
+      expect(await b.take(1), right).toEqual([SILENT]);
+      expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
+    }
+  });
+
+  it.concurrent("the device and its mute are read before each opening: a change that nobody told of keeps the input closed", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    for (const [change, line] of [
+      ["audio.set_mute(7, 1)", `${SILENT} muted`],
+      ["audio.set_rate(7, 44100)", MISSING],
+    ]) {
+      await sc.run("output.plays.clear()");
+      await b.say("hello");
+      expect(await b.take(2)).toEqual(["playing", "started"]);
+      await calls(sc);
+      await sc.run(`put(untold=1) or ${change} or put(untold=0) or output.plays.set()`);
+      expect(await b.take(2), change).toEqual(["ended", line]);
+      expect(await calls(sc), change).toEqual([]);
+      if (line !== MISSING) await sc.run("audio.set_mute(7, 0)");
+      if (line !== MISSING) expect(await b.take(1)).toEqual([SILENT]);
+    }
+  });
+
+  it.concurrent("when a buffer does not go back to the queue the input is closed until the next configure; when a stop is why, that is no fault", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    await calls(sc);
+    await sc.run("put(fails='AudioQueueEnqueueBuffer') or microphone.hear(bytes(1920))");
+    expect(await b.take(1)).toEqual([MISSING]);
+    const broken = ["AudioQueueEnqueueBuffer:-1"];
+    expect(await reasons(sc)).toEqual(broken);
+    await sc.run("put(fails='') or plug(9, 'another')");
+    await settled(sc);
+    expect([b.seen, await calls(sc)]).toEqual([[], CLOSED]);
+    await b.configure(2);
+    expect(await b.take(1)).toEqual([SILENT]);
+    // A stop waits for the callback, whose buffer the queue then refuses.
+    await sc.run("globals().update(system=it._hearing._microphone._system)");
+    await sc.run("setattr(system, 'AudioQueueEnqueueBuffer', lambda *_: pause.here() or -1)");
+    await sc.run(
+      "setattr(system, 'AudioQueueStop', lambda *args, works=system.AudioQueueStop: [pause.over.set(), late.join(), works(*args)][-1])",
+    );
+    await sc.run(
+      "[late := threading.Thread(target=microphone.hear, args=(bytes(1920),)), late.start()][1]",
+    );
+    await until(() => sc.run("pause.reached.is_set()"), "the callback");
+    await sc.run("put(permission=2)"); // so that no other input opens
+    await b.configure(3);
+    expect(await b.take(1)).toEqual([ASKED]);
+    expect(await reasons(sc)).toEqual([...broken, "permission"]);
+  });
+
+  it.concurrent("a buffer is overwritten and goes back also when the sidecar cannot take its sound", async () => {
+    const sc = await room("plug()");
+    await sc.run("setattr(sidecar.Input, 'take', lambda *_: 1 / 0)");
+    const b = await client(sc);
+    await b.take(1);
+    const more = "[audio.deliver(bytes([1]) * 20, 20) for _ in range(20)]"; // than the queue has
+    expect(await sc.run(more)).toEqual(Array(20).fill(1));
+    expect(await calls(sc)).toEqual(OPENED);
   });
 
   it.concurrent("sound from before says nothing about a device of the same number with another UID, nor after capture was off or the client left", async () => {
@@ -347,13 +584,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     const listeners = "[audio.listening(1), audio.listening(7)]";
     await sc.run("plug(mute=1)");
     expect(await b.take(1)).toEqual([`${SILENT} muted`]);
-    expect(await sc.run(listeners)).toEqual([1, 2]);
+    expect(await sc.run(listeners)).toEqual([1, 4]);
     await b.configure(2, false);
     expect(await b.take(1)).toEqual(["off"]);
     expect(await sc.run(listeners)).toEqual([0, 0]);
     await b.configure(3);
     expect(await b.take(1)).toEqual([`${SILENT} muted`]);
-    expect(await sc.run(listeners)).toEqual([1, 2]);
+    expect(await sc.run(listeners)).toEqual([1, 4]);
     b.conn.destroy();
     const off = await client(sc, false);
     expect(await off.take(1)).toEqual(["off"]);
@@ -376,7 +613,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     const sc = await room("plug()");
     const b = await client(sc);
     await b.take(1);
-    for (const [at, selector] of ["dev#", "livn"].entries()) {
+    for (const [at, selector] of ["dev#", "livn", "nsrt", "stm#"].entries()) {
       await sc.run(`put(refuses_listener=int.from_bytes(b'${selector}', 'big'))`);
       b.conn.destroy();
       const next = await client(sc);
@@ -388,8 +625,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
   });
 
   it.concurrent("a device that comes, a mute that goes on and a device that dies while they are read are not missed", async () => {
-    const sc = await room("put(while_read=int.from_bytes(b'dev#', 'big'))");
+    const sc = await room("put(while_sized=1)");
     const b = await client(sc);
+    await until(() => b.seen.at(-1) === SILENT, "the device");
+    expect(await reasons(sc)).toEqual(["no-list-of-devices"]);
+    await sc.run("audio.unplug(7)");
+    await until(() => b.seen.at(-1) === MISSING, "the loss");
+    await sc.run("put(while_read=int.from_bytes(b'dev#', 'big')) or plug(9, 'another')");
     await until(() => b.seen.at(-1) === SILENT, "the device");
     await sc.run("audio.unplug(7)");
     await until(() => b.seen.at(-1) === MISSING, "the loss");
@@ -398,9 +640,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     await sc.run("audio.unplug(7)");
     await until(() => b.seen.at(-1) === MISSING, "the loss");
     b.seen.splice(0);
+    await calls(sc);
     await sc.run("put(while_read=int.from_bytes(b'livn', 'big')) or plug()");
-    expect(await b.take(2)).toEqual([SILENT, MISSING]);
+    await settled(sc);
     expect((await reasons(sc)).at(-1)).toBe("not-alive");
+    expect([b.seen, await calls(sc)]).toEqual([[], []]);
   });
 
   it.concurrent("without a record, or with a microphone.py that does not load, the sidecar has no microphone", async () => {
@@ -417,17 +661,17 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     const b = await client(sc);
     await b.take(1);
     const listeners = "[audio.listening(1), audio.listening(7)]";
-    expect(await sc.run(listeners)).toEqual([1, 2]);
+    expect(await sc.run(listeners)).toEqual([1, 4]);
     await b.configure(2, false);
     expect(await b.take(1)).toEqual(["off"]);
-    await sc.run("it._device_changed()");
+    await sc.run("it._changed(True)");
     await settled(sc);
-    expect(await sc.run(listeners)).toEqual([0, 0]);
+    expect(await sc.run(`${listeners} + [it._losses.waiting]`)).toEqual([0, 0, 0]);
     b.conn.destroy();
     await until(() => sc.log().includes("disconnected"), "the end");
-    await sc.run("it._device_changed()");
+    await sc.run("it._changed(True)");
     await settled(sc);
-    expect(await sc.run(listeners)).toEqual([0, 0]);
+    expect(await sc.run(`${listeners} + [it._losses.waiting]`)).toEqual([0, 0, 0]);
     expect(await (await client(sc)).take(1)).toEqual([SILENT]);
   });
 
@@ -448,7 +692,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
         "-I",
         "-c",
         `
-import ctypes, importlib.util, sys
+import ctypes, importlib.util, json, sys
 sys.dont_write_bytecode = True
 spec = importlib.util.spec_from_file_location("microphone", sys.argv[1])
 microphone = importlib.util.module_from_spec(spec)
@@ -456,10 +700,13 @@ spec.loader.exec_module(microphone)
 audio = ctypes.CDLL(sys.argv[2])
 microphone.LIBRARIES.update({name: sys.argv[2] for name in ("CoreAudio", "AudioToolbox", "objc")})
 four, rate = microphone.four, ctypes.c_double
-audio.plug(3, "Caf\\u00e9 1:2".encode(), "Caf\\u00e9".encode(), four("usb "), rate(48000), 1, 0)
-audio.plug(4, b"out", b"Caf", four("usb "), rate(48000), 0, 0)
-audio.plug(5, b"b", b"Headset", four("blue"), rate(16000), 2, -1)
+audio.plug(3, "Caf\\u00e9 1:2".encode(), 9, "Caf\\u00e9".encode(), four("usb "), rate(48000), 1, 0)
+audio.plug(4, b"out", 3, b"Caf", four("usb "), rate(48000), 0, 0)
+audio.plug(5, b"a\\0b" * 400, 1200, b"Headset", four("blue"), rate(16000), 2, -1)
 microphone.main(["--list"])
+half = ctypes.CDLL(microphone.LIBRARIES["CoreFoundation"]).CFStringCreateWithCharacters
+half.restype, half.argtypes = ctypes.c_void_p, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
+print(json.dumps(microphone.System().text(half(None, (ctypes.c_uint16 * 1)(0xD800), 1))))
 sys.stderr.write((ctypes.c_char * 64).in_dll(audio, "notes").value.decode())
 `,
         MICROPHONE,
@@ -478,7 +725,14 @@ sys.stderr.write((ctypes.c_char * 64).in_dll(audio, "notes").value.decode())
         rate: 48000,
         muteReadable: true,
       },
-      { name: "Headset", uid: "b", transport: "blue", rate: 16000, muteReadable: false },
+      {
+        name: "Headset",
+        uid: "a\0b".repeat(400),
+        transport: "blue",
+        rate: 16000,
+        muteReadable: false,
+      },
+      "\ufffd", // half of a surrogate pair does not end the list
     ]);
   });
 });
@@ -533,11 +787,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with the real Cor
     writeFileSync(record, "no such device\n");
     const seen = script(
       `
-changed = threading.Event()
+changed, microphone.RECORD_OWNER = threading.Event(), os.getuid()
 input_ = microphone.Microphone(sys.argv[2])
 def look():
     try:
-        input_.look(changed.set)
+        input_.look(lambda lost: changed.set())
     except microphone.Refused as refused:
         return refused.reason
 system = [look(), input_._system][1]
@@ -578,23 +832,23 @@ print(json.dumps([look()] + steps))
   it("only with its parameter the profile allows the microphone and the permission's true status", () => {
     mkdirSync(join(scratch, "tts"), { recursive: true });
     mkdirSync(join(scratch, "work"), { recursive: true });
-    // sandbox_check is 0 for what the calling process may do.
+    // sandbox_check is 0 for what the calling process may do, and 1 for what it may not.
     const look = `
 libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-def may(operation):
-    return libc.sandbox_check(os.getpid(), operation.encode(), 0) == 0
-print(json.dumps([may("device-microphone"), may("device-camera"), microphone.System().permission()]))
+def asked(operation):
+    return libc.sandbox_check(os.getpid(), operation.encode(), 0)
+print(json.dumps([asked("device-microphone"), asked("device-camera"), microphone.System().permission()]))
 `;
     const DENIED = 2; // what the status reads as when nobody can be asked for it
     const [microphone, camera, status] = JSON.parse(script(look));
-    expect([microphone, camera]).toEqual([true, true]);
+    expect([microphone, camera]).toEqual([0, 0]);
     if (status === DENIED) {
       throw new Error(
         "cannot tell: this account refused the microphone, with or without a profile",
       );
     }
     const given = { MICROPHONE: "any value" };
-    expect(JSON.parse(script(look, [], given))).toEqual([true, false, status]);
-    expect(JSON.parse(script(look, [], {}))).toEqual([false, false, DENIED]);
+    expect(JSON.parse(script(look, [], given))).toEqual([0, 1, status]);
+    expect(JSON.parse(script(look, [], {}))).toEqual([1, 1, DENIED]);
   });
 });

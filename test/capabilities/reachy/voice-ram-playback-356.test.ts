@@ -675,9 +675,13 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       // As the RUNBOOK installs it: the record lies beside sidecar.py.
       const folder = join(inst.base, "sidecar");
       mkdirSync(folder);
-      for (const file of ["sidecar.py", "microphone.py"]) {
-        copyFileSync(join(DIR, file), join(folder, file));
-      }
+      copyFileSync(join(DIR, "sidecar.py"), join(folder, "sidecar.py"));
+      // The record is this account's here, not root's.
+      const shipped = readFileSync(join(DIR, "microphone.py"), "utf8");
+      const owner = "\nRECORD_OWNER = 0 ";
+      expect(shipped.split(owner).length).toBe(2);
+      const own = shipped.replace(owner, `\nRECORD_OWNER = ${process.getuid?.()} `);
+      writeFileSync(join(folder, "microphone.py"), own);
       const record = join(folder, "microphone.record");
       writeFileSync(record, "no such device\n");
       const [prefix, real] = JSON.parse(

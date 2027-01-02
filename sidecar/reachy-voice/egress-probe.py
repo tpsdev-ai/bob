@@ -77,8 +77,11 @@ def mach(name):
 
 def microphone():
     libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    if libc.sandbox_check(os.getpid(), b"device-microphone", 0) != 0:
+    answer = libc.sandbox_check(os.getpid(), b"device-microphone", 0)
+    if answer == 1:
         raise PermissionError("device-microphone")
+    if answer != 0:
+        raise RuntimeError(f"sandbox_check gave {answer}")  # no answer, so no denial
 
 
 def child_connect(port):

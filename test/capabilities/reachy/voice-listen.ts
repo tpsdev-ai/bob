@@ -150,12 +150,12 @@ class Output:
 class Microphone:
     def __init__(self):
         self.log, self.fails, self.takes = [], set(), []
-        self.mute, self.changed = None if "unknown" in sys.argv else False, lambda: None
+        self.mute, self.changed = None if "unknown" in sys.argv else False, lambda lost: None
     def look(self, changed):
         self.changed = changed
         return "the device", self.mute
     def leave(self):
-        self.changed = lambda: None
+        self.changed = lambda lost: None
     def did(self, what):
         self.log.append([what, time.time()])
         if what in self.fails:
@@ -183,8 +183,8 @@ class Wired:
 
 # What the test does to the stand-in library (stand-in.c).
 def plug(number=7, uid="the uid", name="Speakerphone", transport="usb ", rate=48000, streams=1, mute=0):
-    kind = int.from_bytes(transport.encode(), "big")
-    audio.plug(number, uid.encode(), name.encode(), kind, ctypes.c_double(rate), streams, mute)
+    kind, its = int.from_bytes(transport.encode(), "big"), None if uid is None else uid.encode()
+    audio.plug(number, its, -1 if uid is None else len(its), name.encode(), kind, rate, streams, mute)
 
 def put(**values):
     for name, value in values.items():
@@ -192,7 +192,8 @@ def put(**values):
         kind.in_dll(audio, name).value = value.encode() if isinstance(value, str) else value
 
 def notes():
-    """The calls of AudioQueue functions since the last time."""
+    """What the library noted since the last time: calls of AudioQueue functions,
+    without those for a buffer, and what was wrong."""
     held = (ctypes.c_char * 65536).in_dll(audio, "notes")
     lines = held.value.decode().split("\\n")[:-1]
     held.value = b""
@@ -264,7 +265,7 @@ class Watched(sidecar.Sidecar):
     def set_mute(self, mute):
         """The device's mute is this now, and the loop has seen it unless it is held."""
         microphone.mute = mute
-        microphone.changed()
+        microphone.changed(True)
         if gate.passes.is_set() and not pause.waits:
             settle()
 
@@ -312,16 +313,26 @@ def control():
 gate, output = Gate(), Output()
 microphone = Microphone() if options.get("microphone", True) else None
 if "standIn" in options:
-    audio, microphone, load_beside = ctypes.CDLL(options["standIn"]), Wired(), sidecar.load_beside
-    def wired(name):
+    audio, microphone = ctypes.CDLL(options["standIn"]), Wired()
+    number, text = ctypes.c_uint, ctypes.c_char_p
+    for name, takes in {
+        "plug": (number, text, ctypes.c_int, text, number, ctypes.c_double, number, ctypes.c_int),
+        "unplug": (number,), "set_mute": (number, ctypes.c_int), "set_alive": (number, number),
+        "set_rate": (number, ctypes.c_double), "set_streams": (number, number),
+    }.items():
+        getattr(audio, name).argtypes, getattr(audio, name).restype = takes, None
+    audio.deliver.argtypes, audio.listening.argtypes = (text, number), (number,)
+if "record" in options:
+    def beside(name, load_beside=sidecar.load_beside):
+        """microphone.py takes this account for root, and the stand-in for the libraries."""
         global microphone_py
         module = load_beside(name)
         if name == "microphone":
-            microphone_py = module
+            microphone_py, module.RECORD_OWNER = module, os.getuid()
             for library in ("CoreAudio", "AudioToolbox", "AVFoundation", "objc"):
-                module.LIBRARIES[library] = options["standIn"]
+                module.LIBRARIES[library] = options.get("standIn", module.LIBRARIES[library])
         return module
-    sidecar.load_beside = wired
+    sidecar.load_beside = beside
 sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watched
 if options.get("ears") != "real":
     sidecar.bytearray = Recorded

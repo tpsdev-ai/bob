@@ -16,6 +16,7 @@
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
 //        and gone after; the log carries neither the text nor the playback id.
+//        The sandbox refuses that sidecar the microphone.
 //   [P3] The same probes are refused when run as the separate `jarvis-sidecar`
 //        user under the profile (bob#180 §3.2). Their unconfined controls run as
 //        THIS user — the sudo rule allows no unconfined probe (round 2).
@@ -65,6 +66,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createSocket } from "node:dgram";
 import {
+  appendFileSync,
   chmodSync,
   chownSync,
   copyFileSync,
@@ -581,6 +583,18 @@ async function proveRoundTrip(as: string | undefined) {
   const separate = as !== undefined; // the separate user, on the group-shared SCRATCH socket
   const l = layout(separate ? { group: must(voiceGid, "the voice group") } : false);
   const SECRET = `SAYWORD${randomBytes(4).toString("hex")}`;
+  // The stand-in output module also tells what the sandbox says of the microphone.
+  appendFileSync(
+    join(l.tts, "lib/sounddevice.py"),
+    `
+import ctypes
+_answer = ctypes.CDLL("/usr/lib/libSystem.B.dylib").sandbox_check(os.getpid(), b"device-microphone", 0)
+_report("microphone", denied=_answer)
+`,
+  );
+  const unconfined = "import sys; sys.path.insert(0, sys.argv[1]); import sounddevice";
+  const control = await run([PY, "-I", "-B", "-c", unconfined, join(l.tts, "lib")]);
+  expect(outputEvents(control.stderr)).toEqual([{ event: "microphone", denied: 0 }]);
   const argv = proofArgv(l, as, [
     "sidecar",
     l.tts,
@@ -645,6 +659,9 @@ async function proveRoundTrip(as: string | undefined) {
     );
     await waitFor(() => log.includes(`say.spoken playback=${digest(playbackId)}`), "the playback");
 
+    expect(outputEvents(log).filter((e) => e.event === "microphone")).toEqual([
+      { event: "microphone", denied: 1 },
+    ]);
     // Scan the work directory as the sidecar's user, under the profile: empty.
     const audit = await probe(l, as, true, { listAudio: [l.work] });
     expect(audit.listAudio?.files).toEqual([]);

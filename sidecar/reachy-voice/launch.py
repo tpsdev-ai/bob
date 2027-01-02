@@ -57,8 +57,8 @@ CODESIGN = "/usr/bin/codesign"
 LIPO = "/usr/bin/lipo"
 OTOOL = "/usr/bin/otool"
 # How the RUNBOOK installs the launcher, the speech-to-text program, its model
-# and the microphone's record: root:wheel, so that no account but root can
-# rewrite them, and the two programs executable by the sidecar account.
+# and the microphone's record: root:wheel, for no other account to write, and the
+# two programs executable by the sidecar account.
 INSTALL_OWNER = 0
 PROGRAM_MODE = 0o755
 FILE_MODE = 0o644
@@ -87,7 +87,7 @@ DEVELOPER_ID_RECORD = re.compile(
     r"notafter=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)\n?"
 )
 STT_BUILD_RECORD = re.compile(r"commit=([0-9a-f]{40})\nsha256=([0-9a-f]{64})\n?")
-MICROPHONE_UID = re.compile(r"([^\x00-\x1f\x7f]+)\n?")  # as in microphone.py
+MICROPHONE_UID = re.compile(r"([^\x00-\x1f\x7f]+)\n?")  # as RECORD in microphone.py
 
 
 class LaunchCheckError(ValueError):
@@ -463,8 +463,12 @@ def check_stt_socket(uid):
 
 def check_microphone():
     """The UID in the microphone's record, or None when there is no record."""
-    if not os.path.lexists(MICROPHONE_RECORD):
+    try:
+        os.lstat(MICROPHONE_RECORD)
+    except FileNotFoundError:
         return None
+    except OSError:
+        pass  # check_place refuses it
     check_place(
         MICROPHONE_RECORD, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
         ("LAUNCH_MICROPHONE_PATH", "LAUNCH_MICROPHONE_MODE"),

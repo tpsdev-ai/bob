@@ -18,14 +18,17 @@ Python 3.9+, the standard library, on macOS.
 
 import ctypes
 import json
+import os
 import re
+import stat
 import sys
 
 DEVICE_UNAVAILABLE = "VOICE_DEVICE_UNAVAILABLE"
 PERMISSION_REQUIRED = "VOICE_MIC_PERMISSION_REQUIRED"
 CAPTURE_INCONCLUSIVE = "VOICE_CAPTURE_INCONCLUSIVE"
 
-RECORD = re.compile(r"[^\x00-\x1f\x7f]+\n?")  # launch.py --check has the same
+RECORD = re.compile(r"([^\x00-\x1f\x7f]+)\n?")
+RECORD_OWNER = 0  # root
 RATE_HZ = 48000
 BLOCK_BYTES = 1920  # 20 ms
 BLOCKS = 10  # that the queue fills in turn
@@ -39,6 +42,15 @@ LIBRARIES = {
     "objc": "/usr/lib/libobjc.A.dylib",
 }
 STATUS, NUMBER, POINTER, TEXT = ctypes.c_int32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_char_p
+LONG, BOOLEAN = ctypes.c_long, ctypes.c_ubyte
+
+
+class Range(ctypes.Structure):
+    """CFRange."""
+
+    _fields_ = [("start", LONG), ("length", LONG)]
+
+
 # Each function that is called: what it returns, then what it takes.
 FUNCTIONS = {
     "CoreAudio": {
@@ -54,18 +66,20 @@ FUNCTIONS = {
         "AudioQueueAllocateBuffer": (STATUS, POINTER, NUMBER, POINTER),
         "AudioQueueEnqueueBuffer": (STATUS, POINTER, POINTER, NUMBER, POINTER),
         "AudioQueueStart": (STATUS, POINTER, POINTER),
-        "AudioQueueStop": (STATUS, POINTER, ctypes.c_ubyte),
-        "AudioQueueDispose": (STATUS, POINTER, ctypes.c_ubyte),
+        "AudioQueueStop": (STATUS, POINTER, BOOLEAN),
+        "AudioQueueDispose": (STATUS, POINTER, BOOLEAN),
     },
     "CoreFoundation": {
-        "CFStringCreateWithCString": (POINTER, POINTER, TEXT, NUMBER),
-        "CFStringGetCString": (ctypes.c_ubyte, POINTER, POINTER, ctypes.c_long, NUMBER),
+        "CFStringCreateWithBytes": (POINTER, POINTER, TEXT, LONG, NUMBER, BOOLEAN),
+        "CFStringGetLength": (LONG, POINTER),
+        "CFStringGetCharacters": (None, POINTER, Range, POINTER),
+        "CFEqual": (BOOLEAN, POINTER, POINTER),
         "CFRelease": (None, POINTER),
     },
     "objc": {
         "objc_getClass": (POINTER, TEXT),
         "sel_registerName": (POINTER, TEXT),
-        "objc_msgSend": (ctypes.c_long, POINTER, POINTER, POINTER),
+        "objc_msgSend": (LONG, POINTER, POINTER, POINTER),
     },
 }
 
@@ -94,6 +108,7 @@ RATE = address("nsrt")
 ALIVE = address("livn")
 INPUT_STREAMS = address("stm#", "inpt")
 INPUT_MUTE = address("mute", "inpt")
+LOSSES = (ALIVE.selector, INPUT_MUTE.selector)  # a change of these: what was heard goes
 ACCEPTED_TRANSPORTS = (four("usb "), four("bltn"))
 CURRENT_DEVICE = four("aqcd")
 UTF8 = 0x08000100
@@ -120,7 +135,7 @@ class Buffer(ctypes.Structure):
     _fields_ = [("capacity", NUMBER), ("data", POINTER), ("size", NUMBER)]
 
 
-ON_CHANGE = ctypes.CFUNCTYPE(STATUS, NUMBER, NUMBER, POINTER, POINTER)
+ON_CHANGE = ctypes.CFUNCTYPE(STATUS, NUMBER, NUMBER, ctypes.POINTER(Address), POINTER)
 ON_SOUND = ctypes.CFUNCTYPE(
     None, POINTER, POINTER, ctypes.POINTER(Buffer), POINTER, NUMBER, POINTER
 )
@@ -133,6 +148,23 @@ class Refused(Exception):
         super().__init__(reason)
         self.reason = reason
         self.code = code
+
+
+def read_record(path):
+    """The UID in the record. The file is root's, for no other account to write, and
+    no link. launch.py --check has its own reading: as root it loads no other file."""
+    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        found = os.fstat(handle)
+        if not stat.S_ISREG(found.st_mode) or found.st_uid != RECORD_OWNER or found.st_mode & 0o022:
+            raise Refused("record-file")
+        with open(handle, encoding="utf-8", closefd=False) as source:
+            line = RECORD.fullmatch(source.read())
+    finally:
+        os.close(handle)
+    if line is None:
+        raise Refused("record")
+    return line.group(1)
 
 
 class System:
@@ -148,14 +180,15 @@ class System:
 
     def string(self, text):
         """A CFString; the caller releases it."""
-        return POINTER(self.CFStringCreateWithCString(None, text.encode("utf-8"), UTF8))
+        data = text.encode("utf-8")
+        return POINTER(self.CFStringCreateWithBytes(None, data, len(data), UTF8, 0))
 
     def text(self, string):
         """The text of a CFString that is ours, which it releases."""
-        into = ctypes.create_string_buffer(1024)
-        fits = self.CFStringGetCString(string, into, len(into), UTF8)
+        units = (ctypes.c_uint16 * self.CFStringGetLength(string))()
+        self.CFStringGetCharacters(string, Range(0, len(units)), units)
         self.CFRelease(string)
-        return into.value.decode("utf-8") if fits else None
+        return bytes(units).decode("utf-16-le", "replace")
 
     def read(self, device, which, into):
         """A property in the ctypes value into; None when it cannot be read."""
@@ -177,11 +210,13 @@ class System:
         return None if status else size.value
 
     def devices(self):
-        size = NUMBER(self.size(HARDWARE, DEVICES) or 0)
-        numbers = (NUMBER * (size.value // ctypes.sizeof(NUMBER)))()
-        if self.AudioObjectGetPropertyData(
+        # Room for one more: CoreAudio gives what fits, so a full list may not be all.
+        numbers = (NUMBER * ((self.size(HARDWARE, DEVICES) or 0) // ctypes.sizeof(NUMBER) + 1))()
+        size = NUMBER(ctypes.sizeof(numbers))
+        status = self.AudioObjectGetPropertyData(
             HARDWARE, ctypes.byref(DEVICES), 0, None, ctypes.byref(size), numbers
-        ):
+        )
+        if status or size.value == ctypes.sizeof(numbers):
             raise Refused("no-list-of-devices")
         return numbers[: size.value // ctypes.sizeof(NUMBER)]
 
@@ -191,18 +226,32 @@ class System:
         return None if mute is None else mute != 0
 
     def find(self, uid):
-        """The number of the accepted device with this UID; raises Refused."""
-        found = [device for device in self.devices() if self.read_text(device, UID) == uid]
+        """The number of the only device with this UID; raises Refused."""
+        wanted, found = self.string(uid), []
+        try:
+            for device in self.devices():
+                its = self.read(device, UID, POINTER())
+                if its is None:
+                    raise Refused("unreadable-uid")  # it may be the same one
+                if self.CFEqual(its, wanted):
+                    found.append(device)
+                self.CFRelease(its)
+        finally:
+            self.CFRelease(wanted)
         if len(found) != 1:
             raise Refused("two-devices" if found else "no-device")
-        device = found[0]
+        return found[0]
+
+    def check(self, device):
+        """Raises Refused unless the device is one to open."""
+        if self.read(device, ALIVE, NUMBER()) != 1:
+            raise Refused("not-alive")
         if self.read(device, TRANSPORT, NUMBER()) not in ACCEPTED_TRANSPORTS:
             raise Refused("transport")
         if not self.size(device, INPUT_STREAMS):
             raise Refused("no-input-stream")
         if self.read(device, RATE, ctypes.c_double()) != RATE_HZ:
             raise Refused("rate")
-        return device
 
     def permission(self):
         """AVCaptureDevice's authorization status for sound, or None when it cannot be read."""
@@ -239,7 +288,9 @@ class Microphone:
         self._watched = []  # what has a listener: a device, or HARDWARE, and an address
         self._changed = None
         self._take = None
-        self._queue = None
+        self._queue = None  # until its disposal succeeded
+        self._runs = False  # whether its buffers go back to it
+        self._broken = None  # the status with which one did not
         # CoreAudio gets their addresses, so they have to live as long as this.
         self._on_change = ON_CHANGE(self._change)
         self._on_sound = ON_SOUND(self._sound)
@@ -248,15 +299,11 @@ class Microphone:
         if self._system is None:
             self._system = System()
         self._changed = changed
-        # Each listener comes before the reading: a change in between is not missed.
+        # Each listener comes before the reading: CoreAudio tells of a change in between.
         if not self._watch(HARDWARE, DEVICES):
             raise Refused("no-listener")
         try:
-            with open(self._record, encoding="utf-8") as source:
-                uid = source.read()
-            if not RECORD.fullmatch(uid):
-                raise Refused("record")
-            uid = uid.rstrip("\n")
+            uid = read_record(self._record)
             device = self._system.find(uid), uid
         except Exception:
             self._unwatch(but=HARDWARE)
@@ -266,10 +313,9 @@ class Microphone:
             self._unwatch(but=HARDWARE)
             self._device = device
         number = device[0]
-        if not self._watch(number, ALIVE):
+        if not all([self._watch(number, which) for which in (ALIVE, RATE, INPUT_STREAMS)]):
             raise Refused("no-listener")
-        if self._system.read(number, ALIVE, NUMBER()) != 1:
-            raise Refused("not-alive")
+        self._system.check(number)
         watched = self._watch(number, INPUT_MUTE)
         return device, self._system.mute(number) if watched else None
 
@@ -296,63 +342,81 @@ class Microphone:
             )
             self._watched.remove((device, which))
 
-    def _change(self, *_):
-        changed = self._changed
-        if changed is not None:
-            changed()
+    def _change(self, _, count, addresses, *rest):
+        self._changed(any(addresses[at].selector in LOSSES for at in range(count)))
         return 0
 
     def open(self, take):
+        self._dispose()  # of a queue that is still there
         status = self._system.permission()
         if status in (RESTRICTED, DENIED):
             raise Refused("permission", PERMISSION_REQUIRED)
-        self._take = take
+        self._broken = None
         try:
             self._start()
         except Exception:
-            self.close()
+            self._dispose()
             raise
+        self._take = take
         return PERMISSION_REQUIRED if status == NOT_DETERMINED else CAPTURE_INCONCLUSIVE
 
     def _start(self):
-        system, queue, wanted = self._system, POINTER(), self._device[1]
+        system, queue = self._system, POINTER()
         must(
             system.AudioQueueNewInput,
             *(ctypes.byref(PCM), self._on_sound, None, None, None, 0, ctypes.byref(queue)),
         )
         self._queue = queue
-        uid = system.string(wanted)
+        wanted = system.string(self._device[1])
         try:
-            must(system.AudioQueueSetProperty, queue, CURRENT_DEVICE, ctypes.byref(uid), ctypes.sizeof(uid))
+            must(system.AudioQueueSetProperty, queue, CURRENT_DEVICE, ctypes.byref(wanted), ctypes.sizeof(wanted))
+            self._must_use(wanted)
+            for _ in range(BLOCKS):
+                buffer = ctypes.POINTER(Buffer)()
+                must(system.AudioQueueAllocateBuffer, queue, BLOCK_BYTES, ctypes.byref(buffer))
+                must(system.AudioQueueEnqueueBuffer, queue, buffer, 0, None)
+            self._runs = True
+            must(system.AudioQueueStart, queue, None)
+            self._must_use(wanted)
         finally:
-            system.CFRelease(uid)
-        for _ in range(BLOCKS):
-            buffer = ctypes.POINTER(Buffer)()
-            must(system.AudioQueueAllocateBuffer, queue, BLOCK_BYTES, ctypes.byref(buffer))
-            must(system.AudioQueueEnqueueBuffer, queue, buffer, 0, None)
-        must(system.AudioQueueStart, queue, None)
-        used, size = POINTER(), NUMBER(ctypes.sizeof(POINTER))
-        must(system.AudioQueueGetProperty, queue, CURRENT_DEVICE, ctypes.byref(used), ctypes.byref(size))
-        if not used or system.text(used) != wanted:
+            system.CFRelease(wanted)
+
+    def _must_use(self, wanted):
+        """Raises Refused unless the queue's device is the one with this UID."""
+        system, used, size = self._system, POINTER(), NUMBER(ctypes.sizeof(POINTER))
+        must(system.AudioQueueGetProperty, self._queue, CURRENT_DEVICE, ctypes.byref(used), ctypes.byref(size))
+        if size.value != ctypes.sizeof(used) or not used:
+            raise Refused("unreadable-device")
+        same = system.CFEqual(used, wanted)
+        system.CFRelease(used)
+        if not same:
             raise Refused("another-device")
 
     def _sound(self, _, queue, buffer, *rest):
-        take, now = self._take, self._queue
-        runs = take is not None and now is not None and queue == now.value
-        size, data = buffer.contents.size, buffer.contents.data
-        if runs and size:
-            take((ctypes.c_ubyte * size).from_address(data))  # which copies it
-        ctypes.memset(data, 0, buffer.contents.capacity)
-        if runs:
-            self._system.AudioQueueEnqueueBuffer(queue, buffer, 0, None)
+        take, size, data = self._take, buffer.contents.size, buffer.contents.data
+        try:
+            if take is not None and size:
+                take((ctypes.c_ubyte * size).from_address(data))  # which copies it
+        finally:
+            ctypes.memset(data, 0, buffer.contents.capacity)
+            status = self._runs and self._system.AudioQueueEnqueueBuffer(queue, buffer, 0, None)
+            if status and self._runs:  # not because of a stop meanwhile
+                self._broken = status
+                self._changed(True)
 
     def close(self):
-        # AudioQueue.h: a stop waits for the callbacks, and after the disposal, which
-        # frees the buffers, none comes. Both hold outside of a callback.
-        queue, self._queue, self._take = self._queue, None, None
-        if queue is not None:
-            self._system.AudioQueueStop(queue, 1)  # the device may be gone
-            must(self._system.AudioQueueDispose, queue, 1)
+        self._dispose()
+        if self._broken is not None:
+            raise Refused(f"AudioQueueEnqueueBuffer:{self._broken}")
+
+    def _dispose(self):
+        # AudioQueue.h, of calls that succeed and that no callback makes: a stop waits
+        # for the callbacks, and after the disposal, which frees the buffers, none comes.
+        self._runs, self._take = False, None
+        if self._queue is not None:
+            self._system.AudioQueueStop(self._queue, 1)  # the device may be gone
+            must(self._system.AudioQueueDispose, self._queue, 1)
+            self._queue = None
 
 
 def main(argv):
