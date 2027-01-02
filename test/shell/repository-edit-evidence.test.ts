@@ -181,7 +181,8 @@ describe("repository evidence in the completion gate and exploration budget", ()
         { toolName: "read" },
       ]);
       expect(result.exitCode).toBe(0);
-      expect(read.mock.calls.filter(([path]) => typeof path === "number")).toHaveLength(4);
+      const soul = fs.statSync(join(agentsRoot, "builder", "soul.md"), { bigint: true }).ino;
+      expect(reads.filter((ino) => ino !== soul)).toHaveLength(4);
       for (const [name, count] of [
         ["tracked", 2],
         ["other", 1],
