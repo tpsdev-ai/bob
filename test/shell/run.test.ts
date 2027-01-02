@@ -1125,9 +1125,8 @@ describe("provider.notice_channel start checks (#579 slice 2)", () => {
 });
 
 // bob#674 (points 8 and 9): soul.md is read only for a session that holds no
-// web, and only when it is a regular file. In a named pipe's place the read
-// waits for a writer that never comes (so the agent start and `bob doctor` both
-// hang); in a folder's place it failed with a bare EISDIR.
+// web, and only when it is a regular file. Before, the read of a named pipe there
+// waited for a writer, and the read of a folder failed with a bare EISDIR.
 const CHILD_TIMEOUT_MS = 10_000;
 const SOUL_RUN_MODULE = fileURLToPath(new URL("../../src/shell/run.ts", import.meta.url));
 
@@ -1235,6 +1234,7 @@ describe("soul.md that is no regular file (#674)", () => {
         symlinkSync(target, soulPath);
       },
     ],
+    ["a link to a device", (soulPath: string) => symlinkSync("/dev/null", soulPath)],
   ])(
     "refuses %s in place of soul.md, naming the path",
     (_what, build) => {
@@ -1277,13 +1277,16 @@ describe("soul.md that is no regular file (#674)", () => {
     // off: only the resident policy leaves web_search out.
     writeAgent({ role: "ea", allow: ["web_search"], allowResidentWeb: false });
     const soulPath = join(agentDir, "soul.md");
-    mkdirSync(soulPath);
+    const soul = (persistent: boolean) =>
+      resolveRunConfig({ name: "agent-a", agentsRoot, persistent }).config.appendSystemPrompt;
 
-    // Persistent: resident, so the session holds no web and the soul is read.
-    expect(() => resolveRunConfig({ name: "agent-a", agentsRoot, persistent: true })).toThrow(
-      refusal(soulPath),
-    );
-    // Not persistent: a web session, whose soul is not read at all.
-    expect(resolveRunConfig({ name: "agent-a", agentsRoot }).config.appendSystemPrompt).toBe("");
+    writeFileSync(soulPath, "Resident persona.");
+    expect(soul(true)).toBe("Resident persona.");
+    expect(soul(false)).toBe("");
+
+    rmSync(soulPath);
+    mkdirSync(soulPath);
+    expect(() => soul(true)).toThrow(refusal(soulPath));
+    expect(soul(false)).toBe("");
   });
 });

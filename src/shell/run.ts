@@ -3260,10 +3260,8 @@ export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegis
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session
-// falls back to pi's default system prompt. Anything else than a regular file
-// (a folder, a named pipe, a device) is refused BEFORE it is opened: opening a
-// pipe waits for a writer that never comes, and a folder fails with a bare
-// EISDIR. statSync follows a link and does not open the path.
+// falls back to pi's default system prompt. What is there, or what a link leads
+// to, must be a regular file: the read of a named pipe waits for a writer.
 function readSoul(agentDir: string): string {
   const soulPath = join(agentDir, "soul.md");
   let isFile: boolean;
