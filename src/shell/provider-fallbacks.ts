@@ -209,7 +209,7 @@ export async function assertVoiceProvider(
  * keyless entry whose model models.json does not serve at the entry's address,
  * a VM-authenticated entry without its address or stand-in key in the agent's files,
  * a model whose API is not in `PROBE_APIS`, a window too small to compact, a
- * discord agent with no notice_channel, and a reachy agent (not supported yet).
+ * discord agent with no notice_channel.
  * The primary comes back through a probe too, so it is refused for such an API, and,
  * when its key comes from auth.json, for a key that refers to an environment
  * variable: building a fallback's session can remove that variable.
@@ -355,11 +355,6 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
         where,
         "this agent has the discord capability, so provider.notice_channel must name the channel provider notices go to.",
       );
-    }
-
-    // (e) reachy is not supported alongside fallbacks yet.
-    if (input.capabilities.includes("reachy")) {
-      throw refusal(where, "the reachy capability is not supported with provider.fallbacks yet.");
     }
   }
 
