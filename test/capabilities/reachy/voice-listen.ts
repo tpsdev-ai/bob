@@ -68,7 +68,8 @@ class Recorded(bytearray):
             pause.here()
 
 def dirty():
-    """How many of those buffers hold anything but zeros, between two rounds of the loop."""
+    """How many of those buffers hold anything but zeros. With the gate open it first
+    waits until the loop has finished two rounds."""
     if gate.passes.is_set():
         settle()
     return sum(any(b) for b in buffers)
@@ -222,8 +223,8 @@ def at_48k(samples):
     return array.array("h", (s for s in samples for _ in range(3))).tobytes()
 
 def say_aloud(seconds=0.2, **marks):
-    """Such samples into the microphone; their sha256, which is the utterance's when
-    they have both marks."""
+    """Such samples into the microphone; their sha256 at 16 kHz. An utterance can
+    include earlier sound from the ears' ring."""
     samples = speech(seconds, **marks)
     microphone.hear(at_48k(samples))
     return sidecar.hashlib.sha256(samples.tobytes()).hexdigest()
@@ -298,7 +299,7 @@ sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watche
 if options.get("ears") != "real":
     sidecar.bytearray = Recorded
     sidecar.load_ears = load_ears
-loads, loading = [], sidecar.load_ears  # one entry for each time the ears are loaded
+loads, loading = [], sidecar.load_ears  # one entry for each call of load_ears(), also one that fails
 sidecar.load_ears = lambda install: loads.append(install) or loading(install)
 threading.Thread(target=control, daemon=True).start()
 threading.Timer(120, os._exit, (1,)).start()  # whatever hangs, this ends
@@ -425,7 +426,8 @@ export interface Options {
   manner?: Manner;
   capture?: boolean;
   mute?: "absent" | "unknown";
-  /** `mismatch`: the wake word model is another; `real`: ears.py with its packages. */
+  /** `mismatch`: loading fails with the error for a wake word model whose tensors are
+   *  not the recorded ones; `real`: ears.py with its packages. */
   ears?: "mismatch" | "real";
   microphone?: boolean;
   /** The file in the test's folder that --stt-socket names, if not the server's socket. */

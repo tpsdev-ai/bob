@@ -45,8 +45,9 @@ Listening (capture on):
   - ears.py beside this file turns sound into utterances, with its packages and
     the wake word model in the Piper install's lib and with the install's
     models/silero_vad.onnx. Loading them needs a `configure` that asks for
-    capture, a microphone, a socket file at --stt-socket (whether anybody listens
-    on it is not checked) and a --stt-model that could be hashed;
+    capture, a microphone, a socket file at --stt-socket at that time (whether
+    anybody listens on it is not checked) and the digest of --stt-model from the
+    startup;
   - an utterance goes to the socket --stt-socket, and its text comes back
     (stt.c). One at a time: one that ears.py gives while the connection for
     another one is open is dropped and counted. The program ends each answer with
@@ -56,8 +57,10 @@ Listening (capture on):
     of the mute drop what was heard before, once the loop handles them. Right
     before a transcript's first byte the loop looks whether a command waits to be
     read or a change of the mute has not been handled; if so, the transcript
-    waits. A command that arrives after that look can cross it. The rest of a
-    transcript that has begun goes, as far as the connection still takes it;
+    waits. A command that arrives after that look can cross it. A transcript that
+    has begun can finish across a command or a change of the mute. When the link
+    ends, also when bob closes only its sending direction, the loop discards what
+    is still to be sent;
   - a change of the mute is handled at the loop's next step. Until then a `say`
     can still be accepted, and sound already heard can still go to the
     speech-to-text program on this machine; its text is dropped. Only a
@@ -588,10 +591,11 @@ class Hearing:
     thread of its own calls take(block). Either may raise. An open() that raises
     leaves the microphone closed itself: close() is not called after it.
 
-    `fault` stays until a configure: there is no microphone, or it did not open or
-    close; ears.py did not load, or failed; the program's socket file is not there,
-    or no connection to it could be made. A --stt-model that could not be hashed at
-    startup gives it again at each configure with capture on: that needs a restart.
+    `fault` stays until a configure: there was no microphone or no socket file of
+    the program at the last one; the microphone did not open or close; ears.py did
+    not load, or failed; no connection to the program could be made for an
+    utterance. A --stt-model that could not be hashed at startup gives it again at
+    each configure with capture on: that needs a restart.
     What goes wrong on a connection that was made ends with its utterance: an error
     of the connection, an answer that is cut off, empty, too long or not UTF-8, and
     the time limit."""
@@ -901,9 +905,10 @@ class Sidecar:
       error      with a code: a fault of Hearing, until a configure clears it; an
                  output that did not close, for as long as the sidecar runs; a mute
                  that cannot be read, until a later reading gives one;
-      playing    from the accepted `say` to 500 ms after the line's end. When
-                 stopping the output raised, the ears report an error in those
-                 500 ms, as long as no other line waits;
+      playing    from the accepted `say` to 500 ms after the line's end. While no
+                 line plays or waits, those 500 ms reflect the line that ended
+                 last: an error when stopping its output raised. A later `say`
+                 replaces that, also one whose synthesis fails;
       listening  the input is open then, unless the sidecar reports muted."""
 
     def __init__(self, server, mouth, mute, hearing, waker):
