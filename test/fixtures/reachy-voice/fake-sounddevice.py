@@ -11,7 +11,9 @@
 # beside it). A file beside this one picks a failure: import-fails (the import
 # raises OSError, as sounddevice's does when PortAudio does not load),
 # open-fails (opening a stream raises PortAudioError), start-fails (start() raises it), write-fails
-# (a write raises it), portaudio-elsewhere (the reported _libname is a path
+# (a write raises it), stop-fails and close-fails (stop() or close() raises it
+# when called with ignore_errors=False; the default is True, as in
+# sounddevice), portaudio-elsewhere (the reported _libname is a path
 # outside this directory), portaudio-wrong-path-in-lib (the reported _libname
 # is that marker file, in this directory but not at the wheel's PortAudio
 # path), libname-none and libname-number (_libname is None or 42). _libname is
@@ -88,8 +90,12 @@ class RawOutputStream:
         )
         return False
 
-    def stop(self):
+    def stop(self, ignore_errors=True):
         _report("stop")
+        if not ignore_errors and os.path.exists(os.path.join(_HERE, "stop-fails")):
+            raise PortAudioError("Error stopping stream")
 
-    def close(self):
+    def close(self, ignore_errors=True):
         _report("close")
+        if not ignore_errors and os.path.exists(os.path.join(_HERE, "close-fails")):
+            raise PortAudioError("Error closing stream")
