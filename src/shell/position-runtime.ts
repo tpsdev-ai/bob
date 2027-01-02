@@ -52,6 +52,7 @@ import {
 import { type InitResult, initAgent } from "./init.js";
 import { type OnboardResult, runOnboard, type SessionRunner } from "./onboard.js";
 import { initOverrideRepo } from "./overrides.js";
+import { positionAdoptCommand } from "./position-remedy.js";
 import { DEFAULT_POSITIONS_ROOT, type LoadedPosition, loadPosition } from "./positions.js";
 import { defaultProviderName, type ProviderRegistry } from "./provider-registry.js";
 import {
@@ -666,7 +667,7 @@ export function resolveAdoptedConfig(input: {
     const marker = readBindingMarker(input.agentDir);
     if (marker) {
       refuse(
-        `${input.name} was bound to a position but its host grant is missing from the host state root (the binding marker ${bindingMarkerPath(input.agentDir)} is present). Refusing to boot an adopted agent whose trust root cannot be read — there is no fallback to legacy, unratified resolution. Restore the grant, or run 'bob position adopt ${input.name} --as <position>' with the operator: it names the records to remove first.`,
+        `${input.name} was bound to a position but its host grant is missing from the host state root (the binding marker ${bindingMarkerPath(input.agentDir)} is present). Refusing to boot an adopted agent whose trust root cannot be read — there is no fallback to legacy, unratified resolution. Restore the grant, or run: ${positionAdoptCommand(input.name, "<position>", input.agentDir)} with the operator: it names the records to remove first.`,
       );
     }
     return undefined;

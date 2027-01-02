@@ -38,6 +38,7 @@ import {
 } from "./capability-loader.js";
 import type { HostGrant, RatifiedSnapshot } from "./host-grant.js";
 import { loadOverrides, type Overrides, resolvePositionFiles } from "./overrides.js";
+import { positionAdoptCommand } from "./position-remedy.js";
 import type { LoadedPosition } from "./positions.js";
 import { loadRole } from "./role-loader.js";
 import { type RoleToolCeiling, resolveToolNames, resolveToolPolicy } from "./tool-allowlist.js";
@@ -118,7 +119,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInputs): EffectiveC
   }
   if (position.hash !== grant.position.hash) {
     refuse(
-      `the "${position.manifest.name}" position on disk does not match the host-ratified hash (ratified ${grant.position.hash}, found ${position.hash}). Refusing to boot on an unratified position; run 'bob position adopt ${agent} --as ${grant.position.name}' with the operator: it names the records to remove first.`,
+      `the "${position.manifest.name}" position on disk does not match the host-ratified hash (ratified ${grant.position.hash}, found ${position.hash}). Refusing to boot on an unratified position; run: ${positionAdoptCommand(agent, grant.position.name, agentDir)} with the operator: it names the records to remove first.`,
     );
   }
   // The manifest's role AND version are pinned by the grant too. The hash covers
@@ -131,7 +132,7 @@ export function resolveEffectiveConfig(input: EffectiveConfigInputs): EffectiveC
   }
   if (position.manifest.version !== grant.position.version) {
     refuse(
-      `the "${position.manifest.name}" position is version "${position.manifest.version}", but the host grant ratified version "${grant.position.version}". Refusing to boot on an unratified position version; run 'bob position adopt ${agent} --as ${grant.position.name}' with the operator: it names the records to remove first.`,
+      `the "${position.manifest.name}" position is version "${position.manifest.version}", but the host grant ratified version "${grant.position.version}". Refusing to boot on an unratified position version; run: ${positionAdoptCommand(agent, grant.position.name, agentDir)} with the operator: it names the records to remove first.`,
     );
   }
 

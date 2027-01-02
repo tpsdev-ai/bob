@@ -16,6 +16,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -222,6 +223,8 @@ function capturingFactory(sink: RunSessionConfig[]): (c: RunSessionConfig) => Pr
   };
 }
 
+// The built CLI, for a test that must run a printed command as written.
+const CLI = join(import.meta.dir, "..", "..", "dist", "cli.js");
 const bobYamlPath = (name: string) => join(s.agentsRoot, name, "bob.yaml");
 const soulPath = (name: string) => join(s.agentsRoot, name, "soul.md");
 const grantFile = (name: string) => join(s.hostRoot, "grants", `${name}.json`);
@@ -2384,7 +2387,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       },
     },
     {
-      label: "the position has another version and the grant has the hash of the changed file",
+      label: "the position has another version and the grant has the updated position hash",
       as: posName,
       damage: (name) => {
         const file = join(s.positionsRoot, posName, "position.json");
@@ -2418,7 +2421,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
         err = e;
       }
       const message = String((err as Error)?.message);
-      expect(message).toContain(`run 'bob position adopt ${name} --as ${as}'`);
+      expect(message).toContain(`run: bob position adopt ${name} --as ${as}`);
       expect(message).toContain("it names the records to remove first.");
 
       let adoptErr: unknown;
@@ -2435,6 +2438,115 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       for (const path of records(name, agentDir)) rmSync(path, { recursive: true, force: true });
       expect(() => adoptIt(name)).not.toThrow();
       expect(() => resolveIt(name)).not.toThrow();
+
+      const { manifest, hash } = loadPosition(posName, { root: s.positionsRoot });
+      const expected = { name: posName, version: manifest.version, hash };
+      expect(readGrant(s.hostRoot, name)?.position).toEqual(expected);
+      expect(readBindingMarker(agentDir)?.position).toBe(posName);
+      expect(readBaseline(s.hostRoot, name)?.position).toEqual(expected);
     },
   );
+
+  // Two folders hold an agent of the same name: one is the default root of the
+  // test's HOME, the other is not. The command a refusal prints must look at
+  // the agent that was refused, so running it as written names THAT agent's
+  // binding marker — and, being a refusal, writes nothing in either folder.
+  it("the printed command names the agents root and, run as written, the refused agent's marker", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "bob-674-home-")));
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const name = "agent-a";
+      const defaultRoot = join(home, "agents");
+      const otherRoot = join(home, "agents other");
+      candidate(posName, {
+        version: "1.0.0",
+        role: "coder",
+        tools: ["read"],
+        capabilities: { permitted: [], default: [] },
+        files: [{ path: "soul.md", kind: "soul" }],
+      });
+      for (const agentsRoot of [defaultRoot, otherRoot]) {
+        initAgent({
+          name,
+          role: "coder",
+          provider: "exe-dev-gateway",
+          model: "claude-sonnet-4-6",
+          agentsRoot,
+          capabilities: [],
+          toolAllow: ["read"],
+          skipFlair: true,
+        });
+      }
+      const hostRoot = join(home, ".bob", "host");
+      adoptAgent({
+        name,
+        positionName: posName,
+        agentsRoot: otherRoot,
+        hostRoot,
+        positionsRoot: s.positionsRoot,
+      });
+      const agentDir = join(otherRoot, name);
+      rmSync(grantPath(hostRoot, name), { force: true });
+
+      let err: unknown;
+      try {
+        resolveRunConfig({ name, agentsRoot: otherRoot, hostRoot, positionsRoot: s.positionsRoot });
+      } catch (e) {
+        err = e;
+      }
+      const message = String((err as Error)?.message);
+      expect(message).toContain(`--agents-root '${otherRoot}'`);
+
+      const start = message.indexOf("run: ") + "run: ".length;
+      const command = message.slice(start, message.indexOf(" with the operator:", start));
+      const tokens = commandTokens(command);
+      expect(tokens[0]).toBe("bob");
+      const before = [...treeOf(defaultRoot), ...treeOf(otherRoot)];
+      const done = spawnSync(process.execPath, [CLI, ...tokens.slice(1)], {
+        env: { ...process.env, HOME: home },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      const output = `${done.stdout}\n${done.stderr}`;
+      expect(output).toContain(bindingMarkerPath(agentDir));
+      expect([...treeOf(defaultRoot), ...treeOf(otherRoot)]).toEqual(before);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  // The words of a printed command, honouring the single quotes around a path.
+  function commandTokens(command: string): string[] {
+    const tokens: string[] = [];
+    let current = "";
+    let quoted = false;
+    for (const ch of command) {
+      if (ch === "'") {
+        quoted = !quoted;
+        continue;
+      }
+      if (!quoted && /\s/.test(ch)) {
+        if (current !== "") tokens.push(current);
+        current = "";
+        continue;
+      }
+      current += ch;
+    }
+    if (current !== "") tokens.push(current);
+    return tokens;
+  }
+
+  // Every file under a folder, with its contents, in a stable order.
+  function treeOf(root: string): string[] {
+    const files: string[] = [];
+    for (const entry of readdirSync(root, { withFileTypes: true })) {
+      const path = join(root, entry.name);
+      if (entry.isDirectory()) files.push(...treeOf(path));
+      else files.push(`${path}\n${readFileSync(path, "utf8")}`);
+    }
+    return files.sort();
+  }
 });
