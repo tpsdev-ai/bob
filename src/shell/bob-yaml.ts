@@ -985,11 +985,13 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
 }
 
 // 1-based line of a sub-key inside a top-level block, falling back to the
-// block's own line.
+// block's own line. A key that is indented more than the block's first one
+// belongs to another mapping.
 export function lineOfKey(yamlText: string, blockKey: string, subKey: string): number {
   const lines = yamlText.split(/\r?\n/);
   let inBlock = false;
   let blockLine = 1;
+  let indent: number | undefined;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^[A-Za-z0-9_-]+\s*:/.test(line)) {
@@ -1000,6 +1002,9 @@ export function lineOfKey(yamlText: string, blockKey: string, subKey: string): n
     if (!inBlock) continue;
     const t = line.trim();
     if (t === "" || t.startsWith("#")) continue;
+    const at = line.search(/\S/);
+    indent ??= at;
+    if (at !== indent) continue;
     const m = t.match(/^([A-Za-z0-9_-]+)\s*:/);
     if (m && m[1] === subKey) return i + 1;
   }

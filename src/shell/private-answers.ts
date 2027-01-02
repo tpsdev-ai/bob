@@ -645,8 +645,6 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         onPayload: (body: unknown) => ({ ...(body as object), reasoning_effort: "none" }),
       };
       while (modelCalls < MODEL_CALLS) {
-        // A turn refuses while the model client's debug logging is on.
-        if (process.env.OPENAI_LOG?.trim() === "debug") throw new NoAnswer("OPENAI_LOG is debug");
         modelCalls += 1;
         const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));

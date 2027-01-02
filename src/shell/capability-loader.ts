@@ -23,6 +23,7 @@ import {
 } from "../capabilities/reachy/config.js";
 import {
   BobYamlError,
+  isOwnServerModel,
   lineOf,
   lineOfKey,
   type ProviderFallbackEntry,
@@ -35,7 +36,11 @@ import type { BobCapabilityManifest, CatalogEntry } from "./capability.js";
 import { lookupCapability as defaultLookup } from "./capability-catalog.js";
 import { resolveExtensionSource as defaultResolveSource } from "./capability-resolve.js";
 import { assertWebComposition, capabilityListView } from "./data-class.js";
-import { DEFAULT_PROVIDER_REGISTRY, type ProviderRegistry } from "./provider-registry.js";
+import {
+  DEFAULT_PROVIDER_REGISTRY,
+  type ProviderRegistry,
+  resolveRuntimeProviderName,
+} from "./provider-registry.js";
 import type { RoleTemplate } from "./role-loader.js";
 
 // One resolved, validated capability.
@@ -241,22 +246,28 @@ export function readVoiceWakeName(yamlText: string): string {
 }
 
 /** bob#356: `voice.provider`, the provider that answers voice turns, in the form of one
- *  `provider.fallbacks` entry. Undefined when bob.yaml sets none. */
+ *  `provider.fallbacks` entry, with a model that the local server runs itself. Undefined when
+ *  bob.yaml sets none. */
 export function readVoiceProvider(
   yamlText: string,
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): ProviderFallbackEntry | undefined {
   const value = readVoiceBlock(yamlText).provider;
   if (value === undefined) return undefined;
-  return readProviderEntry(
-    value,
-    registry,
-    (detail) => {
-      const line = lineOfKey(yamlText, "voice", "provider");
-      throw new BobYamlError("voice", line, `voice.provider: ${detail}`);
-    },
-    { entry: "", provider: "the provider of voice turns" },
-  );
+  const refuse = (detail: string): never => {
+    const line = lineOfKey(yamlText, "voice", "provider");
+    throw new BobYamlError("voice", line, `voice.provider: ${detail}`);
+  };
+  const words = { entry: "", provider: "the provider of voice turns" };
+  const entry = readProviderEntry(value, registry, refuse, words);
+  // Ollama passes some models on to ollama.com: one that its name says, and one that only the
+  // server knows. Asked for with `:local`, it serves the model itself or refuses (bob#613).
+  if (!isOwnServerModel(entry.model)) {
+    return refuse('"model" must not be an Ollama cloud model such as "name:cloud".');
+  }
+  const ollama = /^ollama(-newton)?$/.test(resolveRuntimeProviderName(entry.name, registry));
+  const model = ollama && !/:local$/i.test(entry.model) ? `${entry.model}:local` : entry.model;
+  return { ...entry, model };
 }
 
 /** bob#356 V2b: the agent's `voice.capture`. Absent is false, and false is the

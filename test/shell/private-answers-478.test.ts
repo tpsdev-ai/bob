@@ -281,9 +281,9 @@ describe("private answers (bob#478)", () => {
       expect(h.urls).toEqual([]);
       expect(h.reasons).toEqual(["local model refused"]);
     }
-    for (const [name, value, reason] of [
-      ["HTTP_PROXY", "http://127.0.0.1:9", "local model refused"],
-      ["OPENAI_LOG", "debug", "OPENAI_LOG is debug"],
+    for (const [name, value] of [
+      ["HTTP_PROXY", "http://127.0.0.1:9"],
+      ["OPENAI_LOG", "debug"],
     ] as const) {
       // Set during the first answer, it stops the next request; the next question makes none.
       const first = () => {
@@ -295,7 +295,7 @@ describe("private answers (bob#478)", () => {
       expect(h.requests, name).toHaveLength(1);
       expect(await h.ask("again")).toBe(NO_ANSWER_LINE);
       expect(h.requests, name).toHaveLength(1);
-      expect(h.reasons.at(-1)).toBe(reason);
+      expect(h.reasons.at(-1)).toBe("local model refused");
       await cleanUp();
     }
   });

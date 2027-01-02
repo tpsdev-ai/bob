@@ -274,6 +274,8 @@ export function privateModelRefusal(
   const env = (binding.env ?? (() => process.env))();
   const proxy = PROXY_VARIABLES.find((name) => env[name] !== undefined);
   if (proxy !== undefined) return `the proxy variable ${proxy} is set in this process`;
+  // The OpenAI client then prints a refusal's text, which can repeat the question.
+  if (env.OPENAI_LOG?.trim() === "debug") return "OPENAI_LOG is debug in this process";
   let url: URL;
   try {
     url = new URL(row.endpoint);

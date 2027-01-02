@@ -65,6 +65,7 @@ const ENV_KEYS = [
   LOOPBACK_KEY,
   "OPENROUTER_API_KEY",
   "HTTP_PROXY",
+  "OPENAI_LOG",
   "BOB_PERSISTENT",
   "BOB_CAP_REACHY",
 ] as const;
@@ -158,14 +159,18 @@ function voiceAnswer(body: Asked): string {
     : sse({ tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] }, "tool_calls");
 }
 
-/** The voice provider. */
-async function voiceServer(status = 200): Promise<{ baseUrl: string; asked: Asked[] }> {
+/** The voice provider. `seen` runs before each answer. */
+async function voiceServer(
+  status = 200,
+  seen = () => {},
+): Promise<{ baseUrl: string; asked: Asked[] }> {
   const asked: Asked[] = [];
   const server = createServer(async (req, res) => {
     let text = "";
     for await (const part of req) text += part;
     const body = JSON.parse(text) as Asked;
     asked.push(body);
+    seen();
     res.writeHead(status, { "content-type": "text/event-stream" });
     res.end(voiceAnswer(body));
   });
@@ -334,7 +339,7 @@ describe("a voice turn and its model (#356)", () => {
     const world = await start();
     try {
       await expect(world.handle.admitTurn(VOICE, SPOKEN)).rejects.toThrow(
-        "the provider ollama refused voice-model: down",
+        "the provider ollama refused voice-model:local: down",
       );
       expect(voice.asked).toHaveLength(1);
       expect(existsSync(join(dir, "provider-refusal.json"))).toBe(false);
@@ -363,6 +368,64 @@ describe("a voice turn and its model (#356)", () => {
   }, 60_000);
 });
 
+describe("what a voice turn's request holds (#356)", () => {
+  /** One voice turn, with `change` made to models.json before or after the start. */
+  async function turnWith(name: string, before: boolean, change: object) {
+    const own = ownProvider();
+    const voice = await voiceServer();
+    writeAgent(entry(name, voice.baseUrl));
+    const path = applyModelScaffold(AGENT, root, registry());
+    const write = () => {
+      const file = JSON.parse(readFileSync(path, "utf8"));
+      const [provider] = Object.values(file.providers) as { models: object[] }[];
+      Object.assign(provider?.models[0] as object, change);
+      writeFileSync(path, JSON.stringify(file));
+    };
+    if (before) write();
+    const world = await start();
+    try {
+      if (!before) write();
+      await world.handle.admitTurn(VOICE, SPOKEN).catch(() => {});
+      expect(world.voice()).toHaveLength(1);
+    } finally {
+      await world.handle.shutdown();
+    }
+    return [voice.asked.length, own.length];
+  }
+
+  const other = { model: "another-model" };
+  it.each([
+    ["no server when models.json puts another model into it", "ollama", true, other, 0],
+    ["no server when models.json puts another model into it", "ollama", false, other, 0],
+    ["no server when models.json puts another model into it", "room", true, other, 0],
+    ["no server when models.json puts another model into it", "room", false, other, 0],
+    ["the voice provider with another setting of models.json", "ollama", true, { top_p: 1 }, 2],
+    ["the voice provider with another setting of models.json", "room", true, { top_p: 1 }, 2],
+  ])(
+    "goes to %s (%s, before the start: %p)",
+    async (_, name, before, samplingParams, asked) => {
+      expect(await turnWith(name, before, { samplingParams })).toEqual([asked, 0]);
+    },
+    60_000,
+  );
+
+  it("is not sent once OPENAI_LOG is debug, with which a refused request's text is printed", async () => {
+    ownProvider();
+    const voice = await voiceServer(200, () => {
+      process.env.OPENAI_LOG = "debug";
+    });
+    writeAgent(entry("room", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    try {
+      await world.handle.admitTurn(VOICE, SPOKEN).catch(() => {});
+      expect(voice.asked).toHaveLength(1);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+});
+
 describe("a voice turn and the host's Google policy (#356)", () => {
   it("asks an address that the policy listed when the session was built until the turn ends, and the next voice turn asks nothing", async () => {
     const own = ownProvider();
@@ -385,7 +448,8 @@ describe("a voice turn and the host's Google policy (#356)", () => {
     const world = await start();
     try {
       await world.handle.admitTurn(VOICE, SPOKEN);
-      expect(asked).toHaveLength(2);
+      // Ollama serves a model that is asked for with `:local` itself, or refuses.
+      expect(asked.map(({ model }) => model)).toEqual(["voice-model:local", "voice-model:local"]);
       const next = world.handle.admitTurn({ ...VOICE, utteranceId: "utt_2" }, SPOKEN);
       await expect(next).rejects.toThrow("is not loopback or a host-ratified address");
       expect([asked.length, own.length]).toEqual([2, 0]);
@@ -439,6 +503,16 @@ describe("voice.provider at the start (#356)", () => {
       'voice.provider: needs a "context_window" (the tokens ollama/m may hold).',
     ],
     [
+      "an Ollama cloud model",
+      entry("ollama", undefined, "large:cloud"),
+      'voice.provider: "model" must not be an Ollama cloud model such as "name:cloud".',
+    ],
+    [
+      "an Ollama cloud model with a size, on a row of the operator",
+      entry("room", undefined, "team/large:31b-Cloud"),
+      'voice.provider: "model" must not be an Ollama cloud model such as "name:cloud".',
+    ],
+    [
       "a name alone",
       ["  provider: ollama"],
       "voice.provider: must be a mapping with name, model and context_window.",
@@ -484,13 +558,31 @@ describe("voice.provider at the start (#356)", () => {
     expect(start.sessions).toBe(0);
   });
 
-  it("refuses while a proxy variable is set, as the guard does", async () => {
-    process.env.HTTP_PROXY = "http://127.0.0.1:1";
+  it.each([
+    ["HTTP_PROXY", "http://127.0.0.1:1", "the proxy variable HTTP_PROXY is set"],
+    ["OPENAI_LOG", " debug", "OPENAI_LOG is debug"],
+  ])("refuses while %s is %s, as the guard does", async (name, value, said) => {
+    process.env[name] = value;
     const start = await startOf(entry("ollama", "http://127.0.0.1:11434/v1"));
-    expect(start.said).toContain(
-      "bob: voice.provider: the proxy variable HTTP_PROXY is set in this process",
-    );
+    expect(start.said).toContain(`bob: voice.provider: ${said} in this process`);
     expect(start.sessions).toBe(0);
+  });
+
+  it("asks for an Ollama model with `:local`, once, and for another server's as it is written", () => {
+    const model = (name: string, id: string) =>
+      readVoiceProvider(["voice:", ...entry(name, undefined, id)].join("\n"), registry())?.model;
+    expect(model("ollama", "m:12b")).toBe("m:12b:local");
+    expect(model("ollama-newton", "m")).toBe("m:local");
+    expect(model("ollama", "m:Local")).toBe("m:Local");
+    expect(model("room", "m")).toBe("m");
+  });
+
+  it("takes an address as the URL that it is: 127.1 is 127.0.0.1", async () => {
+    const voice = entry("ollama", "http://127.1:11434/v1");
+    writeAgent(voice);
+    const models = readFileSync(applyModelScaffold(AGENT, root, registry()), "utf8");
+    expect(JSON.parse(models).providers.ollama.baseUrl).toBe("http://127.0.0.1:11434/v1");
+    expect((await startOf(voice)).said).toBe("started");
   });
 
   it("starts with ollama at 127.0.0.1 once `bob models` has written its model", async () => {
@@ -541,6 +633,10 @@ describe("voice.provider at the start (#356)", () => {
       expect(read("voice:\n  capture: false\n  bogus: 1\n")).toThrow(
         `bob.yaml "voice:" block, line ${above + 3}: unknown key "bogus" — supported keys are ${keys}`,
       );
+      // `provider` has a key of the same name.
+      expect(read(["voice:", ...entry("ollama"), "  model: m\n"].join("\n"))).toThrow(
+        `bob.yaml "voice:" block, line ${above + 6}: unknown key "model" — supported keys are ${keys}`,
+      );
     }
   });
 
@@ -557,12 +653,13 @@ describe("voice.provider at the start (#356)", () => {
 
 describe("bob models writes the voice provider's model (#356)", () => {
   const LOCAL = "http://127.0.0.1:11434/v1";
-  const OLLAMA = ["  name: ollama", "  model: own-model", "  context_window: 65536"];
-  const OTHER = ["  models:", "    - id: other", "      context_window: 65536"];
+  // bob asks Ollama for the voice model with `:local`: only then can it be one of these.
+  const OLLAMA = ["  name: ollama", "  model: own-model:local", "  context_window: 65536"];
+  const OTHER = ["  models:", "    - id: other:local", "      context_window: 65536"];
   const FALLBACK = [
     "  fallbacks:",
     "    - name: ollama",
-    "      model: spare",
+    "      model: spare:local",
     "      context_window: 65536",
   ];
   const scaffold = () =>
@@ -573,13 +670,13 @@ describe("bob models writes the voice provider's model (#356)", () => {
     const own = { baseUrl: "http://localhost:11434/v1", api: "openai-completions" };
     writeFileSync(
       join(root, AGENT, ".pi-agent", "models.json"),
-      JSON.stringify({ providers: { ollama: { ...own, models: [{ id: "own-model" }] } } }),
+      JSON.stringify({ providers: { ollama: { ...own, models: [{ id: "own-model:local" }] } } }),
     );
     const { ollama } = scaffold();
     expect(ollama).toMatchObject(own);
     expect(ollama.models).toEqual([
-      { id: "own-model" },
-      expect.objectContaining({ id: "voice-model", contextWindow: 65536, baseUrl: LOCAL }),
+      { id: "own-model:local" },
+      expect.objectContaining({ id: "voice-model:local", contextWindow: 65536, baseUrl: LOCAL }),
     ]);
     const piDir = join(root, AGENT, ".pi-agent");
     const models = await ModelRuntime.create({
@@ -587,18 +684,21 @@ describe("bob models writes the voice provider's model (#356)", () => {
       modelsPath: join(piDir, "models.json"),
     });
     const address = (id: string) => models.getModel("ollama", id)?.baseUrl;
-    expect([address("own-model"), address("voice-model")]).toEqual([own.baseUrl, LOCAL]);
+    expect([address("own-model:local"), address("voice-model:local")]).toEqual([
+      own.baseUrl,
+      LOCAL,
+    ]);
   });
 
   it.each([
-    ["the agent's own", "own-model", OLLAMA],
-    ["one of provider.models", "other", [...OLLAMA, ...OTHER]],
+    ["the agent's own", "own-model:local", OLLAMA],
+    ["one of provider.models", "other:local", [...OLLAMA, ...OTHER]],
     [
       "a fallback's",
-      "spare",
+      "spare:local",
       [...OWN_PROVIDER, ...FALLBACK, "      base_url: http://127.0.0.2/v1"],
     ],
-    ["a fallback's, at its row's address", "spare", [...OWN_PROVIDER, ...FALLBACK]],
+    ["a fallback's, at its row's address", "spare:local", [...OWN_PROVIDER, ...FALLBACK]],
   ])("refuses a model that is %s at another address, and writes nothing", (_, model, own) => {
     writeAgent(entry("ollama", LOCAL, model), own);
     expect(scaffold).toThrow(
@@ -608,10 +708,10 @@ describe("bob models writes the voice provider's model (#356)", () => {
   });
 
   it("refuses a model whose address bob.yaml and the registry do not tell, also when models.json has it", () => {
-    writeAgent(entry("omlx", LOCAL, "own-model"), ["  name: omlx", ...OLLAMA.slice(1)]);
+    writeAgent(entry("omlx", LOCAL, "own-model:local"), ["  name: omlx", ...OLLAMA.slice(1)]);
     const path = join(root, AGENT, ".pi-agent", "models.json");
     const before = JSON.stringify({
-      providers: { omlx: { baseUrl: LOCAL, models: [{ id: "own-model" }] } },
+      providers: { omlx: { baseUrl: LOCAL, models: [{ id: "own-model:local" }] } },
     });
     writeFileSync(path, before);
     expect(scaffold).toThrow(
@@ -621,16 +721,16 @@ describe("bob models writes the voice provider's model (#356)", () => {
   });
 
   it("takes a model that the provider block names at the same address, and another model of a fallback", () => {
-    writeAgent(entry("ollama", LOCAL, "own-model"), [...OLLAMA, `  base_url: ${LOCAL}`]);
+    writeAgent(entry("ollama", LOCAL, "own-model:local"), [...OLLAMA, `  base_url: ${LOCAL}`]);
     expect(scaffold().ollama.models).toHaveLength(1);
     // An own provider without a base_url is at its row's address.
     const room = [OLLAMA[0]?.replace("ollama", "room") ?? "", ...OLLAMA.slice(1)];
-    writeAgent(entry("room", LOCAL, "own-model"), room);
+    writeAgent(entry("room", LOCAL, "own-model:local"), room);
     expect(scaffold()["room-runtime"].models).toHaveLength(1);
-    writeAgent(entry("ollama", LOCAL, "own-model"));
+    writeAgent(entry("ollama", LOCAL, "own-model:local"));
     expect(scaffold().ollama.models).toHaveLength(1);
     const fallback = [...OWN_PROVIDER, ...FALLBACK, `      base_url: ${LOCAL}`];
-    writeAgent(entry("ollama", LOCAL, "spare"), fallback);
+    writeAgent(entry("ollama", LOCAL, "spare:local"), fallback);
     expect(scaffold().ollama.models).toHaveLength(2);
     writeAgent(entry("ollama", LOCAL), fallback);
     expect(scaffold().ollama.models).toHaveLength(3);
