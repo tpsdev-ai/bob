@@ -55,14 +55,16 @@ function filesUnder(dir: string): string[] {
 
 /** bob's end of a connection. What bob's own decoder says against a line, and his two
  *  checks against a health line, is in `problems`, except for the ears fields in
- *  `refused`. A health line has the generation of the last configure, or of an earlier
- *  one until the first line with the next. */
+ *  `refused`. Each configure with a new generation waits in `unanswered` for the first
+ *  health line with it; until that one, health lines have the generation before. */
 async function bob(
   sc: Started,
   { capture = true, generation = 1, refused = [] as string[], reads = true } = {},
 ) {
   const seen: string[] = [];
   const problems: string[] = [];
+  const unanswered: number[] = [];
+  const phases: Record<string, string[]> = {};
   const expected = {
     version: VERSION,
     profile: "voice" as const,
@@ -72,20 +74,21 @@ async function bob(
     wakeModelSha256: WAKE_SHA256,
     sttModelSha256: sha256("a speech-to-text model"),
   };
-  const generations = [generation];
   const judge = (line: string) => {
     const got = decodeLine(line);
     if (got.kind === "health") {
-      if (got.health.generation === generations[1]) generations.shift();
-      expected.generation = generations[0] ?? 0;
+      if (got.health.generation === unanswered[0]) expected.generation = unanswered.shift() ?? 0;
       const ears = checkEarsHealth(got.health, expected)
         .map(earsFailureLabel)
         .filter((label) => !refused.includes(label));
       problems.push(...checkMouthHealth(got.health, expected), ...ears);
       const { state, code } = got.health.ears as { state: string; code: string | null };
       seen.push([state, code, got.health.muted ? "muted" : null].filter(Boolean).join(" "));
-    } else if (got.kind === "playback") seen.push(got.playback.phase);
-    else if (got.kind === "transcript") {
+    } else if (got.kind === "playback") {
+      const { playbackId, phase } = got.playback;
+      phases[playbackId] = [...(phases[playbackId] ?? []), phase];
+      seen.push(phase);
+    } else if (got.kind === "transcript") {
       const fields = Object.keys(JSON.parse(line)).sort().join();
       if (fields !== "text,ts,type,wakeHeard" || !got.transcript.wakeHeard) problems.push(fields);
       seen.push(`text: ${got.transcript.text}`);
@@ -93,16 +96,16 @@ async function bob(
   };
   const link = await connect(sc, { capture, generation, reads }, judge);
   const configure = (next = generation) => {
-    if (next !== generations.at(-1)) generations.push(next);
+    if (next !== (unanswered.at(-1) ?? expected.generation)) unanswered.push(next);
     return link.configure(next);
   };
-  /** Waits until so many lines came, and takes them. */
+  /** Waits until so many lines came, and takes them; every configure has its answer then. */
   const take = async (count: number) => {
     await until(() => seen.length >= count || problems.length > 0, `${count} lines: ${seen}`);
-    expect(problems).toEqual([]);
+    expect({ problems, unanswered }).toEqual({ problems: [], unanswered: [] });
     return seen.splice(0);
   };
-  return { ...link, configure, take, seen, problems };
+  return { ...link, configure, take, seen, problems, unanswered, phases };
 }
 type Bob = Awaited<ReturnType<typeof bob>>;
 
@@ -195,6 +198,22 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     await sc.stt.got[0]?.reply("late");
     await until(() => sc.log().includes("ears.stt_deadline count=1"), "the counter");
     await settled(sc);
+    expect(b.seen).toEqual([]);
+    expect(await sc.run("dirty()")).toBe(0);
+  });
+
+  it.concurrent("when the time is over before the first byte is sent, the program gets no sound, though the connection takes it", async () => {
+    const sc = await start({ manner: { answer: "late" } });
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("setattr(sidecar, 'STT_DEADLINE_S', 0)");
+    await sc.run("say_aloud()");
+    const utterance = await until(() => sc.stt.got[0], "the connection");
+    await until(() => utterance.whole, "the hang-up");
+    expect(utterance.sound.length).toBe(0);
+    await until(() => sc.log().includes("ears.stt_deadline count=1\n"), "the counter");
+    await settled(sc);
+    expect(sc.log().match(/ears\.stt_\w+ count=\d+/g)).toEqual(["ears.stt_deadline count=1"]);
     expect(b.seen).toEqual([]);
     expect(await sc.run("dirty()")).toBe(0);
   });
@@ -331,7 +350,8 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     );
     it.concurrent.each(cases)("%s, %s", async (action, _, act, reach) => {
       const sc = await start({ manner: "wait" });
-      let b = await bob(sc);
+      const first = await bob(sc);
+      let b = first;
       await b.take(1);
       await reach(sc);
       const before = sc.stt.got.length;
@@ -347,6 +367,10 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(await sc.run("it._hearing._text")).toBe(null);
       for (const old of sc.stt.got) if (!old.over) await old.reply("from before");
       await settled(sc);
+      if (b !== first) {
+        await until(() => first.conn.destroyed, "the end of the first connection");
+        expect([first.seen, first.problems]).toEqual([[], []]);
+      }
       // Listening again: only what was said since then.
       await sc.run("it.set_mute(False) or output.plays.set()");
       await until(() => sc.run("it._hearing.is_open()"), "the open input");
@@ -381,17 +405,18 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       const b = await bob(sc);
       await b.take(1);
       await sc.run(
-        'setattr(it._speaker._mouth, "synthesize", lambda text, works=it._speaker._mouth.synthesize: noted.append(sound_now()) or works(text))',
+        'setattr(it._speaker._mouth, "synthesize", lambda text, works=it._speaker._mouth.synthesize: noted.append(dirty_copies()) or works(text))',
       );
+      // Sound whose first byte is that of a line for bob.
       await sc.run(
-        "threading.Thread(target=say_aloud, args=(0.02, ), kwargs={'hit': False}, name='slow').start()",
+        "threading.Thread(target=microphone.takes[-1], args=(b'{' * 1920,), name='slow').start()",
       );
       await until(() => sc.run("pause.reached.is_set()"), "the copy");
       await b.say("hello");
       await new Promise((r) => setTimeout(r, 100)); // for a loop that does not wait for it
       await sc.run("pause.over.set()");
       expect(await b.take(4)).toEqual(["playing", "started", "ended", "listening"]);
-      expect(await sc.run("[noted, dirty()]")).toEqual([[0], 0]);
+      expect(await sc.run("[noted, len(copies), dirty()]")).toEqual([[0], 1, 0]);
     });
 
     it.concurrent("set_mute() returns while a text is being decoded: that text is not sent", async () => {
@@ -410,6 +435,34 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(b.seen).toEqual([]);
       expect(await sc.run("dirty()")).toBe(0);
     });
+
+    it.concurrent.each([
+      ["a line to speak", (b) => b.say("since then"), ["playing", "started", "ended", "listening"]],
+      ["a new configure", (b) => b.configure(2), ["listening"]],
+      ["the end of the connection", (b) => b.conn.end(), []],
+    ] as [string, (b: Bob) => unknown, string[]][])(
+      "%s comes while the loop waits for the lock under which a text goes out: that text is not sent",
+      async (_, ask, lines) => {
+        const sc = await start({ manner: { answer: "from before" } });
+        const b = await bob(sc);
+        await b.take(1);
+        const closed = new Promise((done) => b.conn.once("close", done));
+        await sc.run(
+          "[lock := it._mutes.lock, lock.acquire(), setattr(it._mutes, 'lock', Watch(lock))] and None",
+        );
+        await sc.run("say_aloud()");
+        await until(() => sc.run("it._mutes.lock.asked.is_set()"), "the loop at the lock");
+        await ask(b);
+        const there = "len(real_select.select([it._link.conn], [], [], 0)[0])";
+        await until(() => sc.run(there), "the command");
+        await sc.run("lock.release()");
+        if (lines.length) expect(await b.take(lines.length)).toEqual(lines);
+        else await closed;
+        await settled(sc);
+        expect([b.seen, b.problems]).toEqual([[], []]);
+        expect(await sc.run("dirty()")).toBe(0);
+      },
+    );
 
     it.concurrent("set_mute() waits for a text that is being handed to the connection; one that changes nothing lets the next text go", async () => {
       const sc = await start();
@@ -471,18 +524,23 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(sc.log().split("close.failed error=OSError\n").length).toBe(3);
     });
 
-    it.concurrent("a text that bob did not read before a mute is not sent after it; the lines around it are", async () => {
+    it.concurrent("a text of which no byte is out before a mute is not sent after it; the lines before and behind it are", async () => {
       const sc = await start({ manner: { answer: "from before" } });
       const b = await bob(sc, { reads: false });
       await until(() => sc.run("it._hearing.is_open()"), "the open input");
-      while ((await sc.run("it._link.unsent()")) < 50) await b.send("state");
+      const lines = ["listening"]; // for the configure, and one for each request
+      const ask = () => lines.push("listening") && b.send("state");
+      while ((await sc.run("it._link.unsent()")) < 50) await ask();
       await sc.run("say_aloud()");
       await until(() => sc.run("any(entry[2] for entry in it._link._out)"), "the waiting text");
+      await ask();
+      await settled(sc);
+      expect(await sc.run("it._link._out[-1][2]")).toBe(false);
       await sc.run("it.set_mute(True)");
       await settled(sc);
       b.conn.resume();
       await until(() => b.seen.at(-1) === "listening muted", "the last line");
-      expect(new Set(b.seen)).toEqual(new Set(["listening", "listening muted"]));
+      expect(b.seen).toEqual([...lines, "listening muted"]);
       expect(await sc.run("dirty()")).toBe(0);
       expect(b.problems).toEqual([]);
     });
@@ -537,7 +595,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         await closed;
         expect(b.seen.length).toBeGreaterThan(0);
         expect(b.seen).not.toContain("text: from before");
-        expect(b.problems).toEqual([]);
+        expect([b.problems, b.unanswered]).toEqual([[], []]);
         expect(await sc.run("dirty()")).toBe(0);
       },
     );
@@ -556,6 +614,31 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(sc.log()).toContain("reachy-voice: send.not_read\n");
     expect(await sc.run("dirty()")).toBe(0);
     expect(await (await bob(sc)).take(1)).toEqual(["listening"]);
+  });
+
+  const LIMIT = 256 * 1024;
+  it.concurrent.each([
+    ["256 KiB still to send, without the part of the first line that is out: bob stays", LIMIT, 0],
+    ["one byte more than that still to send: bob is disconnected", LIMIT + 1, 1],
+  ])("%s", async (_, left, ends) => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("setattr(it._link, 'conn', Narrow(it._link.conn, room=16))");
+    // A refused say has an answer of a known length: lines of 100 bytes, and the rest.
+    const empty = '{"type":"playback","playbackId":"","phase":"failed"}\n'.length;
+    const ask = (length: number) =>
+      `${JSON.stringify({ command: "say", args: { text: "", playbackId: "x".repeat(length - empty) } })}\n`;
+    const whole = Math.floor((left + 16 - 60) / 100);
+    b.conn.write(ask(100).repeat(whole) + ask(left + 16 - 100 * whole));
+    const handled = () => sc.log().split("say.refused").length - 1;
+    await until(() => handled() === whole + 1, "every answer");
+    await settled(sc);
+    const unsent = "it._link and sum(len(line) - sent for line, sent, _ in it._link._out)";
+    expect(await sc.run(unsent)).toBe(ends ? null : left);
+    if (ends) await until(() => sc.log().includes("disconnected"), "the end");
+    // Each line over the limit gives one of these: only the last line was.
+    expect(sc.log().split("send.not_read").length - 1).toBe(ends);
   });
 
   it.concurrent("500 ms after the output was closed the input opens, not before; a say in that time keeps it closed", async () => {
@@ -621,7 +704,34 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(await b.take(2)).toEqual(["ended", "listening"]);
   });
 
-  it.concurrent("a full queue and a block over 500 ms are dropped and counted, and the microphone's thread never waits", async () => {
+  it.concurrent("a block that is dropped while the input is being closed is counted", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("microphone.takes[-1](bytes(48002))");
+    await until(() => sc.log().includes("ears.blocks_dropped count=1\n"), "the counter");
+    // Another one right before the closing takes effect.
+    await sc.run(
+      "setattr(it._hearing._input, 'close', lambda close=it._hearing._input.close: microphone.takes[-1](bytes(48002)) or close())",
+    );
+    await b.configure(2);
+    expect(await b.take(1)).toEqual(["listening"]);
+    await until(() => sc.log().includes("ears.blocks_dropped count=2\n"), "the second one");
+  });
+
+  it.concurrent("while the input's lock is held the microphone's thread does not wait, and its block is not taken", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("gate.shut()");
+    const late = await sc.run(
+      "[lock := it._hearing._input._copying, lock.acquire(), made := len(buffers), late := threading.Thread(target=microphone.takes[-1], args=(b'{' * 1920,)), late.start(), late.join(5)] and [late.is_alive(), waiting(), len(buffers) - made]",
+    );
+    await sc.run("lock.release()");
+    expect(late).toEqual([false, 0, 0]);
+  });
+
+  it.concurrent("a full queue drops the block that comes, as one over 500 ms is, and both are counted", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -716,6 +826,19 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(opens).toBe(2);
   });
 
+  it.concurrent("a health line goes out when only the code is another one", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("output.plays.clear() or output.fails.add('close')");
+    await b.say("one");
+    expect(await b.take(2)).toEqual(["playing", "started"]);
+    await sc.run("it.set_mute(None)");
+    expect(await b.take(1)).toEqual(["error VOICE_MUTE_UNREADABLE muted"]);
+    await sc.run("output.plays.set()");
+    expect(await b.take(2)).toEqual(["failed", "error VOICE_PLAYBACK_UNCERTAIN muted"]);
+  });
+
   it.concurrent("lines wait their turn, each with its own end: a failed one, one that raises, and the sixth, which is refused", async () => {
     const sc = await start();
     const b = await bob(sc);
@@ -724,8 +847,8 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     await sc.run(
       'setattr(it._speaker._mouth, "synthesize", lambda text, works=it._speaker._mouth.synthesize: 1 / 0 if text == "raise" else works(text))',
     );
-    for (const text of ["one", "fail", "raise", "four", "five"]) await b.say(text);
-    await b.say("six");
+    const ids: string[] = [];
+    for (const text of ["one", "fail", "raise", "four", "five", "six"]) ids.push(await b.say(text));
     expect(await b.take(3).then((lines) => lines.sort())).toEqual(["failed", "playing", "started"]);
     expect(sc.log()).toMatch(/say\.refused playback=[0-9a-f]{16} reason=waiting/);
     await sc.run("output.plays.set()");
@@ -733,6 +856,9 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       ...["ended", "failed", "failed"],
       ...["started", "ended", "started", "ended", "listening"],
     ]);
+    const spoken = ["started", "ended"];
+    const each = [spoken, ["failed"], ["failed"], spoken, spoken, ["failed"]];
+    expect(b.phases).toEqual(Object.fromEntries(ids.map((id, i) => [id, each[i]])));
     expect(sc.log()).toMatch(/say\.error error=ZeroDivisionError playback=[0-9a-f]{16}/);
   });
 
@@ -834,6 +960,22 @@ describe("bob#356 V2b 3c-1 — the sidecar and bob's own capability", () => {
 describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
   const spoken = ["started", "ended"];
 
+  it.concurrent("a configure keeps the ears that are loaded; the one after a failure of theirs loads them again", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("[first := it._hearing._ears] and None");
+    await b.configure(2);
+    expect(await b.take(1)).toEqual(["listening"]);
+    expect(await sc.run("it._hearing._ears is first")).toBe(true);
+    await sc.run("setattr(first._wake, 'step', None)");
+    await sc.run("say_aloud(0.02, hit=False)");
+    expect(await b.take(1)).toEqual(["error VOICE_MODEL_UNAVAILABLE"]);
+    await b.configure(3);
+    expect(await b.take(1)).toEqual(["listening"]);
+    expect(await sc.run("it._hearing._ears in (None, first)")).toBe(false);
+  });
+
   it.concurrent("with capture off it does not load ears.py, open the microphone or connect, and the next command waits for the line, as before", async () => {
     const sc = await start({ ears: "real" });
     const b = await bob(sc, { capture: false });
@@ -923,6 +1065,18 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
       "say_aloud(1.0)",
       "VOICE_MODEL_UNAVAILABLE",
     ],
+    [
+      "no socket can be made for the program",
+      "next_socket(raises)",
+      "say_aloud(1.0)",
+      "VOICE_MODEL_UNAVAILABLE",
+    ],
+    [
+      "the program's socket cannot be set up",
+      "next_socket(lambda *made: Conn(socket.socket(*made), setblocking=raises))",
+      "say_aloud(1.0)",
+      "VOICE_MODEL_UNAVAILABLE",
+    ],
   ])(
     "%s: the code, closed and overwritten, until bob's next configure; the mouth speaks",
     async (name, breaks, then, code) => {
@@ -935,6 +1089,8 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
       await until(() => b.seen.includes(`error ${code}`), "the code");
       await b.take(1);
       expect(await sc.run("[it._hearing.is_open(), dirty()]")).toEqual([false, 0]);
+      if (then === "say_aloud(1.0)")
+        await until(() => sc.log().includes("ears.stt_unreachable count=1\n"), "the counter");
       await b.say("hello");
       expect(await b.take(2)).toEqual(spoken);
       await sc.run("microphone.fails.clear()");

@@ -55,14 +55,15 @@ class Pause:
         self.over.wait(10)
 pause, noted = Pause(), []
 
-# Every bytearray that sidecar.py and the stand-in ears make from now on. The thread
-# "slow" pauses when it has made one.
-buffers = []
+# With the stand-in ears: every bytearray that sidecar.py and ears.py make from now
+# on. The thread "slow" pauses when it has made one; \`copies\` has those.
+buffers, copies = [], []
 class Recorded(bytearray):
     def __init__(self, *args):
         super().__init__(*args)
         buffers.append(self)
         if threading.current_thread().name == "slow":
+            copies.append(self)
             pause.here()
 
 def dirty():
@@ -71,9 +72,19 @@ def dirty():
         settle()
     return sum(any(b) for b in buffers)
 
-def sound_now():
-    """How many that are no line for bob do, now."""
-    return sum(any(b) and b[:1] != b"{" for b in buffers)
+def dirty_copies():
+    """How many of those that the thread "slow" made do, now."""
+    return sum(any(b) for b in copies)
+
+class Watch:
+    """A lock that notes when somebody is about to take it."""
+    def __init__(self, lock):
+        self.lock, self.asked = lock, threading.Event()
+    def __enter__(self):
+        self.asked.set()
+        self.lock.acquire()
+    def __exit__(self, *_):
+        self.lock.release()
 
 class Conn:
     """A connection of which the test replaces some calls."""
@@ -91,6 +102,16 @@ class Narrow(Conn):
         sent = self.conn.send(data[: self.room])
         self.room -= sent
         return sent
+
+def raises(*_):
+    raise OSError("the test's")
+
+def next_socket(make):
+    """sidecar.py gets its next socket from \`make\`, and the ones after it as before."""
+    def once(*args):
+        sidecar.socket = socket
+        return make(*args)
+    sidecar.socket = Conn(socket, socket=once)
 
 def close_raises(conn):
     def close():
@@ -482,7 +503,12 @@ export async function connect(
       generation: next,
       capture,
     });
-  const say = (text: string) => send("say", { text, playbackId: `play_${randomUUID()}` });
+  /** Gives the line's playback id. */
+  const say = async (text: string) => {
+    const playbackId = `play_${randomUUID()}`;
+    await send("say", { text, playbackId });
+    return playbackId;
+  };
   await configure(generation);
   return { conn, send, configure, say };
 }

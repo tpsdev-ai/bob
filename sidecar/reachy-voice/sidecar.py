@@ -138,7 +138,7 @@ OUTPUT_PACKAGES = ("cffi", "_sounddevice_data")
 # Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
 MAX_SAYS = 5  # the line that plays and those that wait, with capture on
-MAX_UNSENT_BYTES = 256 * 1024  # for a client that does not read
+MAX_UNSENT_BYTES = 256 * 1024  # what may still be to send; over it, bob does not read
 
 # How a playback ended.
 CERTAIN = "certain"  # close() returned and stop() did not raise, or the output never opened
@@ -515,9 +515,10 @@ class Transcription:
         self._sent = 0
         self._answer = bytearray(MAX_ANSWER_BYTES + 1)  # one more, to notice it
         self._length = 0
-        self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.conn.setblocking(False)
+        self.conn = None
         try:
+            self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.conn.setblocking(False)
             self.conn.connect(path)
         except OSError:
             self.close()
@@ -559,7 +560,8 @@ class Transcription:
         """Overwrites both buffers and hangs up."""
         wipe(self._sound)
         wipe(self._answer)
-        hang_up(self.conn)
+        if self.conn is not None:
+            hang_up(self.conn)
 
 
 class Hearing:
@@ -636,9 +638,9 @@ class Hearing:
     def drop(self):
         """Closes the input, overwrites our buffers and hangs up on the program:
         step() gives no text of anything heard before this."""
-        self._count_dropped()
         if self._input is not None:
             self._input.close()
+            self._count_dropped()  # the input counts no more now
             self._input = None
             try:
                 self._microphone.close()
@@ -709,7 +711,8 @@ class Hearing:
             return None
         text = None
         try:
-            if self._text.conn in ready:
+            # Nothing is sent or read once the time is over, and no late text counts.
+            if time.monotonic() < self._text.deadline and self._text.conn in ready:
                 text = self._text.step()
             if time.monotonic() >= self._text.deadline:
                 raise NoText("stt_deadline")
@@ -782,7 +785,7 @@ class Link:
         line = bytearray((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
         self._out.append([line, 0, transcript])
         self.flush()
-        if sum(len(line) for line, _, _ in self._out) > MAX_UNSENT_BYTES:
+        if sum(len(line) - sent for line, sent, _ in self._out) > MAX_UNSENT_BYTES:
             log("send.not_read")
             self.over = True
 
@@ -802,18 +805,18 @@ class Link:
         return True
 
     def flush(self):
-        """Sends what the connection takes now, and overwrites what is out. A
-        transcript, and what is behind it, waits while there is a command to read or
-        a mute to handle: either can drop it."""
+        """Sends what the connection takes now, and overwrites what is out. Right
+        before a transcript's first byte it looks: while a change of the mute is not
+        handled or a command waits to be read, the transcript and what is behind it
+        wait, because either can drop it. A command that comes after that look can
+        cross the transcript."""
         while self._out and not self.over:
             line, sent, transcript = self._out[0]
             if not transcript or sent:
                 more = self._send_from(line, sent)
-            elif self._unread():
-                return
             else:
                 with self._mutes.lock:
-                    if self._mutes.waiting:
+                    if self._mutes.waiting or self._unread():
                         return
                     more = self._send_from(line, 0)
             if not more:
