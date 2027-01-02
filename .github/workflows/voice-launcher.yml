@@ -145,7 +145,7 @@ jobs:
             test/capabilities/reachy/voice-real-packages-356.test.ts \
             test/capabilities/reachy/voice-ears-python-356.test.ts \
             test/capabilities/reachy/voice-microphone-356.test.ts \
-            test/capabilities/reachy/runbook-install.test.ts \
+            test/capabilities/reachy/voice-host-prepare-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
       # bob#356 V2b 1b: the speech-to-text program. Two builds in different
@@ -207,5 +207,18 @@ jobs:
           report="$RUNNER_TEMP/stt-proofs.xml"
           bun test test/capabilities/reachy/voice-stt-356.test.ts \
             test/capabilities/reachy/voice-listen-real-356.test.ts \
+            --reporter=junit --reporter-outfile="$report"
+          scripts/junit-no-skips.sh "$report"
+      # bob#356: voice-host.sh in a temporary folder, and then as root with its
+      # real paths. That makes the account jarvis-sidecar on this runner, so it
+      # comes last.
+      - name: Install, start and back (no skips)
+        env:
+          BOB_VOICE_HOST_PROOFS: "1"
+        run: |
+          set -eu
+          report="$RUNNER_TEMP/voice-host.xml"
+          bun test test/capabilities/reachy/voice-host-356.test.ts \
+            test/capabilities/reachy/voice-host-root-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"

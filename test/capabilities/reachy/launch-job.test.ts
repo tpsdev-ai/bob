@@ -894,7 +894,7 @@ if derived != [1]:
   // that refusal it reads the host's launchd domains.
   it("runs as a script: an unsupported argument exits 1 with the usage line and prints nothing", () => {
     const result = spawnSync("python3", ["-I", tool, "--unsupported"], { encoding: "utf8" });
-    expect(result.stderr).toBe("usage: launch.py [--stt | --check]\n");
+    expect(result.stderr).toBe("usage: launch.py [--voice FILE | --stt | --check]\n");
     expect(result.stdout).toBe("");
     expect(result.status).toBe(1);
   });
