@@ -358,7 +358,7 @@ describe("what each line shows", () => {
       if (command.command === "configure") {
         send(sock, [
           health(command.args.generation as number),
-          transcript("hey jarvis what time is it\u001b[31m"),
+          transcript("hey jarvis what time is it\u202e\u001b[31m"),
         ]);
         setTimeout(() => sock.destroy(), 50);
       }
@@ -370,9 +370,7 @@ describe("what each line shows", () => {
       [
         "import os, pty, sys",
         "def read(fd):",
-        "    data = os.read(fd, 4096)",
-        "    os.write(1, data)",
-        "    return data",
+        "    return os.read(fd, 4096)",
         "status = pty.spawn(sys.argv[1:], read)",
         "sys.exit(os.waitstatus_to_exitcode(status))",
         "",
@@ -398,6 +396,7 @@ describe("what each line shows", () => {
     expect(output).toContain("heard: hey jarvis what time is it");
     expect(output).toContain("after the name: what time is it");
     expect(output).not.toContain("\u001b");
+    expect(output).not.toContain("\u202e");
     expect(output).not.toContain("UTF-16 units");
   }, 20_000);
 });
@@ -739,6 +738,21 @@ describe("what ends the run early", () => {
     expect(run.output()).toContain("the end of stdin");
     expect(run.output()).not.toContain("playback: the command asks");
     expect(side.received.filter((c) => c.command === "say")).toHaveLength(0);
+  }, 20_000);
+
+  it("exits 130 on Ctrl-C after the first prompt", async () => {
+    const side = await standIn((command, sock) => {
+      if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
+    });
+    const run = launch([...baseArgs(side.socket), "--only", "phrase,pause"]);
+    await until(
+      () => run.output().includes("Press Enter after five questions"),
+      "the phrase prompt",
+    );
+    run.child.kill("SIGINT");
+    expect(await run.done).toBe(130);
+    expect(run.output()).toContain("interrupted");
+    expect(run.output()).not.toContain("the exercises were run");
   }, 20_000);
 
   it("ends when a say's write fails, with no further prompt or say", async () => {
