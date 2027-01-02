@@ -2375,15 +2375,17 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
     }
   };
 
-  const rows: Array<{ label: string; damage: (name: string) => void }> = [
+  const rows: Array<{ label: string; as: string; damage: (name: string) => void }> = [
     {
       label: "the position's file has changed",
+      as: posName,
       damage: () => {
         writeFileSync(join(s.positionsRoot, posName, "soul.md"), "changed soul\n");
       },
     },
     {
       label: "the position has another version and the grant has the hash of the changed file",
+      as: posName,
       damage: (name) => {
         const file = join(s.positionsRoot, posName, "position.json");
         const manifest = JSON.parse(readFileSync(file, "utf8"));
@@ -2396,6 +2398,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
     },
     {
       label: "the grant is missing",
+      as: "<position>",
       damage: (name) => {
         rmSync(grantPath(s.hostRoot, name), { force: true });
       },
@@ -2404,7 +2407,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
 
   it.each(rows)(
     "$label: the refusal names the command, adopt names every record, and removing them unbinds",
-    ({ damage }) => {
+    ({ as, damage }) => {
       const { name, agentDir } = adoptableAgent("f674");
       damage(name);
 
@@ -2415,7 +2418,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
         err = e;
       }
       const message = String((err as Error)?.message);
-      expect(message).toContain(`bob position adopt ${name} --as `);
+      expect(message).toContain(`run 'bob position adopt ${name} --as ${as}'`);
       expect(message).toContain("it names the records to remove first.");
 
       let adoptErr: unknown;

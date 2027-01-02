@@ -298,7 +298,7 @@ describe("runDoctor", () => {
     expect(check?.detail).toMatch(/role/);
   });
 
-  it("FAIL when the agent's role does not exist, naming the roles directory and the generic fix (bob#674)", () => {
+  it("FAIL when the agent's role does not exist, naming the role and the generic fix (bob#674)", () => {
     const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
     writeFileSync(
       join(agentDir, "bob.yaml"),
