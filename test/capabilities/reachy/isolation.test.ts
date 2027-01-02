@@ -44,7 +44,8 @@
 //        plist for the label may sit in /Library/LaunchDaemons or
 //        /Library/LaunchAgents (bob#356 V2b 1a). Where launchd loaded the label
 //        is `launch.py --check`'s, run as root (RUNBOOK step 5), and so is the
-//        speech-to-text job; here only the path chains of its files are checked.
+//        speech-to-text job; here only the path chains of its files are checked,
+//        and that of the microphone's record when there is one.
 //   [P8] The DEPLOYED socket (the pinned state root): 0660, owner
 //        jarvis-sidecar, group jarvis-voice, in a 0750 directory of that owner
 //        and group; an outsider's connect is refused.

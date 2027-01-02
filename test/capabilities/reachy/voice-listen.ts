@@ -183,7 +183,7 @@ class Microphone:
         self.log.append([what, time.time()])
         if what in self.fails:
             raise RuntimeError("the test's")
-    def open(self, take):
+    def open(self, take, waits):
         self.did("open")
         self.takes.append(take)
     def close(self):
@@ -346,7 +346,8 @@ if "standIn" in options:
         "set_rate": (number, ctypes.c_double), "set_streams": (number, number),
     }.items():
         getattr(audio, name).argtypes, getattr(audio, name).restype = takes, None
-    audio.deliver.argtypes, audio.listening.argtypes = (text, number), (number,)
+    audio.deliver.argtypes = audio.deliver_late.argtypes = (text, number)
+    audio.listening.argtypes = (number,)
 if "record" in options:
     def beside(name, load_beside=sidecar.load_beside):
         """microphone.py takes this account for root, and the stand-in for the libraries."""

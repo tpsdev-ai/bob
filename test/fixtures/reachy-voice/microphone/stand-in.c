@@ -102,29 +102,27 @@ void unplug(unsigned id) {
     tell(kAudioObjectSystemObject, kAudioHardwarePropertyDevices);
 }
 
-void set_mute(unsigned id, int mute) {
-    find(id)->mute = mute;
-    tell(id, kAudioDevicePropertyMute);
-}
+#define SET(field, value, selector)                                                                \
+    do {                                                                                           \
+        pthread_mutex_lock(&lock);                                                                 \
+        find(id)->field = value;                                                                   \
+        pthread_mutex_unlock(&lock);                                                               \
+        tell(id, selector);                                                                        \
+    } while (0)
 
-void set_alive(unsigned id, unsigned alive) {
-    find(id)->alive = alive;
-    tell(id, kAudioDevicePropertyDeviceIsAlive);
-}
+void set_mute(unsigned id, int mute) { SET(mute, mute, kAudioDevicePropertyMute); }
 
-void set_rate(unsigned id, double rate) {
-    find(id)->rate = rate;
-    tell(id, kAudioDevicePropertyNominalSampleRate);
-}
+void set_alive(unsigned id, unsigned alive) { SET(alive, alive, kAudioDevicePropertyDeviceIsAlive); }
 
-void set_streams(unsigned id, unsigned streams) {
-    find(id)->streams = streams;
-    tell(id, kAudioDevicePropertyStreams);
-}
+void set_rate(unsigned id, double rate) { SET(rate, rate, kAudioDevicePropertyNominalSampleRate); }
+
+void set_streams(unsigned id, unsigned streams) { SET(streams, streams, kAudioDevicePropertyStreams); }
 
 int listening(unsigned id) {
     int found = 0;
+    pthread_mutex_lock(&lock);
     for (int i = 0; i < 16; i++) found += listeners[i].call != NULL && listeners[i].object == id;
+    pthread_mutex_unlock(&lock);
     return found;
 }
 
@@ -238,14 +236,16 @@ OSStatus AudioObjectRemovePropertyListener(AudioObjectID object,
     return noErr;
 }
 
-/* ─── the one audio queue ─── */
+/* ─── the audio queue: one at a time, each with its own address ─── */
 
 static AudioQueueInputCallback callback;
 static void *callback_data;
 static char queue_uid[128];
 static AudioQueueBufferRef buffers[32];
 static int empty, runs; /* empty: the buffers that wait to be filled */
-#define QUEUE ((AudioQueueRef)&callback)
+static char queues[1024];
+static int made;
+#define QUEUE ((AudioQueueRef)&queues[made])
 #define STEP(more)                                                                                 \
     do {                                                                                           \
         note(__func__ + strlen("AudioQueue"), more);                                               \
@@ -266,6 +266,18 @@ int deliver(const void *sound, unsigned size) {
     return 1;
 }
 
+/* A buffer of the queue before this one comes late. Gives its first byte after that. */
+int deliver_late(const void *sound, unsigned size) {
+    AudioQueueRef before = (AudioQueueRef)&queues[made - 1];
+    AudioQueueBufferRef buffer;
+    AudioTimeStamp start = {0};
+    AudioQueueAllocateBuffer(before, 1920, &buffer);
+    memcpy(buffer->mAudioData, sound, size);
+    buffer->mAudioDataByteSize = size;
+    callback(callback_data, before, buffer, &start, size / 2, NULL);
+    return *(char *)buffer->mAudioData;
+}
+
 OSStatus AudioQueueNewInput(const AudioStreamBasicDescription *f, AudioQueueInputCallback call,
                             void *client, CFRunLoopRef loop, CFStringRef mode, UInt32 flags,
                             AudioQueueRef *queue) {
@@ -283,6 +295,7 @@ OSStatus AudioQueueNewInput(const AudioStreamBasicDescription *f, AudioQueueInpu
     callback_data = client;
     strlcpy(queue_uid, "the default device", sizeof queue_uid);
     empty = 0;
+    made++;
     *queue = QUEUE;
     return noErr;
 }
@@ -319,7 +332,7 @@ OSStatus AudioQueueAllocateBuffer(AudioQueueRef queue, UInt32 size, AudioQueueBu
 
 OSStatus AudioQueueEnqueueBuffer(AudioQueueRef queue, AudioQueueBufferRef buffer, UInt32 more,
                                  const AudioStreamPacketDescription *descriptions) {
-    if (strstr(fails, __func__) != NULL) return -1;
+    if (strstr(fails, __func__) != NULL || queue != QUEUE) return -1;
     const char *sound = buffer->mAudioData;
     for (UInt32 i = 0; i < buffer->mAudioDataBytesCapacity; i++)
         if (sound[i] != 0) {
@@ -342,8 +355,10 @@ OSStatus AudioQueueStart(AudioQueueRef queue, const AudioTimeStamp *start) {
     return noErr;
 }
 
-/* It hands over two buffers with a part of their sound; the second says it has none. */
+/* It hands over two buffers with a part of their sound; the second says it has none.
+ * One that fails does nothing: the queue runs on. */
 OSStatus AudioQueueStop(AudioQueueRef queue, Boolean now) {
+    STEP(now ? " now" : " later");
     int waited = empty;
     for (int i = 0; runs && i < 2; i++) {
         AudioQueueBufferRef buffer = buffers[i];
@@ -355,7 +370,6 @@ OSStatus AudioQueueStop(AudioQueueRef queue, Boolean now) {
         if (*(char *)buffer->mAudioData != 0) note("a buffer was not overwritten", "");
     }
     runs = 0;
-    STEP(now ? " now" : " later");
     return noErr;
 }
 

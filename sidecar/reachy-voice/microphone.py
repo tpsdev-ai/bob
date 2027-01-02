@@ -10,8 +10,9 @@ built in, has an input stream and runs at 48000 Hz. Otherwise there is no
 microphone; no other device is taken instead.
 
   microphone.py --list    one JSON line for each device with an input: name, uid,
-                          transport, rate, and whether its mute can be read.
-                          It opens no stream.
+                          transport, rate, whether its mute can be read, and
+                          `usable`: whether the sidecar takes the device when the
+                          record has this uid. It opens no stream.
 
 Python 3.9+, the standard library, on macOS.
 """
@@ -151,12 +152,18 @@ class Refused(Exception):
 
 
 def read_record(path):
-    """The UID in the record. The file is root's, for no other account to write, and
-    no link. launch.py --check has its own reading: as root it loads no other file."""
+    """The UID in the record. The file is root's, its mode lets no other account write
+    it, and it has one name and is no link. ACLs are not read here (the release check's
+    [P7] does). launch.py --check has its own reading: as root it loads no other file."""
     handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         found = os.fstat(handle)
-        if not stat.S_ISREG(found.st_mode) or found.st_uid != RECORD_OWNER or found.st_mode & 0o022:
+        if (
+            not stat.S_ISREG(found.st_mode)
+            or found.st_uid != RECORD_OWNER
+            or found.st_mode & 0o022
+            or found.st_nlink != 1
+        ):
             raise Refused("record-file")
         with open(handle, encoding="utf-8", closefd=False) as source:
             line = RECORD.fullmatch(source.read())
@@ -276,6 +283,16 @@ def must(call, *arguments):
         raise Refused(f"{call.__name__}:{status}")
 
 
+def end_process():
+    """This closes an input that neither a stop nor a disposal closed. A log that takes
+    nothing does not hold it up."""
+    try:
+        os.set_blocking(2, False)
+        os.write(2, b"reachy-voice: microphone.not_closed\n")
+    finally:
+        os._exit(1)
+
+
 class Microphone:
     """The device of a record, for sidecar.py (its class Hearing says what each call
     does). One thread makes the calls; CoreAudio calls changed() and take() from any
@@ -288,8 +305,8 @@ class Microphone:
         self._watched = []  # what has a listener: a device, or HARDWARE, and an address
         self._changed = None
         self._take = None
-        self._queue = None  # until its disposal succeeded
-        self._runs = False  # whether its buffers go back to it
+        self._queue = None  # until its disposal succeeded; no other one is made before that
+        self._runs = None  # its address, while its buffers go back to it
         self._broken = None  # the status with which one did not
         # CoreAudio gets their addresses, so they have to live as long as this.
         self._on_change = ON_CHANGE(self._change)
@@ -346,21 +363,21 @@ class Microphone:
         self._changed(any(addresses[at].selector in LOSSES for at in range(count)))
         return 0
 
-    def open(self, take):
+    def open(self, take, waits):
         self._dispose()  # of a queue that is still there
         status = self._system.permission()
         if status in (RESTRICTED, DENIED):
             raise Refused("permission", PERMISSION_REQUIRED)
         self._broken = None
         try:
-            self._start()
+            self._start(waits)
         except Exception:
             self._dispose()
             raise
         self._take = take
         return PERMISSION_REQUIRED if status == NOT_DETERMINED else CAPTURE_INCONCLUSIVE
 
-    def _start(self):
+    def _start(self, waits):
         system, queue = self._system, POINTER()
         must(
             system.AudioQueueNewInput,
@@ -375,7 +392,9 @@ class Microphone:
                 buffer = ctypes.POINTER(Buffer)()
                 must(system.AudioQueueAllocateBuffer, queue, BLOCK_BYTES, ctypes.byref(buffer))
                 must(system.AudioQueueEnqueueBuffer, queue, buffer, 0, None)
-            self._runs = True
+            self._runs = queue.value
+            if waits():
+                raise Refused("changed", None)
             must(system.AudioQueueStart, queue, None)
             self._must_use(wanted)
         finally:
@@ -393,14 +412,16 @@ class Microphone:
             raise Refused("another-device")
 
     def _sound(self, _, queue, buffer, *rest):
-        take, size, data = self._take, buffer.contents.size, buffer.contents.data
+        # A buffer of a queue from before this one is only overwritten.
+        take = self._take if self._runs == queue else None
+        size, data = buffer.contents.size, buffer.contents.data
         try:
             if take is not None and size:
                 take((ctypes.c_ubyte * size).from_address(data))  # which copies it
         finally:
             ctypes.memset(data, 0, buffer.contents.capacity)
-            status = self._runs and self._system.AudioQueueEnqueueBuffer(queue, buffer, 0, None)
-            if status and self._runs:  # not because of a stop meanwhile
+            status = self._runs == queue and self._system.AudioQueueEnqueueBuffer(queue, buffer, 0, None)
+            if status and self._runs == queue:  # not because of a stop meanwhile
                 self._broken = status
                 self._changed(True)
 
@@ -412,10 +433,15 @@ class Microphone:
     def _dispose(self):
         # AudioQueue.h, of calls that succeed and that no callback makes: a stop waits
         # for the callbacks, and after the disposal, which frees the buffers, none comes.
-        self._runs, self._take = False, None
+        self._runs = self._take = None
         if self._queue is not None:
-            self._system.AudioQueueStop(self._queue, 1)  # the device may be gone
-            must(self._system.AudioQueueDispose, self._queue, 1)
+            stopped = self._system.AudioQueueStop(self._queue, 1) == 0  # the device may be gone
+            try:
+                must(self._system.AudioQueueDispose, self._queue, 1)
+            except Refused:
+                if stopped:
+                    raise
+                end_process()
             self._queue = None
 
 
@@ -423,13 +449,27 @@ def main(argv):
     if argv != ["--list"]:
         raise SystemExit("usage: microphone.py --list")
     system = System()
+
+    def usable(device, uid):
+        """Whether the sidecar takes this device with this UID in the record."""
+        line = uid and RECORD.fullmatch(uid)
+        if not line or line.group(1) != uid:
+            return False
+        try:
+            system.check(device)
+            return system.find(uid) == device
+        except Refused:
+            return False
+
     for device in system.devices():
         if not system.size(device, INPUT_STREAMS):
             continue
+        uid = system.read_text(device, UID)
         transport = system.read(device, TRANSPORT, NUMBER())
         line = {
             "name": system.read_text(device, NAME),
-            "uid": system.read_text(device, UID),
+            "uid": uid,
+            "usable": usable(device, uid),
             "transport": transport and transport.to_bytes(4, "big").decode("latin-1").strip(),
             "rate": system.read(device, RATE, ctypes.c_double()),
             "muteReadable": system.mute(device) is not None,

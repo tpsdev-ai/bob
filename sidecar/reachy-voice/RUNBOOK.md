@@ -19,8 +19,8 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or reports `VOICE_DEVICE_UNAVAILABLE`. |
-| `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input (step 5). |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or its health line has the code for which it does not. |
+| `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input, and which of them the sidecar takes (step 5). |
 | `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, up to 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone and a client asks for capture. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the two GUI-domain jobs, the sidecar's and with `--stt` the speech-to-text one, and their check (`--check`, run as root; step 5). |
@@ -552,22 +552,26 @@ sidecar opens for capture. A speakerphone can be two devices with one name; only
 the one with an input is in this list:
 
 ```sh
-$PYTHON -I $INSTALL/microphone.py --list   # {"name": ..., "uid": ..., "transport": "usb", "rate": 48000.0, "muteReadable": true}
+$PYTHON -I $INSTALL/microphone.py --list   # {"name": ..., "uid": ..., "usable": true, "transport": "usb", "rate": 48000.0, "muteReadable": true}
 ```
 
-Write the `uid` of its line into the record, with the speakerphone plugged in:
+With the speakerphone plugged in, take its line if it says `"usable": true`, and write
+that line's `uid` into the record. The block makes a new file and moves it into place:
 
 ```sh
 MICROPHONE_UID='<the uid>'
-printf '%s\n' "$MICROPHONE_UID" | sudo tee $INSTALL/microphone.record >/dev/null
-sudo chown root:wheel $INSTALL/microphone.record
-sudo chmod 0644 $INSTALL/microphone.record
+MICROPHONE_NEW=$(mktemp)
+printf '%s\n' "$MICROPHONE_UID" >"$MICROPHONE_NEW" &&
+  sudo install -o root -g wheel -m 0644 "$MICROPHONE_NEW" $INSTALL/microphone.record.new &&
+  sudo mv -f $INSTALL/microphone.record.new $INSTALL/microphone.record
 ```
 
-The sidecar takes a device only when it is the one device with this UID, its
-`transport` is `usb` or `bltn` (built in) and its `rate` is 48000, and it takes the
-record only from root's file that no other account may write. Otherwise a client that
-asks for capture gets `VOICE_DEVICE_UNAVAILABLE`, and the log names the reason
+The sidecar takes a device (`usable`) only when it is the one device with this UID, its
+`transport` is `usb` or `bltn` (built in) and its `rate` is 48000, and the record can
+hold the UID. The record has to be a regular file of root's with one name, no link,
+whose mode lets no other account write it. The sidecar and `--check` look at the
+record's owner and mode; its ACLs are for step 8's [P7]. Otherwise a client that asks
+for capture gets `VOICE_DEVICE_UNAVAILABLE`, and the log names the reason
 (`input.no_device`). The sidecar reads the record again at each `configure` with
 capture, so a new record needs no new bootstrap. `--check` prints the UID, or `null`
 without a record.
@@ -665,7 +669,7 @@ executed or times out.
 | `LAUNCH_STT_PROGRAM_RECORD`, `LAUNCH_STT_PROGRAM_HASH` | a record not in the form of `build-stt.sh`'s `commit=` and `sha256=` lines; a program whose sha256 is not the recorded one (the commit is printed, not compared) |
 | `LAUNCH_STT_PROGRAM_NOT_ARM64`, `LAUNCH_STT_PROGRAM_LIBRARY` | a program for which `lipo -archs` fails or prints anything but `arm64`; a program that names a library outside `/System/Library` and `/usr/lib`, or for which `otool` lists none |
 | `LAUNCH_STT_MODEL_HASH` | a model whose sha256 is not the one pinned in `launch.py` |
-| `LAUNCH_MICROPHONE_PATH`, `LAUNCH_MICROPHONE_MODE`, `LAUNCH_MICROPHONE_RECORD` | a microphone's record that is no regular file at its pinned path, or behind a link; one not owned by root or not mode exactly 0644; one that is not one line. No record is no refusal |
+| `LAUNCH_MICROPHONE_PATH`, `LAUNCH_MICROPHONE_MODE`, `LAUNCH_MICROPHONE_RECORD` | a microphone's record that is no regular file at its pinned path, is behind a link or has a second hard link; one not owned by root or not mode exactly 0644; one that is not one line. No record is no refusal |
 | `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, or a part of that path that cannot be inspected, loaded or not; with the speech-to-text job loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal, with each such label), in more than one, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
@@ -693,11 +697,19 @@ same path.
 
 The mute bob sees is the **sidecar-reported mute**. While a client with capture on
 is connected and the microphone is there, it is the mute that CoreAudio has for
-that device's input: on or not readable (`VOICE_MUTE_UNREADABLE`, unless another code
-goes before it), the sidecar closes the input and refuses each `say`. Otherwise it is
-what `--device-mute` says: with `absent`, as in the job's command, `muted: false`;
-without it `muted: true` (unknown is muted), and bob refuses every `say`. Whether
-the button on the speakerphone moves CoreAudio's mute is a host measurement.
+that device's input. Once the sidecar has read that it is on, or that it cannot be
+read, the input is closed, the health line says `muted: true` and each `say` is
+refused; a `say` that the sidecar handles before that is still spoken. A mute that is
+on is no error: the ears' state can be `listening` beside it. One that cannot be read
+is `VOICE_MUTE_UNREADABLE`, unless another code goes before it. Without the
+microphone, and with capture off, the mute is what `--device-mute` says: with
+`absent`, as in the job's command, `muted: false`; without it `muted: true` (unknown
+is muted), and bob refuses every `say`. Whether the button on the speakerphone moves
+CoreAudio's mute is a host measurement.
+
+When the sidecar can neither stop an input nor dispose of it, it ends with status 1
+and the log line `microphone.not_closed`: the end of the process closes the input.
+launchd starts the job again.
 
 The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
 it with sounddevice on the session's default output device; it writes no speech
@@ -815,8 +827,11 @@ does, the one request is the grant probe's.
 With capture on the sidecar reads the account's decision before each opening of the
 input. Refused: it opens nothing and its ears report `VOICE_MIC_PERMISSION_REQUIRED`;
 the next `configure` tries again. Not decided: it opens the input, with that code
-until the first sample that is not 0. Otherwise the code until that sample is
-`VOICE_CAPTURE_INCONCLUSIVE`.
+until sound comes: a block of the input, once it has started, with a sample that is
+not 0. Otherwise the code until the device's first such block is
+`VOICE_CAPTURE_INCONCLUSIVE`; a later opening of the same device needs no new one, if
+capture stayed on. A playback, a mute that cannot be read and each other error go
+before these two codes.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
@@ -996,7 +1011,8 @@ label is step 5's `--check`, run as root before this check; it must be green.
 where launchd loaded it and with which command, the program's sha256 against its
 record, its processor and the libraries it names, the model's sha256 against the
 pinned one, and the socket's owner and mode. [P7] itself checks only that the
-job's plist, program, record and model have trusted path chains); [P8] the
+job's plist, program, record and model, and the microphone's record when there is
+one, have trusted path chains, ACLs included); [P8] the
 DEPLOYED socket at `/usr/local/var/bob/reachy-voice/run/voice.sock` is 0660
 `jarvis-sidecar:jarvis-voice` in a 0750 directory of that owner and group, and
 an outsider's connect is refused; [P9] the socket the agent's `bob.yaml` names

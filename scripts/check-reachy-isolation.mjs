@@ -81,6 +81,9 @@ export const STT_FILES = [
   "/usr/local/libexec/bob/stt/ggml-small.en.bin",
 ];
 
+// The record that names the microphone (RUNBOOK step 5); an install can be without it.
+export const MICROPHONE_RECORD = "/usr/local/libexec/bob/reachy-voice/microphone.record";
+
 // The files RUNBOOK step 3 installs from sidecar/reachy-voice into the install root.
 export const INSTALLED_FILES = [
   "sidecar.py",
@@ -325,15 +328,17 @@ export function treeProblems(
 
 /**
  * [P7] Why one of the two launch jobs' files (the plists, the launcher, the
- * program, their records and the model) is not a regular file that is trusted
- * along its full path chain, or []. `root` (in place of LAUNCH_ROOT),
- * `owners` and `from` are seams for tests.
+ * program, their records, the model and, when it is there, the microphone's
+ * record) is not a regular file that is trusted along its full path chain, or
+ * []. `root` (in place of LAUNCH_ROOT), `owners` and `from` are seams for tests.
  */
 export function launchFileProblems({ root = LAUNCH_ROOT, owners, from } = {}) {
   const checked = new Set();
   const problems = [];
-  for (const file of [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES]) {
+  const files = [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES];
+  for (const file of [...files, MICROPHONE_RECORD]) {
     const path = join(root, relative(LAUNCH_ROOT, file));
+    if (file === MICROPHONE_RECORD && !lstatSync(path, { throwIfNoEntry: false })) continue;
     problems.push(...chainProblems(path, { owners, from, checked }));
     if (!statSafe(path)?.isFile()) problems.push(`${path} is not a regular file`);
   }

@@ -507,16 +507,20 @@ def check_stt_socket(uid):
 def check_microphone():
     """The UID in the microphone's record, or None when there is no record."""
     try:
-        os.lstat(MICROPHONE_RECORD)
+        links = os.lstat(MICROPHONE_RECORD).st_nlink
     except FileNotFoundError:
         return None
     except OSError:
-        pass  # check_place refuses it
+        links = 0  # check_place refuses it
     check_place(
         MICROPHONE_RECORD, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
         ("LAUNCH_MICROPHONE_PATH", "LAUNCH_MICROPHONE_MODE"),
         "write it root:wheel mode 0644 (RUNBOOK step 5)",
     )
+    if links != 1:
+        raise LaunchCheckError(
+            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 5)"
+        )
     uid = MICROPHONE_UID.fullmatch(read_record(MICROPHONE_RECORD, "utf-8"))
     if uid is None:
         raise LaunchCheckError(

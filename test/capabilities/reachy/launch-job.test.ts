@@ -1535,11 +1535,13 @@ cases = {
     "microphone without a record": lambda w: os.unlink(launch.MICROPHONE_RECORD),
     "microphone's record behind a link": lambda w: link(w, launch.MICROPHONE_RECORD),
     "microphone's record a link to nothing": record_to_nothing,
+    "microphone's record with a second hard link": lambda w: os.link(launch.MICROPHONE_RECORD, launch.MICROPHONE_RECORD + ".other"),
     "microphone's record a directory": directory_for_a_record,
     "microphone's record under a file": lambda w: setattr(launch, "MICROPHONE_RECORD", launch.STT_PROGRAM + "/microphone.record"),
     "microphone's record of another account": microphone_of_another,
     "microphone's record 0666": lambda w: os.chmod(launch.MICROPHONE_RECORD, 0o666),
     "microphone's record 0666, not loaded": lambda w: not_loaded(w, lambda: os.chmod(launch.MICROPHONE_RECORD, 0o666)),
+    "microphone's record with a second hard link, not loaded": lambda w: not_loaded(w, lambda: os.link(launch.MICROPHONE_RECORD, launch.MICROPHONE_RECORD + ".other")),
     "microphone's record empty": lambda w: write(launch.MICROPHONE_RECORD, "", 0o644),
     "microphone's record of two lines": lambda w: write(launch.MICROPHONE_RECORD, "a\\nb\\n", 0o644),
 }
@@ -1726,6 +1728,11 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
       /\/microphone\.record is missing/,
     ],
     [
+      "microphone's record with a second hard link",
+      "LAUNCH_MICROPHONE_PATH",
+      /\/microphone\.record has a second hard link/,
+    ],
+    [
       "microphone's record a directory",
       "LAUNCH_MICROPHONE_PATH",
       /\/microphone\.record is missing, of another kind/,
@@ -1746,6 +1753,11 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
       / mode 0666; write it root:wheel mode 0644 /,
     ],
     ["microphone's record 0666, not loaded", "LAUNCH_MICROPHONE_MODE", / mode 0666; /],
+    [
+      "microphone's record with a second hard link, not loaded",
+      "LAUNCH_MICROPHONE_PATH",
+      / has a second hard link/,
+    ],
     ["microphone's record empty", "LAUNCH_MICROPHONE_RECORD", /\/microphone\.record must /],
     ["microphone's record of two lines", "LAUNCH_MICROPHONE_RECORD", /\/microphone\.record must /],
   ];

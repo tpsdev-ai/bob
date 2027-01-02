@@ -1148,7 +1148,7 @@ try:
     text = None
     while text is None:
         select.select([] if asked.sending else [asked.conn], [asked.conn] if asked.sending else [], [], 15)
-        text = asked.step()
+        text = asked.step(sidecar.Changes(None))  # none of which waits
 except sidecar.NoText as error:
     text = "no text: " + str(error)
 print(json.dumps([text, sidecar.model_sha256(sys.argv[3])]))

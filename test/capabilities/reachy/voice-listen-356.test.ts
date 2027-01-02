@@ -480,10 +480,13 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         await b.take(1);
         const closed = new Promise((done) => b.conn.once("close", done));
         await sc.run(
-          "[lock := it._losses.lock, lock.acquire(), setattr(it._losses, 'lock', Watch(lock))] and None",
+          "[lock := it._hearing.changes.lock, lock.acquire(), setattr(it._hearing.changes, 'lock', Watch(lock))] and None",
         );
         await sc.run("say_aloud()");
-        await until(() => sc.run("it._losses.lock.asked.is_set()"), "the loop at the lock");
+        await until(
+          () => sc.run("it._hearing.changes.lock.asked.is_set()"),
+          "the loop at the lock",
+        );
         await ask(b);
         const there = "len(real_select.select([it._link.conn], [], [], 0)[0])";
         await until(() => sc.run(there), "the command");
@@ -726,6 +729,22 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     ]);
   });
 
+  it.concurrent("each configure has a health line of its own before the next command is handled; the input opens once, after them", async () => {
+    const sc = await start();
+    const b = await bob(sc);
+    await b.take(1);
+    b.conn.cork();
+    for (const sent of [b.configure(2), b.configure(3)]) void sent;
+    b.conn.uncork();
+    expect(await b.take(2)).toEqual(["listening", "listening"]);
+    const log = await sc.run("[what for what, _ in microphone.log]");
+    expect(log).toEqual(["open", "close", "open"]);
+    b.conn.cork();
+    for (const sent of [b.configure(4), b.say("\n")]) void sent; // a say that is refused
+    b.conn.uncork();
+    expect(await b.take(2)).toEqual(["listening", "failed"]);
+  });
+
   it.concurrent("the middle one of five answers takes under 100 ms while Piper synthesizes, while sound plays and while the program does not read", async () => {
     const sc = await start({ manner: "deaf" });
     const b = await bob(sc);
@@ -779,7 +798,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     await b.take(1);
     // One for which there is no room, and one right before the closing takes effect.
     await sc.run(
-      "setattr(microphone, 'open', lambda take: [take(b'{' * 1920) for _ in range(101)] and setattr(it._hearing._input, 'close', lambda close=it._hearing._input.close: take(bytes(48002)) or close()) or raises())",
+      "setattr(microphone, 'open', lambda take, _: [take(b'{' * 1920) for _ in range(101)] and setattr(it._hearing._input, 'close', lambda close=it._hearing._input.close: take(bytes(48002)) or close()) or raises())",
     );
     await b.configure(2);
     expect(await b.take(1)).toEqual(["error VOICE_DEVICE_UNAVAILABLE"]);

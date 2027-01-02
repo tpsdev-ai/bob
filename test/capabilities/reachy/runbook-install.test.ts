@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -68,7 +69,7 @@ const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
 const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
 const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip's mark
 
-// A `sudo` stand-in. It drops the ownership flags, and notes the root chown. With
+// A `sudo` stand-in. It drops the ownership flags and the root chown. With
 // SHIM_REAL_PYTHON it hands the pip call to real pip. Without it the call fails
 // with SHIM_FAIL_PIP=1, or else makes a directory with installed.txt as its mark,
 // the fixture PortAudio library (other bytes with SHIM_OTHER_PORTAUDIO=1) and the
@@ -90,7 +91,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ $# -gt 0 ] || exit 0
-if [ "$1" = chown ]; then printf "%s\\n" "$*" >> "$SHIM_CHOWNS"; exit 0; fi
+if [ "$1" = chown ]; then exit 0; fi
 if [ "$1" = cp ]; then
   if [ "\${SHIM_FAIL_VOICE:-0}" = 1 ]; then exit 1; fi
   exec "$@"
@@ -254,7 +255,6 @@ function run(
     SHIM_FAIL_VOICE: inject.voice ? "1" : "0",
     SHIM_SWAP_TARGET: inject.swap === "occupied" ? "occupied" : "0",
     SHIM_PIP_ARGS: join(d, "pip-args"),
-    SHIM_CHOWNS: join(d, "chowns"),
     ...opts.env,
   };
   const r = spawnSync(
@@ -292,22 +292,31 @@ function run(
     nestedInLib: existsSync(join(piper, "lib/lib")),
     nestedInOld: existsSync(join(piper, "lib.old/lib")),
     pipArgs: read(join(d, "pip-args"))?.split("\n") ?? null,
-    chowns: read(join(d, "chowns")),
   };
 }
 
 describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
-  it("its block writes the UID as one line, mode 0644 also under umask 077, and runs the chown to root", () => {
+  it("its block writes the UID as one line, for root, mode 0644 also under umask 077; over a record with a second hard link, or behind a link, it puts a new file", () => {
     const text = readFileSync(RUNBOOK, "utf8");
     const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    expect(block).toContain("sudo install -o root -g wheel -m 0644 ");
     const uid = "Maker:Speaker phone $HOME:1,2";
-    const filled = `umask 077; mkdir "$INSTALL"\n${block.replace("<the uid>", uid)}`;
-    const { install, output, chowns } = run({}, {}, { block: filled });
-    const record = join(install, "microphone.record");
-    expect(chowns, output).toBe(`chown root:wheel ${record}\n`);
-    expect(existsSync(record), output).toBe(true);
-    expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
-    expect(statSync(record).mode & 0o777).toBe(0o644);
+    const at = '"$INSTALL/microphone.record"';
+    for (const before of [
+      "",
+      `echo old > ${at}; ln ${at} "$INSTALL/other"`,
+      `echo old > "$INSTALL/other"; ln -s other ${at}`,
+    ]) {
+      const filled = `umask 077; mkdir "$INSTALL"; ${before}\n${block.replace("<the uid>", uid)}`;
+      const { install, output } = run({}, {}, { block: filled });
+      const record = join(install, "microphone.record");
+      expect(existsSync(record), output).toBe(true);
+      expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
+      const now = lstatSync(record);
+      expect([now.isFile(), now.mode & 0o777, now.nlink], before).toEqual([true, 0o644, 1]);
+      if (before) expect(readFileSync(join(install, "other"), "utf8")).toBe("old\n");
+      expect(readdirSync(install).length).toBe(before ? 2 : 1);
+    }
   });
 });
 
