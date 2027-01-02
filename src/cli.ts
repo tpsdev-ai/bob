@@ -640,7 +640,6 @@ async function main(): Promise<number> {
       "launch",
       "doctor",
       "hire",
-      "talk",
     ].includes(args.command)
       ? loadProviderRegistry()
       : DEFAULT_PROVIDER_REGISTRY;
@@ -838,7 +837,11 @@ async function main(): Promise<number> {
             "talk takes the agent's name; the questions are typed in the talk (usage: bob talk <agent>)",
           );
         }
-        return await runTalk({ name, agentsRoot: stringFlag(args.flags, "agents-root"), registry });
+        return await runTalk({
+          name,
+          agentsRoot: stringFlag(args.flags, "agents-root"),
+          registry: loadProviderRegistry(),
+        });
       }
       case "audit": {
         const agent = args.positional[0];
