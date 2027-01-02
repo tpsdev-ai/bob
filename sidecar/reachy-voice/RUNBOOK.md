@@ -12,9 +12,9 @@ reaches the socket directly bypasses both (see "What bob's audit covers").
 
 Steps 1–7 need an administrator **once** for the initial installation, at the
 host. `scripts/voice-host-prepare.sh` and `scripts/voice-host.sh` do steps 3 to 5.
-A newer version repeats them, and the admin commands of step 7 when its launcher is
-another one. An operator repeats step 5's `start` after each GUI login of the sidecar
-account; step 8 runs as bob.
+A newer version repeats them, and step 7's reset and consent: its policy asks for both
+after each build of an ad-hoc launcher. An operator repeats step 5's `start` after each
+GUI login of the sidecar account; step 8 runs as bob.
 
 Files in this directory:
 
@@ -161,7 +161,8 @@ STT_MODEL_SHA256=c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5
 
 `launch.py` pins the last one too. Keep the script's output in the host's install log:
 it has the launcher's cdhash, to which an ad-hoc microphone grant is pinned (step 7).
-Its last line is the command for the administrator.
+Its last line is the command for the administrator, who puts in the folder's whole path
+on that Mac.
 
 Copy the folder to the sidecar's Mac, but not into Desktop, Documents or Downloads,
 which macOS protects from other programs. One file more in it, for example Finder's
@@ -186,15 +187,17 @@ As root it builds nothing and fetches nothing. In this order:
    example because the Python is another one. It writes the microphone's record
    (step 5) and makes the folders of step 4. Until here what was in place stays, and no
    job is touched.
-3. It ends that version's job and moves its LaunchDaemon, `reachy-voice` and `piper` to
-   `/usr/local/libexec/bob/v1`. A later install does not change `v1`.
+3. The first install ends the job of the version from before, and moves its LaunchDaemon,
+   `reachy-voice` and `piper` to `/usr/local/libexec/bob/v1`, where they stay until
+   `back`. A later install does not change `v1` and does not keep the version that it
+   replaces.
 4. It puts the new files in place, owned by root, and runs `launch.py --check`, which
-   then has to find nothing wrong but that the jobs are not loaded (step 5).
+   then has to find nothing wrong but that neither job is loaded (step 5).
 
-When it stops, one line says why and what to do. After a cut run, type the same
+When it stops by itself, its last line says what to do. After a cut run, type the same
 command again. For a newer version, make a new folder and install that: the script
 takes the loaded jobs out itself. After it, [start](#start) the jobs, and do step 7's
-reset and consent when the launcher is another one.
+reset and consent, as its policy for the new launcher says.
 
 **Back to the version from before:**
 
@@ -287,10 +290,11 @@ sudo sh voice-host.sh start
 ```
 
 It loads the jobs that `--check` names with `LAUNCH_NOT_LOADED` into that login's
-domain. `--check` says that last, when it has nothing else to refuse; whatever else it
-says, `start` prints it and loads nothing. Then `--check` has to be green, and five
-seconds later the sidecar still has to run. Typed again, `start` loads nothing that is
-loaded, and checks both jobs.
+domain. `--check` says that last, when it has nothing else to refuse. When it refuses
+something else before the loading, `start` loads nothing and prints the last line of the
+refusal. After the loading `--check` has to be green, and five seconds later the sidecar
+has to run; when `start` stops there, it leaves the jobs loaded. Typed again, `start`
+loads nothing that is loaded, and checks both jobs.
 
 **Fail-closed default.** This installation has no automatic bootstrap. `--check`
 verifies the loaded domain, plist path and command, not who loaded it. Step 1
@@ -321,7 +325,8 @@ Step 3's first script builds it with the Command Line Tools, signed ad hoc, and 
 its install record: the signing mode and the sha256 the build printed. An ad-hoc
 grant is pinned to the cdhash; a Developer ID signature carries the designated
 requirement, and whether TCC keys the grant to it is a host measurement
-(step 7). `install` replaces the launcher and the two plists together.
+(step 7). `install` puts the launcher and the two plists in place one after the other, and
+`start` refuses until it is through.
 
 **Developer ID signing.** With `--identity <SHA-1> --keychain <path>` the build
 signs with a Developer ID Application identity instead of ad hoc, with the
@@ -666,8 +671,8 @@ any sound is `VOICE_CAPTURE_INCONCLUSIVE`.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
-terminal in that account's console session, after installing the build (step 3)
-and the reset above:
+terminal in that account's console session, after installing the build (step 3, for a
+Developer ID launcher step 5) and the reset above:
 
 ```sh
 /usr/local/libexec/bob/voice-launcher --grant-probe
@@ -699,7 +704,7 @@ requirement=<its designated requirement>
 `nonzero_frames=1`: a frame with a nonzero sample arrived; `0`: none did (for
 example, no grant honoured, or a silent or muted input). `identifier`,
 `cdhash`, `teamid` and `requirement` are the code identity the probe ran as;
-compare the cdhash with the build's (step 3), and for a Developer ID launcher
+compare the cdhash with the build's (step 3, or step 5), and for a Developer ID launcher
 `teamid` with the `TEAM_ID` pinned in `launch.py`, and the leaf hash in the
 requirement with the record's `leaf`.
 The probe does not print which identity TCC attributed the request to: read

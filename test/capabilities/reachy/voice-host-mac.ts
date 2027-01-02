@@ -1,7 +1,8 @@
 // A Mac in a temporary folder for scripts/voice-host.sh (bob#356): a copy of the script with its paths moved
 // below that folder (the script itself has no variable for that), an install of V1, and stand-ins for what needs
-// root or another account: id, chown, sudo, dscl and launchctl. `sleep` does not wait. The account that runs the
-// tests is the sidecar's, and root. launch.py --check is the real one, moved alike.
+// root or another account: id, chown, sudo, dscl and launchctl. `sleep` does not wait. All but `id` note their
+// calls in `calls`. The account that runs the tests is the sidecar's, and root. launch.py --check is the real
+// one, moved alike.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -27,8 +28,8 @@ const moved = (source: string, mac: string) =>
     .replaceAll(/\/Library\/(?=LaunchDaemons|LaunchAgents)/g, `${mac}/Library/`);
 
 // launchd: a job that is loaded is a file `launchd/<domain>/<label>` with what `launchctl print` says of it, and
-// an account that is logged in a folder `launchd/gui/<uid>`. Each call is in `calls`. A call that has the text in
-// the file `broken` does nothing and ends with the status in `status`.
+// an account that is logged in a folder `launchd/gui/<uid>`. A call that has the text in the file `broken` does
+// nothing and ends with the status in `status`.
 const LAUNCHCTL = `#!/bin/sh
 echo "launchctl $*" >>AT/calls
 if [ -e AT/broken ]; then case "$*" in *"$(cat AT/broken)"*) exit "$(cat AT/status)" ;; esac; fi
@@ -69,7 +70,8 @@ socket.socket(socket.AF_UNIX).bind(name)
 os.chmod(name, int(sys.argv[2]))
 `;
 
-/** Everything in `at`; the folder for `install` is made once by the real voice-host-prepare.sh. */
+/** Everything in `at`; the folder for `install` is made once by the real voice-host-prepare.sh. Each program that
+ *  the script calls is taken from `at`/front first, where a test can put one. */
 export function mac(at: string) {
   const made = checkout(at);
   const root = join(at, "mac");
@@ -85,12 +87,13 @@ export function mac(at: string) {
     join(made.from, "microphone.py"),
     `import sys\nassert sys.argv[1:] == ["--list"]\nsys.stdout.write(open("${at}/microphones").read())\n`,
   );
+  mkdirSync(join(at, "front"));
   const folder = made.prepare("folder");
   if (folder.code !== 0) throw new Error(folder.text);
 
   const tools: Record<string, string> = {
     id: `[ $# = 1 ] || exec /usr/bin/id "$@"\ncat ${at}/uid`,
-    chown: `echo "chown $*" >>${at}/calls`,
+    chown: "",
     // A program that waits for ever, as on a pipe, is ended after ten seconds, and its output says so.
     sudo: `[ "$1" = -u ] || exit 64\nshift 2\nexec /usr/bin/perl -e '
 my $child = fork;
@@ -104,14 +107,15 @@ exit $? >> 8;
     dscl: `case "$*" in *-list*) echo "${ME} ${UID}"; echo "root 0" ;; *) cat ${at}/group ;; esac`,
   };
   for (const [name, body] of Object.entries(tools)) {
-    executable(join(at, "bin", name), `#!/bin/sh\n${body}\n`);
+    const note = name === "id" ? "" : `echo "${name} $*" >>${at}/calls\n`;
+    executable(join(at, "bin", name), `#!/bin/sh\n${note}${body}\n`);
   }
   executable(join(at, "bin/listen"), LISTEN);
   executable(join(at, "bin/launchctl"), LAUNCHCTL.replaceAll("AT/", `${at}/`));
   /** Puts the script there, after `change`. */
   const script = (change = (source: string) => source) => {
     let source = moved(change(text(join(ROOT, "scripts/voice-host.sh"))), root);
-    source = swap(source, "export PATH=/usr", `export PATH=${at}/bin:/usr`);
+    source = swap(source, "export PATH=/usr", `export PATH=${at}/front:${at}/bin:/usr`);
     source = swap(source, "WHO=jarvis-sidecar\n", `WHO=${ME}\n`);
     source = swap(source, "! -user root", `! \\( -user root -o -user ${ME} \\)`);
     writeFileSync(join(at, "voice-host.sh"), source);

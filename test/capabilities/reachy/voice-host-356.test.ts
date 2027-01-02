@@ -2,6 +2,7 @@
 // stands in). voice-host-root-356.test.ts runs it as root with the real paths, on GitHub's Mac.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -51,6 +52,14 @@ describe.skipIf(process.platform !== "darwin")(
       run(["/bin/sh", join(at, "voice-host.sh"), ...words], {});
     const install = (typed = sum) => script("install", join(at, "folder"), typed);
     const login = () => mkdirSync(join(at, "launchd", GUI), { recursive: true });
+    /** Runs `during` with these lines of shell in front of the program `name`, when the script calls it. */
+    function inFront<T>(name: string, lines: string, during: () => T): T {
+      const path = join(at, "front", name);
+      executable(path, `#!/bin/sh\nPATH=${made.env.PATH}\n${lines}\nexec ${name} "$@"\n`);
+      const result = during();
+      rmSync(path);
+      return result;
+    }
     /** What launchd has, as <domain>/<label>. */
     const loaded = () =>
       run(["/bin/sh", "-c", `cd ${at}/launchd && find . -type f | sed 's|^./||' | sort`], {})
@@ -87,7 +96,7 @@ describe.skipIf(process.platform !== "darwin")(
     const refusedCheck = "the new version is in place, but its check refuses it";
 
     it(
-      "install puts each file of the folder in place, and keeps V1's job and its two folders",
+      "install puts each file that SHA256SUMS lists in place, and keeps V1's job and its two folders",
       () => {
         keep(at, "new", "restore");
         const { code, out, err } = first;
@@ -105,8 +114,8 @@ describe.skipIf(process.platform !== "darwin")(
           expect([path, sha256(readFileSync(installed(at, path)))]).toEqual([path, hash]);
         }
         const record = installed(at, "reachy-voice/microphone.record");
-        expect(text(record)).toBe(`${SPEAKERPHONE.uid}\n`);
-        // Nothing else is there but V1's, and only the two programs can be started.
+        expect(text(record)).toBe(`${SPEAKERPHONE.uid}\n`); // made here; no sum lists it
+        // Nothing else is there but V1's files, and only the two programs have a mode with x.
         const found = (words: string) =>
           run(["/bin/sh", "-c", `cd ${at}/mac/usr/local/libexec/bob && find . ${words} | sort`], {})
             .out;
@@ -155,6 +164,7 @@ describe.skipIf(process.platform !== "darwin")(
         const { code, err } = install();
         expect([code, err]).toEqual([0, ""]);
         expect(loaded()).toEqual([""]);
+        // Two differences that stay: the socket of the job that ran, and the login.
         rmSync(join(at, state, "run/stt.sock"));
         rmSync(join(at, "launchd/gui"), { recursive: true });
         mkdirSync(join(at, "launchd/gui"));
@@ -207,6 +217,28 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
+      "a folder that is refused ran nothing: a changed launch.py and microphone.py leave no file",
+      () => {
+        const programs = ["launch.py", "microphone.py"].map((file) => `reachy-voice/${file}`);
+        const own = programs.map((path) => text(inFolder(path)));
+        const ran = join(at, "ran");
+        const change = () => {
+          for (const [n, path] of programs.entries())
+            writeFileSync(inFolder(path), `open("${ran}", "a").write("${n}")\n${own[n]}`);
+        };
+        refused(changedFile("./reachy-voice/launch.py"), change);
+        expect(readdirSync(at)).not.toContain("ran");
+        // With the right sums they run: launch.py for the two plists and at the end, microphone.py in between.
+        change();
+        const { code, err } = install(seal());
+        for (const [n, path] of programs.entries()) writeFileSync(inFolder(path), own[n] ?? "");
+        expect([code, err, seal()]).toEqual([0, "", sum]);
+        expect(text(ran)).toBe("0010");
+      },
+      LIMIT,
+    );
+
+    it(
       "the folder is refused when its SHA256SUMS is not the one whose sha256 was typed",
       () => {
         const other = "the folder's SHA256SUMS is not the one with the sha256 that you typed";
@@ -225,7 +257,38 @@ describe.skipIf(process.platform !== "darwin")(
           () => {},
           () => "",
         );
-        refused(other, () => rmSync(inFolder("SHA256SUMS")));
+        const none = "the folder's SHA256SUMS cannot be read (see the line above)";
+        refused(none, () => rmSync(inFolder("SHA256SUMS")));
+      },
+      LIMIT,
+    );
+
+    it(
+      "the folder is refused when a program that checks it does its work, or a part of it, and fails",
+      () => {
+        const listed = "the copy's files cannot be listed (see the line above)";
+        const all = "find . -type f ! -path ./SHA256SUMS";
+        for (const [name, lines, said, file] of [
+          // This list misses the same file as the sums.
+          [
+            "find",
+            `case "$*" in *SUMS*) ${all} ! -name more.py -print0; exit 1 ;; esac`,
+            listed,
+            1,
+          ],
+          [
+            "shasum",
+            '[ $# != 2 ] || { shasum "$@"; exit 1; }',
+            "the folder's SHA256SUMS cannot be read",
+          ],
+          ["shasum", '[ $# = 2 ] || { shasum "$@"; exit 1; }', listed],
+          ["diff", "exit 2", "the copy cannot be compared with SHA256SUMS"],
+        ] as const) {
+          const change = () => {
+            if (file) writeFileSync(inFolder("piper/lib/more.py"), "");
+          };
+          inFront(name, lines, () => refused(said, change));
+        }
       },
       LIMIT,
     );
@@ -255,19 +318,15 @@ describe.skipIf(process.platform !== "darwin")(
       LIMIT,
     );
 
-    /** A `cp` that does something to the folder before or after it copies. */
-    const cp = (before: string, after: string) =>
-      executable(join(at, "bin/cp"), `#!/bin/sh\n${before}\n/bin/cp "$@" || exit 1\n${after}\n`);
-
     it(
       "only the copy counts: a folder changed just before the copy is refused, and a later change changes nothing",
       () => {
         const change = `echo changed >>${inFolder("reachy-voice/sidecar.py")}`;
-        refused(changedFile("./reachy-voice/sidecar.py"), () => cp(change, ""));
-        cp("", change);
+        inFront("cp", change, () => refused(changedFile("./reachy-voice/sidecar.py"), () => {}));
         const before = text(inFolder("reachy-voice/sidecar.py"));
-        const { code, err } = install();
-        rmSync(join(at, "bin/cp"));
+        const mode = `/usr/bin/stat -f %Sp ${installed(at, "new")} >${at}/mode`;
+        const { code, err } = inFront("cp", `${mode}\ncp "$@"\n${change}\nexit 0`, () => install());
+        expect(text(join(at, "mode"))).toBe("drwx------\n"); // only root can enter it
         expect(text(inFolder("reachy-voice/sidecar.py"))).toBe(`${before}changed\n`);
         writeFileSync(inFolder("reachy-voice/sidecar.py"), before);
         expect([code, err]).toEqual([0, ""]);
@@ -279,7 +338,8 @@ describe.skipIf(process.platform !== "darwin")(
     it(
       "a folder whose plist is not what its launch.py makes on this Mac is refused",
       () => {
-        const other = "the folder was made for another Python than this Mac's";
+        const other =
+          "it is not confirmed that the folder's launch.py makes the folder's plists on this Mac";
         let now = "";
         for (const [label, from, to] of [
           [VOICE, "bin/python3.9<", "bin/python3.11<"],
@@ -363,7 +423,7 @@ describe.skipIf(process.platform !== "darwin")(
         };
         const whole = ["install", join(at, "folder"), sum];
         const everybody = (path: string) =>
-          `not only root may change ${path}: send this line to the person who made the folder.`;
+          `${path} is not root's, is a link, has an access list or can be written by others: send this line to the person who made the folder.`;
         const aside = `${root}-aside`;
         for (const [make, unmake] of [
           [`mv ${root} ${aside}; ln -s ${aside} ${root}`, `unlink ${root}; mv ${aside} ${root}`],
@@ -432,10 +492,49 @@ describe.skipIf(process.platform !== "darwin")(
       LIMIT,
     );
 
+    it(
+      "when macOS does not say whether a part, a marker or their folder is there, the script stops, and back makes the Mac as V1 left it",
+      () => {
+        const whole = ["install", join(at, "folder"), sum];
+        for (const [from, words, count] of [
+          ["v1", whole, 10],
+          ["new", whole, 7],
+          ["new", ["back"], 11],
+          ["new", ["start"], 3],
+        ] as const) {
+          /** Runs the script, and its look number `n` fails. Gives what it says, and the paths it looked at. */
+          const look = (n: number) => {
+            keep(at, from, "restore");
+            write("looks", "");
+            const no = `{ echo "stat: $1: stat: Input/output error" >&2; exit 1; }`;
+            const lines = `echo "$1" >>${at}/looks\n[ $(wc -l <${at}/looks) != ${n} ] || ${no}`;
+            const { code, err } = inFront("stat", lines, () => script(...words));
+            return { code, err, paths: text(join(at, "looks")).trim().split("\n") };
+          };
+          const all = look(0).paths;
+          const parts = [...all.entries()].filter(
+            ([, path]) => path.includes("/libexec/bob") || path.endsWith(".plist"),
+          );
+          expect([from, words, parts.length]).toEqual([from, words, count]);
+          for (const [n, path] of parts) {
+            const said = `Stopped: macOS does not say whether ${path} is there (stat: ${path}: stat: Input/output error): restart this Mac`;
+            expect([words, n, look(n + 1)]).toMatchObject([
+              ...[words, n],
+              { code: 1, err: expect.stringContaining(said) },
+            ]);
+            script("back");
+            expect([words, n, machine(at)]).toEqual([words, n, v1]);
+          }
+        }
+      },
+      LIMIT,
+    );
+
     const ROOTS = `[ "$(id -u)" = 0 ] || stop "run this with sudo."`;
-    /** The commands that change something outside `new`, which each run empties, as bash names them. */
+    /** The commands with which the script changes something outside `new`, as bash names them. Some of these work
+     *  in `new` or change nothing. */
     const CHANGES = "mv*|mkdir*|rm*|cp*|chown*|chmod*|launchctl\\ boot*|:*";
-    /** Kills the script before its change number `n`. Without one it says at its end how many there were. */
+    /** Kills the script before number `n` of these commands. With 0 it says at its end how many there were. */
     const cut = (n: number) =>
       made.script((source) =>
         swap(
@@ -447,7 +546,7 @@ describe.skipIf(process.platform !== "darwin")(
       );
     const noneBack = "Stopped: there is nothing to put back: no new version is in place.\n";
     const notWhole =
-      "Stopped: the new version is not in place as a whole: type the install command first.\n";
+      "Stopped: there is no new version in place, or the last install or back is not finished: type the install command first.\n";
     const noLogin = `Stopped: macOS shows no login of ${ME} at the screen: log it in there, and then type the same command again.\n`;
     /** Runs the script with each cut, from the Mac that is kept as `from`, and `after` each. */
     function eachCut(
@@ -473,14 +572,14 @@ describe.skipIf(process.platform !== "darwin")(
     }
 
     it(
-      "an install that was cut at any change: start refuses, and the same install again ends as a whole one",
+      "an install over V1, cut before each of these commands: start refuses, and the same install again ends as a whole one",
       () => {
         // Without the record of bob's account, so that its change is one of them.
         keep(at, "v1", "restore");
         rmSync(join(at, state, "agent-user"));
         keep(at, "no-record");
         eachCut("no-record", ["install", join(at, "folder"), sum], 28, (n, last) => {
-          // The last change takes the emptied copy away, and the install is through before it.
+          // The last one takes `new` away, and the install is through before it.
           expect([n, script("start").err]).toEqual([n, last ? noLogin : notWhole]);
           const { code, err } = install();
           expect([n, code, err]).toEqual([n, 0, ""]);
@@ -491,7 +590,7 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "an install that was cut at any change: back makes the Mac as V1 left it, with V1's job loaded",
+      "an install over V1, cut before each of these commands: back makes the Mac as V1 left it, with V1's job loaded",
       () => {
         const moved = new Set<string>();
         eachCut("v1", ["install", join(at, "folder"), sum], 26, (n) => {
@@ -511,6 +610,12 @@ describe.skipIf(process.platform !== "darwin")(
       const loads = calls(at).filter((call) => call.startsWith("launchctl bootstrap "));
       return [code, out, err, loads.map((call) => call.split("/").at(-1))];
     };
+    /** The run of `start` before this waited once, after its last check and before it asks for the job. */
+    const waited = () => {
+      const all = calls(at);
+      expect(all.filter((call) => call.startsWith("sleep "))).toEqual(["sleep 5"]);
+      expect(all.slice(-2)).toEqual(["sleep 5", `launchctl print ${GUI}/${VOICE}`]);
+    };
     const green =
       "Started: both jobs are loaded, and their check is green. Go on with step 7 of the RUNBOOK.\n";
 
@@ -522,9 +627,11 @@ describe.skipIf(process.platform !== "darwin")(
         expect(machine(at)).toEqual(fresh);
         login();
         expect(start()).toEqual([0, green, "", [`${VOICE}.plist`, `${STT}.plist`]]);
+        waited();
         expect(loaded()).toEqual([`${GUI}/${STT}`, `${GUI}/${VOICE}`]);
         expect(machine(at)).toEqual(running);
         expect(start()).toEqual([0, green, "", []]);
+        waited();
         for (const label of [VOICE, STT]) {
           rmSync(join(at, "launchd", GUI, label));
           expect(start()).toEqual([0, green, "", [`${label}.plist`]]);
@@ -565,9 +672,14 @@ describe.skipIf(process.platform !== "darwin")(
           write("state", now);
           if (lines === null) run(["/usr/bin/mkfifo", logFile], {});
           else if (lines !== undefined) writeFileSync(logFile, lines);
+          write("calls", "");
           const { code, err } = script("start");
           write("state", "running");
-          const said = `Stopped: the sidecar does not keep running, and the last line of its log is "${last}": send`;
+          // The log is read as the sidecar's account.
+          expect(calls(at).filter((call) => call.startsWith("sudo "))).toEqual([
+            `sudo -u ${ME} sh -c [ ! -f "$1" ] || tail -c 400 "$1" sh ${logFile}`,
+          ]);
+          const said = `Stopped: the sidecar does not keep running, and the end of its log, as far as it can be read and printed, is "${last}": send`;
           expect([now, code, err]).toEqual([now, 1, expect.stringContaining(said)]);
         }
         keep(at, "new", "restore");
@@ -576,6 +688,46 @@ describe.skipIf(process.platform !== "darwin")(
         writeFileSync(join(at, "mac/Library/LaunchAgents", `${VOICE}.plist`), "");
         const refusal = `Stopped: ${refusedCheck} (launch.py --check: LAUNCH_`;
         expect(start()).toEqual([1, "", expect.stringContaining(refusal), []]);
+      },
+      LIMIT,
+    );
+
+    it(
+      "start says so when macOS does not answer whether the account has logged in, or whether the sidecar runs",
+      () => {
+        keep(at, "new", "restore");
+        const silent = (domain: string) => `[ "$*" != "print ${domain}" ] || exit 5`;
+        const login = `Stopped: macOS does not say whether ${GUI} is loaded (5): restart this Mac`;
+        const first = inFront("launchctl", silent(GUI), () => script("start"));
+        expect(first).toMatchObject({ code: 1, err: expect.stringContaining(login) });
+        keep(at, "running", "restore");
+        const runs =
+          "Stopped: macOS does not say whether the sidecar runs (see the line above): type";
+        const then = inFront("launchctl", silent(`${GUI}/${VOICE}`), () => script("start"));
+        expect(then).toMatchObject({ code: 1, err: expect.stringContaining(runs) });
+      },
+      LIMIT,
+    );
+
+    it(
+      "install, start and back only read from the directory of the accounts and groups",
+      () => {
+        rmSync(join(at, state, "agent-user"));
+        login();
+        const members = "dscl . -read /Groups/jarvis-voice GroupMembership";
+        const accounts = "dscl . -list /Users UniqueID"; // by launch.py --check
+        for (const [words = [], asked] of [
+          [
+            ["install", join(at, "folder"), sum],
+            [members, accounts],
+          ],
+          [["start"], [accounts, accounts]],
+          [["back"], []],
+        ]) {
+          write("calls", "");
+          expect(script(...words)).toMatchObject({ code: 0, err: "" });
+          expect(calls(at).filter((call) => call.startsWith("dscl "))).toEqual(asked);
+        }
       },
       LIMIT,
     );
@@ -603,7 +755,34 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
-      "back takes the running version out, from any cut, and install puts it in again",
+      "install stops when one of the two jobs is loaded at its end; start then asks for install, and back works",
+      () => {
+        login();
+        const before = machine(at);
+        for (const [label, other] of [
+          [VOICE, STT],
+          [STT, VOICE],
+        ] as const) {
+          keep(at, "v1", "restore");
+          login();
+          // Somebody loads the job after the script ended both, and before it puts the new files in place.
+          const job = `launchd/${GUI}/${label}`;
+          const socket = `${join(at, state, "run/stt.sock")} ${0o600}`;
+          const load = `cp ${at}/running/${job} ${at}/${job}; ${label === STT ? `listen ${socket}` : ""}`;
+          const lines = `case $* in */new/old) ${load} ;; esac`;
+          const { code, err } = inFront("mkdir", lines, () => install());
+          const said = `Stopped: ${refusedCheck} (launch.py --check: LAUNCH_NOT_LOADED: ${other} loaded in no domain`;
+          expect([label, code, err]).toEqual([label, 1, expect.stringContaining(said)]);
+          expect([label, script("start").err]).toEqual([label, notWhole]);
+          expect([label, script("back")]).toMatchObject([label, { code: 0, err: "" }]);
+          expect([label, machine(at)]).toEqual([label, before]);
+        }
+      },
+      LIMIT,
+    );
+
+    it(
+      "back takes the running version out, also when it was cut before one of these commands, and install puts it in again",
       () => {
         keep(at, "v1", "restore");
         login();
@@ -614,7 +793,7 @@ describe.skipIf(process.platform !== "darwin")(
         let runs = 0;
         eachCut("running", ["back"], 16, (n, last) => {
           keep(at, "cut");
-          // Until the first part moves, the new version is in place as a whole, and start loads its jobs again.
+          // Until `mixed` is there, which is before the first part moves, start loads the new version's jobs again.
           const again = script("start");
           if (again.code === 0) {
             runs += 1;
@@ -626,7 +805,7 @@ describe.skipIf(process.platform !== "darwin")(
           expect([n, machine(at)]).toEqual([n, before]);
           keep(at, "cut", "restore");
           expect(install()).toMatchObject({ code: 0, err: "" });
-          // Who takes the socket away is launchd; here it can be left from the jobs that ran.
+          // A socket that is left from the jobs that ran is not compared.
           expect([n, machine(at).filter((line) => !line.includes("/stt.sock "))]).toEqual([
             n,
             whole,
@@ -635,6 +814,65 @@ describe.skipIf(process.platform !== "darwin")(
         expect(runs).toBeGreaterThan(0);
       },
       LIMIT,
+    );
+
+    it(
+      "an install over another new version, cut before each of these commands: start takes a whole version only, and install and back end as whole ones",
+      () => {
+        // The other version has another file in each part.
+        appendFileSync(join(made.from, "sidecar.py"), "# another version\n");
+        edit(join(made.from, "voice-launcher.c"), '"VOICE_LAUNCHER_ROOT_REFUSED"', '"OTHER"');
+        edit(join(made.from, "build-stt.sh"), "return 0", "return 2");
+        writeFileSync(join(at, "other.onnx"), "another voice");
+        writeFileSync(join(at, "other.onnx.json"), "{}");
+        write("uid", "501\n");
+        const prepared = made.prepare("other", "other.onnx");
+        write("uid", "0\n");
+        expect(prepared.code, prepared.text).toBe(0);
+        const folder = join(at, "other");
+        const words = ["install", folder, sha256(readFileSync(join(folder, "SHA256SUMS")))];
+        const parts = [
+          "reachy-voice/sidecar.py",
+          "voice-launcher",
+          "stt/reachy-stt",
+          "piper/voice.onnx",
+        ];
+        for (const path of parts) {
+          const same = readFileSync(join(folder, path)).equals(readFileSync(inFolder(path)));
+          expect([path, same]).toEqual([path, false]);
+        }
+
+        keep(at, "v1", "restore");
+        login();
+        const before = machine(at);
+        expect(script(...words)).toMatchObject({ code: 0, err: "" });
+        const other = machine(at);
+        expect(script("start")).toMatchObject({ code: 0, out: green, err: "" });
+        const otherRuns = machine(at);
+        expect(otherRuns).not.toEqual(running);
+
+        const started = new Set<string>();
+        eachCut("running", words, 24, (n, last) => {
+          keep(at, "cut");
+          const { code, err } = script("start");
+          if (code === 0) {
+            expect([n, machine(at)]).toEqual([n, last ? otherRuns : running]);
+            started.add(last ? "the other" : "the one before");
+          } else expect([n, err]).toEqual([n, notWhole]);
+          keep(at, "cut", "restore");
+          expect([n, script(...words)]).toMatchObject([n, { code: 0, err: "" }]);
+          // A socket that is left from the jobs that ran is not compared.
+          expect([n, machine(at).filter((line) => !line.includes("/stt.sock "))]).toEqual([
+            n,
+            other,
+          ]);
+          keep(at, "cut", "restore");
+          expect([n, script("back")]).toMatchObject([n, { code: 0, err: "" }]);
+          expect([n, machine(at)]).toEqual([n, before]);
+        });
+        expect([...started]).toEqual(["the one before", "the other"]);
+      },
+      2 * LIMIT,
     );
 
     it(
@@ -686,15 +924,18 @@ describe.skipIf(process.platform !== "darwin")(
     it(
       "back says what to do when V1's job does not load, and typed again it loads it",
       () => {
-        keep(at, "new", "restore");
-        write("broken", "bootstrap system");
-        write("status", "5");
-        const said =
-          "Stopped: the version from before is back, but its job did not start (see the line above): ";
-        expect(script("back")).toMatchObject({ code: 1, err: `${said}restart this Mac.\n` });
-        rmSync(join(at, "broken"));
-        expect(script("back")).toMatchObject({ code: 0, err: "" });
-        expect(machine(at)).toEqual(v1);
+        // launchctl fails, or it says yes and the job is not there.
+        for (const status of ["5", "0"]) {
+          keep(at, "new", "restore");
+          write("broken", "bootstrap system");
+          write("status", status);
+          const said =
+            "Stopped: the version from before is back, but its job is not loaded: restart this Mac, and type the same command again.\n";
+          expect([status, script("back")]).toMatchObject([status, { code: 1, err: said }]);
+          rmSync(join(at, "broken"));
+          expect([status, script("back")]).toMatchObject([status, { code: 0, err: "" }]);
+          expect([status, machine(at)]).toEqual([status, v1]);
+        }
       },
       LIMIT,
     );

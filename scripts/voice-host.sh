@@ -5,13 +5,15 @@
 #   sudo sh voice-host.sh start
 #   sudo sh voice-host.sh back
 #
-# `install` takes the folder that voice-host-prepare.sh made, and keeps the version that is there in $KEPT.
-# `start` loads the two jobs, once the sidecar's account has logged in at the screen. `back` puts the kept
-# version back. Each can be typed again after a cut run. Three names say how far a run came:
+# `install` takes the folder that voice-host-prepare.sh made. The first one keeps the version that it finds in
+# place in $KEPT, until `back`; a later one replaces the new version only. `start` loads the two jobs, once the
+# sidecar's account has logged in at the screen. `back` puts the kept version back. Each can be typed again
+# after a cut run. Three names say how far a run came:
 #   $KEPT.cut  what is in place, if anything, is the version from before
 #   $KEPT      that version is kept; what is in place, if anything, is the new one
-#   $MIXED     and that one is not in place as a whole
-set -eu
+#   $MIXED     an `install` or a `back` is not finished, or the check at the end refused: `start` stops
+# shellcheck disable=SC3040 # macOS's /bin/sh has pipefail, and a shell without it stops here
+set -euo pipefail
 umask 022
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
@@ -47,6 +49,14 @@ ended() {
 }
 trap 'ended $?' EXIT
 
+# Whether there is something at the path $1, a link that leads nowhere too. Where macOS does not say it, the
+# script stops: what it cannot see can be the version from before.
+there() {
+  if seen=$(stat "$1" 2>&1); then return 0; fi
+  case $seen in *": No such file or directory") return 1 ;; esac
+  stop "macOS does not say whether $1 is there ($seen): restart this Mac, and type the same command again."
+}
+
 python() {
   /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools /usr/bin/python3 -I "$@"
 }
@@ -57,13 +67,16 @@ check() {
   answer=${answer##*"$BREAK"}
   return "$green"
 }
-not_loaded() { case $answer in "launch.py --check: LAUNCH_NOT_LOADED: "*) ;; *) return 1 ;; esac; }
+# Whether that line only says that jobs are not loaded, and names $1 and $2, where they are given.
+not_loaded() {
+  case $answer in "launch.py --check: LAUNCH_NOT_LOADED: "*"${1:-}"*"${2:-}"*) ;; *) return 1 ;; esac
+}
 refused() {
   stop "the new version is in place, but its check refuses it ($answer): type the install command again, or: sudo sh voice-host.sh back"
 }
 
-# Whether launchd has the job $1, <domain>/<label>. No clear answer stops the script. The numbers are
-# launch.py's NOT_LOADED and NO_GUI_SESSION.
+# Whether launchd has $1, a job <domain>/<label> or a login's gui/<uid>. No clear answer stops the script. The
+# numbers are launch.py's NOT_LOADED and NO_GUI_SESSION.
 loaded() {
   rc=0
   launchctl print "$1" >/dev/null 2>&1 || rc=$?
@@ -73,6 +86,8 @@ loaded() {
     *) stop "macOS does not say whether $1 is loaded ($rc): restart this Mac, and type the same command again." ;;
   esac
 }
+# Whether $1, what `launchctl print` says of a job, says that the job runs.
+runs() { case $1 in *"$BREAK"[[:space:]]"state = running$BREAK"*) ;; *) return 1 ;; esac; }
 unload() {
   if ! loaded "$1"; then return; fi
   # It can say that the job is still ending. What counts is whether the job goes.
@@ -92,10 +107,10 @@ ready() {
   uid=$(id -u "$WHO" 2>/dev/null) || stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first."
   for path in / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
     "$DAEMONS"; do
-    if [ ! -e "$path" ] && [ ! -L "$path" ]; then continue; fi
+    there "$path" || continue
     loose=$(find "$path" -maxdepth 0 \( ! -user root -o -perm +022 -o -acl -o -type l \)) ||
       stop "macOS does not say who may change $path: $MAKER"
-    [ -z "$loose" ] || stop "not only root may change $path: $MAKER"
+    [ -z "$loose" ] || stop "$path is not root's, is a link, has an access list or can be written by others: $MAKER"
   done
   looked=1
 }
@@ -110,12 +125,21 @@ take() {
   cp -RP "$1/." "$COPY" || stop "the folder could not be copied (see the line above): $MAKER $SAME"
   odd=$(find "$COPY" ! -type f ! -type d -o -type d -empty) || stop "the copy cannot be read: $MAKER $SAME"
   [ -z "$odd" ] || stop "the folder has a link, an empty folder or another thing that is no file: $MAKER $SAME"
-  [ "$(shasum -a 256 <"$COPY/SHA256SUMS")" = "$2  -" ] ||
+  sum=$(shasum -a 256 <"$COPY/SHA256SUMS") || stop "the folder's SHA256SUMS cannot be read (see the line above): $MAKER $SAME"
+  [ "$sum" = "$2  -" ] ||
     stop "the folder's SHA256SUMS is not the one with the sha256 that you typed: compare it, and type the command again. $SAME"
-  if ! { (cd "$COPY" && list >"$NEW/sums") && cmp -s "$NEW/sums" "$COPY/SHA256SUMS"; }; then
-    first=$(diff "$NEW/sums" "$COPY/SHA256SUMS" | sed -n '2s/^[<>] [^ ]*  //p' | tr -cd '[:print:]') || first=
-    stop "$first was changed, added or taken away after SHA256SUMS was made: copy the folder to this Mac again. $SAME"
-  fi
+  (cd "$COPY" && list >"$NEW/sums") ||
+    stop "the copy's files cannot be listed (see the line above): type the same command again. $SAME"
+  rc=0
+  diff "$NEW/sums" "$COPY/SHA256SUMS" >"$NEW/diff" || rc=$?
+  case $rc in
+    0) ;;
+    1)
+      first=$(sed -n '2s/^[<>] [^ ]*  //p' "$NEW/diff" | tr -cd '[:print:]')
+      stop "$first was changed, added or taken away after SHA256SUMS was made: copy the folder to this Mac again. $SAME"
+      ;;
+    *) stop "the copy cannot be compared with SHA256SUMS (see the line above): type the same command again. $SAME" ;;
+  esac
   xattr -cr "$COPY" # cp takes along macOS's mark on a file that came from the network
   chown -R root:wheel "$COPY"
   find "$COPY" -type d -exec chmod 755 {} +
@@ -176,18 +200,18 @@ state() {
   chmod 750 "$STATE/run"
 }
 
-# Keeps the version from before: its job's plist and its two folders. Once $KEPT has its name, this is done for
-# good, and from then on the new version counts as not in place, until `install` is through.
+# Keeps the version from before: its job's plist and its two folders. Once $KEPT has its name, no `install`
+# changes what is in there. $MIXED is there from now on until `install` is through.
 keep() {
-  if [ ! -e "$KEPT" ]; then
+  if ! there "$KEPT"; then
     mkdir -p "$KEPT.cut"
     unload "system/$VOICE"
     for path in "$DAEMONS/$VOICE.plist" "$BOB/reachy-voice" "$BOB/piper"; do
-      [ ! -e "$path" ] || mv "$path" "$KEPT.cut/"
+      if there "$path"; then mv "$path" "$KEPT.cut/"; fi
     done
   fi
   : >"$MIXED"
-  [ -e "$KEPT" ] || mv "$KEPT.cut" "$KEPT"
+  there "$KEPT" || mv "$KEPT.cut" "$KEPT"
 }
 install() {
   folder=$1
@@ -198,7 +222,7 @@ install() {
   echo "Copying and checking the folder"
   take "$folder" "$2"
   { same_job "$VOICE" --voice "$COPY/piper/voice.onnx" && same_job "$STT" --stt; } ||
-    stop "the folder was made for another Python than this Mac's Command Line Tools have: $MAKER $SAME"
+    stop "it is not confirmed that the folder's launch.py makes the folder's plists on this Mac: $MAKER $SAME"
   microphone
   state
 
@@ -207,22 +231,24 @@ install() {
   unload "gui/$uid/$STT"
   mkdir "$NEW/old"
   for part in piper stt voice-launcher reachy-voice; do
-    [ ! -e "$BOB/$part" ] || mv "$BOB/$part" "$NEW/old/"
+    if there "$BOB/$part"; then mv "$BOB/$part" "$NEW/old/"; fi
     mv "$COPY/$part" "$BOB/$part"
   done
-  # The check says last that the jobs are not loaded, so nothing else is wrong then.
+  # The check says last that jobs are not loaded, so nothing else is wrong then. It has to name both.
   check || :
-  not_loaded || refused
+  not_loaded "$VOICE" "$STT" || refused
   rm "$MIXED"
   echo "Installed. When $WHO is logged in at this Mac's screen, type: sudo sh voice-host.sh start"
 }
 
 start() {
   ready
-  { [ -e "$KEPT" ] && [ ! -e "$MIXED" ]; } || stop "the new version is not in place as a whole: type the install command first."
+  if ! there "$KEPT" || there "$MIXED"; then
+    stop "there is no new version in place, or the last install or back is not finished: type the install command first."
+  fi
   if ! check; then
     not_loaded || refused
-    launchctl print "gui/$uid" >/dev/null 2>&1 ||
+    loaded "gui/$uid" ||
       stop "macOS shows no login of $WHO at the screen: log it in there, and then type the same command again."
     missing=$answer
     for label in "$VOICE" "$STT"; do
@@ -237,37 +263,38 @@ start() {
   fi
   # The check reads what launchd has loaded, not whether the sidecar stays.
   sleep 5
-  now=$(launchctl print "gui/$uid/$VOICE") || now=
-  if ! printf '%s\n' "$now" | grep -qxE '[[:space:]]state = running'; then
+  now=$(launchctl print "gui/$uid/$VOICE") ||
+    stop "macOS does not say whether the sidecar runs (see the line above): type the same command again."
+  if ! runs "$now"; then
     last=$(sudo -u "$WHO" sh -c '[ ! -f "$1" ] || tail -c 400 "$1"' sh "$STATE/log/sidecar.log" | tail -n 1 | tr -cd '[:print:]') || last=
-    stop "the sidecar does not keep running, and the last line of its log is \"$last\": $MAKER"
+    stop "the sidecar does not keep running, and the end of its log, as far as it can be read and printed, is \"$last\": $MAKER"
   fi
   echo "Started: both jobs are loaded, and their check is green. Go on with step 7 of the RUNBOOK."
 }
 
 back() {
   ready
-  if [ -e "$KEPT" ]; then
+  if there "$KEPT"; then
     unload "gui/$uid/$VOICE"
     unload "gui/$uid/$STT"
     rm -rf "$NEW"
     mkdir -m 700 "$NEW"
     : >"$MIXED"
     for part in reachy-voice voice-launcher stt piper; do
-      [ ! -e "$BOB/$part" ] || mv "$BOB/$part" "$NEW/"
+      if there "$BOB/$part"; then mv "$BOB/$part" "$NEW/"; fi
     done
     # The sidecar's account owns that folder, so what it put there can refuse to go. The version from before does not use it.
     rm -f "$STATE/run/stt.sock" 2>/dev/null || :
     mv "$KEPT" "$KEPT.cut"
   fi
-  [ -e "$KEPT.cut" ] || stop "there is nothing to put back: no new version is in place."
+  there "$KEPT.cut" || stop "there is nothing to put back: no new version is in place."
   for part in piper reachy-voice; do
-    [ ! -e "$KEPT.cut/$part" ] || mv "$KEPT.cut/$part" "$BOB/"
+    if there "$KEPT.cut/$part"; then mv "$KEPT.cut/$part" "$BOB/"; fi
   done
-  [ ! -e "$KEPT.cut/$VOICE.plist" ] || mv "$KEPT.cut/$VOICE.plist" "$DAEMONS/"
-  if [ -e "$DAEMONS/$VOICE.plist" ] && ! loaded "system/$VOICE"; then
-    launchctl bootstrap system "$DAEMONS/$VOICE.plist" ||
-      stop "the version from before is back, but its job did not start (see the line above): restart this Mac."
+  if there "$KEPT.cut/$VOICE.plist"; then mv "$KEPT.cut/$VOICE.plist" "$DAEMONS/"; fi
+  if there "$DAEMONS/$VOICE.plist" && ! loaded "system/$VOICE"; then
+    { launchctl bootstrap system "$DAEMONS/$VOICE.plist" && loaded "system/$VOICE"; } ||
+      stop "the version from before is back, but its job is not loaded: restart this Mac, and type the same command again."
   fi
   rm -f "$MIXED"
   rmdir "$KEPT.cut"

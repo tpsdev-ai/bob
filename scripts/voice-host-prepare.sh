@@ -10,7 +10,8 @@
 # The folder has the layout of /usr/local/libexec/bob. SHA256SUMS comes last: a folder without it is not
 # finished. Each pin is read from where it is: the RUNBOOK, piper-requirements.txt, the two *.sha256 files
 # and build-stt.sh.
-set -eu
+# shellcheck disable=SC3040 # macOS's /bin/sh has pipefail, and a shell without it stops here
+set -euo pipefail
 umask 022
 export LC_ALL=C
 
@@ -24,7 +25,7 @@ python() {
 
 [ $# = 2 ] || stop "use voice-host-prepare.sh <voice>.onnx <new folder>."
 [ "$(id -u)" != 0 ] || stop "run this without sudo."
-# pip takes the wheels for the platform that it is told and does not look at the Mac.
+# pip takes the wheels for the platform that it is told, whatever this Mac's is.
 if ! { [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; }; then
   stop "this needs a Mac with Apple's chip and macOS 15 or later."
 fi
@@ -46,8 +47,8 @@ built=$(sh "$from/build-voice-launcher.sh" "$folder/voice-launcher") ||
 echo "$built"
 printf 'mode=adhoc\n%s\n' "$(echo "$built" | sed -n '/^sha256=/p')" >"$folder/reachy-voice/voice-launcher.record"
 cp "$from/piper-entry.py" "$folder/piper/piper"
-cp "$voice" "$folder/piper/voice.onnx"
-cp "$voice.json" "$folder/piper/voice.onnx.json"
+cp -- "$voice" "$folder/piper/voice.onnx"
+cp -- "$voice.json" "$folder/piper/voice.onnx.json"
 
 # Writes the plist $1 from what launch.py prints for the words after it.
 plist() {
@@ -90,7 +91,8 @@ fetch() {
   echo "$3"
   curl -fsSL --retry 3 -o "$folder/$1" "$3" || stop "this could not be fetched. $again"
   pin "$2"
-  [ "$(shasum -a 256 <"$folder/$1")" = "$pin  -" ] || stop "$1 is not the file with the RUNBOOK's $2. $again"
+  sum=$(shasum -a 256 <"$folder/$1") || stop "$1 cannot be read: see the line above. $again"
+  [ "$sum" = "$pin  -" ] || stop "$1 is not the file with the RUNBOOK's $2. $again"
 }
 pin SILERO_COMMIT
 fetch piper/models/silero_vad.onnx SILERO_SHA256 \
@@ -100,9 +102,11 @@ fetch stt/ggml-small.en.bin STT_MODEL_SHA256 \
   "https://huggingface.co/ggerganov/whisper.cpp/resolve/$pin/ggml-small.en.bin"
 
 # The same list as in voice-host.sh, which refuses links and empty folders.
-odd=$(find "$folder" ! -type f ! -type d -o -type d -empty)
+odd=$(find "$folder" ! -type f ! -type d -o -type d -empty) || stop "the folder cannot be read: see the line above. $again"
 [ -z "$odd" ] || stop "these are no files: $odd"
-(cd "$folder" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256) >"$folder/SHA256SUMS"
+sums=$(cd "$folder" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256) ||
+  stop "the folder's files cannot be listed: see the line above. $again"
+printf '%s\n' "$sums" >"$folder/SHA256SUMS"
 sum=$(shasum -a 256 <"$folder/SHA256SUMS")
 echo "Ready: copy $folder to the sidecar's Mac. There, an administrator types:"
-echo "  sudo sh voice-host.sh install <the folder there> ${sum%% *}"
+echo "  sudo sh voice-host.sh install <the folder's whole path there> ${sum%% *}"

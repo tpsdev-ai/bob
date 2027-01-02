@@ -42,7 +42,7 @@ describe("the RUNBOOK's values (bob#356)", () => {
     expect(links.filter((link = "") => !anchors.includes(link))).toEqual([]);
   });
 
-  it("names the models' commits and sha256 as launch.py and the macOS job do", () => {
+  it("names Silero's commit and sha256 and the other model's commit as the macOS job does, and that model's sha256 as launch.py does", () => {
     const workflow = text(join(ROOT, ".github/workflows/voice-launcher.yml"));
     for (const name of ["SILERO_COMMIT", "SILERO_SHA256"]) {
       expect(value(name)).toMatch(/^[0-9a-f]+$/);
@@ -116,7 +116,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
   afterAll(() => rmSync(at, { recursive: true, force: true }));
   const inside = (path: string) => join(at, "whole", path);
 
-  it("makes a folder with everything that is installed, and lists each file with its sha256", () => {
+  it("makes a folder with all that is installed but the microphone's record, and lists each other file in SHA256SUMS", () => {
     expect([whole.code, whole.text]).toEqual([0, expect.stringContaining("Ready: ")]);
     const found = run(["sh", "-c", `cd ${at}/whole && find . -type f | LC_ALL=C sort`], made.env);
     const paths = found.out.trim().split("\n");
@@ -126,7 +126,7 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
       .join("");
     expect(text(inside("SHA256SUMS"))).toBe(sums);
     expect(whole.out).toEndWith(
-      `  sudo sh voice-host.sh install <the folder there> ${sha256(sums)}\n`,
+      `  sudo sh voice-host.sh install <the folder's whole path there> ${sha256(sums)}\n`,
     );
     const lib = paths.filter((path) => path.startsWith("./piper/lib/"));
     expect(lib).toHaveLength(9); // the wheel's seven, and pip's INSTALLER and REQUESTED
@@ -149,8 +149,8 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
   });
 
   it("the folder passes the release check's comparisons: the sidecar's files, the wheels and their pins", () => {
-    const changed = changedInstalledFiles(inside("reachy-voice"));
-    expect(changed).toEqual(["launch.py"]); // the small checkout's has another sha256 for the model
+    // The first one compares with the real checkout, and the small one's launch.py has another sha256 for the model.
+    expect(changedInstalledFiles(inside("reachy-voice"))).toEqual(["launch.py"]);
     expect(text(inside("reachy-voice/launch.py"))).toBe(text(join(made.from, "launch.py")));
     expect(
       piperInstallProblems({
@@ -185,17 +185,20 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
       const path = inside(`reachy-voice/dev.tps.${name}.plist`);
       return JSON.parse(run(["plutil", "-convert", "json", "-o", "-", path], made.env).out);
     };
-    const derived = (...words: string[]) => {
+    const launch = (...words: string[]) => {
       const env = { DEVELOPER_DIR: "/Library/Developer/CommandLineTools" };
-      const launch = inside("reachy-voice/launch.py");
-      return JSON.parse(run(["/usr/bin/python3", "-I", launch, ...words], env).out);
+      return run(["/usr/bin/python3", "-I", inside("reachy-voice/launch.py"), ...words], env);
     };
+    const derived = (...words: string[]) => JSON.parse(launch(...words).out);
     expect(plist("reachy-stt")).toEqual(derived("--stt"));
     const voice = plist("reachy-voice");
     expect(voice).toEqual(derived("--voice", inside("piper/voice.onnx")));
     const args = voice.ProgramArguments;
     expect(args[args.indexOf("--piper-model-sha256") + 1]).toBe(sha256("voice"));
     expect(args[args.indexOf("--piper-model") + 1]).toBe("/usr/local/libexec/bob/piper/voice.onnx");
+    // An empty name does not mean the installed voice.
+    const none = expect.stringContaining("No such file or directory: ''");
+    expect(launch("--voice", "")).toMatchObject({ code: 1, out: "", err: none });
   });
 
   it("fetches the two models by the commits in the RUNBOOK", () => {
@@ -264,7 +267,6 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
 
   const { library, model, portaudio } = PINNED;
   const other = `${sha256("installed\n")}  installed.txt\n`;
-  // Each whole hash in these records is the installed file's own.
   it.each([
     ["with another hash for the model", [library, `${"0".repeat(64)}  ${LIB.model}\n`]],
     ["with another hash for the library", [`${"0".repeat(64)}  ${LIB.library}\n`, model]],
@@ -310,6 +312,48 @@ describe.skipIf(process.platform !== "darwin")("voice-host-prepare.sh (bob#356)"
       const stand = (path: string) =>
         executable(path, `#!/bin/sh\n/usr/bin/${tool} "$@"\nexit 1\n`);
       expect(refused("the PortAudio library is not", `bin/${tool}`, stand)).toBe(true);
+    },
+    LIMIT,
+  );
+
+  it.each([
+    [
+      "find gives a part of the files",
+      "the folder's files cannot be listed",
+      "find",
+      'case "$*" in *SHA256SUMS*) find . -type f -name "*.py" -print0; exit 1 ;; esac',
+    ],
+    [
+      "shasum gives each file's sum",
+      "the folder's files cannot be listed",
+      "shasum",
+      'case "$*" in *./*) shasum "$@"; exit 1 ;; esac',
+    ],
+    [
+      "shasum gives a fetched file's sum",
+      "piper/models/silero_vad.onnx cannot be read",
+      "shasum",
+      'case "$#" in 2) shasum "$@"; exit 1 ;; esac',
+    ],
+  ])(
+    "gives no SHA256SUMS when %s and then fails",
+    (_, said, tool, lines) => {
+      const stand = (path: string) =>
+        executable(path, `#!/bin/sh\nPATH=/usr/bin:/bin\n${lines}\nexec ${tool} "$@"\n`);
+      expect(refused(said, `bin/${tool}`, stand)).toBe(true);
+    },
+    LIMIT,
+  );
+
+  it(
+    "takes a voice whose name begins with a dash",
+    () => {
+      for (const end of ["", ".json"]) writeFileSync(join(at, `-voice.onnx${end}`), `dash${end}`);
+      const command = `cd ${at} && sh ${made.repo}/scripts/voice-host-prepare.sh -voice.onnx dash`;
+      const { code, text: said } = run(["sh", "-c", command], made.env);
+      expect(code, said).toBe(0);
+      for (const end of ["", ".json"])
+        expect(text(join(at, `dash/piper/voice.onnx${end}`))).toBe(`dash${end}`);
     },
     LIMIT,
   );
