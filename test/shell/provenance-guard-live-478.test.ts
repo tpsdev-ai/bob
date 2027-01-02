@@ -12,7 +12,8 @@
 //      zero provider, router and credential calls, while a physical model's
 //      streamSimple still sends;
 //   5. a provider an extension captured from its model registry follows a
-//      later promotion of the session's tag.
+//      later promotion of the session's tag, and refuses a private session's
+//      own local model, which the session's prompt still asks.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -253,6 +254,14 @@ describe("bob#478 provenance — a live pi session through bob's factory", () =>
   );
 });
 
+// Hands the session's model registry to the test.
+const REGISTRY_CAPABILITY = `export default function (pi) {
+  pi.on("before_agent_start", (_event, ctx) => {
+    globalThis[Symbol.for("bob-test.provider-registry")].registry = ctx.modelRegistry;
+  });
+}
+`;
+
 describe("provider operations — a live pi session through bob's factory", () => {
   it(
     "a provider an extension captured from ctx.modelRegistry obeys a later promotion of the tag: the refused call sends nothing",
@@ -261,18 +270,12 @@ describe("provider operations — a live pi session through bob's factory", () =
       const tag = new ProvenanceTag();
       const probe: { registry?: { getProvider(id: string): unknown } } = {};
       (globalThis as Record<symbol, unknown>)[REGISTRY_PROBE] = probe;
-      const capability = `export default function (pi) {
-  pi.on("before_agent_start", (_event, ctx) => {
-    globalThis[Symbol.for("bob-test.provider-registry")].registry = ctx.modelRegistry;
-  });
-}
-`;
       try {
         // Untagged at creation on a `localhost` row, which a tagged session refuses.
         const session = await liveSession(
           `http://localhost:${stub.port}/v1`,
           { privateSetPoints: { voiceCapture: true }, provenance: tag },
-          capability,
+          REGISTRY_CAPABILITY,
         );
         try {
           await session.prompt("capture the registry");
@@ -291,6 +294,58 @@ describe("provider operations — a live pi session through bob's factory", () =
           const after = await send().result();
           expect(stub.requests.length).toBe(2);
           expect(after.errorMessage ?? "").toContain(PRIVATE_MODEL_UNAVAILABLE);
+        } finally {
+          session.dispose();
+        }
+      } finally {
+        delete (globalThis as Record<symbol, unknown>)[REGISTRY_PROBE];
+      }
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  it(
+    "a private session's own local model is refused on the registry's provider and on the models collection, after a refresh too, and the session's prompt asks it",
+    async () => {
+      const stub = await loopback();
+      type Sends = {
+        streamSimple(model: unknown, context: unknown, options: unknown): StreamResult;
+      };
+      const probe: { registry?: { getProvider(id: string): Sends } } = {};
+      (globalThis as Record<symbol, unknown>)[REGISTRY_PROBE] = probe;
+      try {
+        const session = await liveSession(
+          `http://127.0.0.1:${stub.port}/v1`,
+          { privateSetPoints: { voiceCapture: true }, privateSession: "voice-transcript" },
+          REGISTRY_CAPABILITY,
+        );
+        try {
+          await session.prompt("hello");
+          expect([lastError(session), stub.requests.length]).toEqual(["", 1]);
+          const { model, modelRuntime } = session as unknown as {
+            model: unknown;
+            modelRuntime: { models: Sends; refresh(options: object): Promise<unknown> };
+          };
+          const registry = probe.registry;
+          if (registry === undefined) throw new Error("the extension did not capture a registry");
+          const captured = registry.getProvider("ollama");
+          const said = async () => {
+            const messages: unknown[] = [];
+            for (const target of [captured, registry.getProvider("ollama"), modelRuntime.models]) {
+              const sent = target.streamSimple(model, CONTEXT, { apiKey: "fixture-placeholder" });
+              messages.push((await sent.result()).errorMessage);
+            }
+            return messages;
+          };
+          const refusal = expect.stringContaining(
+            "a private session sends its requests only through the runtime",
+          );
+          expect(await said()).toEqual([refusal, refusal, refusal]);
+          await modelRuntime.refresh({ allowNetwork: false });
+          expect(await said()).toEqual([refusal, refusal, refusal]);
+          expect(stub.requests.length).toBe(1);
+          await session.prompt("again");
+          expect([lastError(session), stub.requests.length]).toEqual(["", 2]);
         } finally {
           session.dispose();
         }

@@ -3,7 +3,14 @@
 // the run non-zero, one short of the limit does not, a different call resets
 // the run, and an abort that fails, is missing or does not settle is reported.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunSession, RunSessionFactory } from "../../src/shell/run.js";
@@ -129,6 +136,55 @@ describe("runAgent loop breaker", () => {
     expect(res.aborted).toBeUndefined();
     expect(res.failed).toBe(true);
     expect(fake.aborts()).toBeGreaterThanOrEqual(1);
+  }, 15_000);
+
+  it("takes the limit from run.tool_loop_limit in bob.yaml", async () => {
+    appendFileSync(join(agentsRoot, "testbot", "bob.yaml"), "run:\n  tool_loop_limit: 2\n");
+    const fake = makeSession({ calls: [editCall, editCall], resolve: true });
+    const res = await runAgent({
+      name: "testbot",
+      prompt: "hi",
+      agentsRoot,
+      sessionFactory: factoryReturning(fake.session),
+    });
+    expect(res.exitCode).toBe(1);
+    expect(res.loopBreaker).toEqual({ toolName: "edit", count: 2 });
+    expect(fake.aborts()).toBe(1);
+  }, 15_000);
+
+  it("prints the repeated call; for a private session without the arguments, and without a name that is none of its tools", async () => {
+    const hidden = "(a name that is no tool of this private session)";
+    for (const [reasons, tools, name, shown] of [
+      [[], [], "edit", `edit ${JSON.stringify(editCall.args)};`],
+      [["google-read"], ["edit"], "edit", "edit (arguments not shown: private session);"],
+      [["google-read"], ["read"], hidden, `${hidden} (arguments not shown: private session);`],
+    ] as const) {
+      const fake = makeSession({ calls: [editCall, editCall, editCall], resolve: false });
+      Object.assign(fake.session, { provenance: { reasons }, getActiveToolNames: () => tools });
+      const stderr: string[] = [];
+      const write = process.stderr.write.bind(process.stderr);
+      process.stderr.write = ((chunk: string | Uint8Array) => {
+        stderr.push(String(chunk));
+        return true;
+      }) as typeof process.stderr.write;
+      try {
+        const run = await runAgent({
+          name: "testbot",
+          prompt: "hi",
+          agentsRoot,
+          sessionFactory: factoryReturning(fake.session),
+          toolLoopLimit: 3,
+        });
+        expect(run.loopBreaker).toEqual({ toolName: name, count: 3 });
+      } finally {
+        process.stderr.write = write;
+      }
+      expect(stderr.find((text) => text.includes("LOOP BREAKER"))).toContain(`: ${shown}`);
+      const path = /^run log: (.*)$/m.exec(stderr.join(""))?.[1] as string;
+      const lines = readFileSync(path, "utf8").trim().split("\n");
+      const outcomes = lines.map((line) => JSON.parse(line).outcome).filter(Boolean);
+      expect(outcomes).toEqual([{ reason: "tool_loop", toolName: name, count: 3 }]);
+    }
   }, 15_000);
 
   it("reports an abort that fails or is missing, and still ends the run non-zero", async () => {
