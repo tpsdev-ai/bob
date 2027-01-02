@@ -79,6 +79,7 @@ describe("role-loader", () => {
       "discord_reply",
       "discord_fetch",
       "discord_react",
+      "reachy_say",
       "web_fetch",
       "web_search",
     ]);
