@@ -180,6 +180,7 @@ export async function runListening(
     only?: string[];
     lines?: AsyncIterable<string>;
     limits?: Record<string, number>;
+    now?: () => number;
     onOut?: (text: string) => void;
   } = {},
 ) {
@@ -194,6 +195,7 @@ export async function runListening(
       opts.onOut?.(text);
     },
     limits: { ...TEST_LIMITS, ...(opts.limits ?? {}) },
+    now: opts.now,
   });
   return { ...result, out, text: out.join("\n") };
 }
@@ -263,7 +265,7 @@ describe("bob#356 — the guided listening test", () => {
       "listening failed",
       "mute skipped",
     ]);
-    expect(result.out.filter((line) => line.startsWith("ears: "))).toHaveLength(2);
+    expect(result.out.filter((line) => line.startsWith("ears: "))).toHaveLength(1);
     expect(result.text).not.toContain("odd");
     expect(result.exit).toBe(1);
   });
@@ -940,4 +942,127 @@ describe("bob#356 — a sidecar that cannot listen", () => {
     }
     expect(log).not.toContain("say.");
   }, 30_000);
+});
+
+/** Keep the process busy for `ms`, so a line that waits is read late. */
+function busy(ms: number): void {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    /* the loop is the point */
+  }
+}
+
+describe("bob#356 — a step begins with what comes after it", () => {
+  it("fails phrase and pause when the sentences arrived before them", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      s.writeAll([
+        healthLine(),
+        ...Array.from({ length: 8 }, () => transcript("Hey jarvis, what time is it?")),
+      ]);
+    });
+    const result = await runListening(stub, { only: ["phrase", "pause"] });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening ok",
+      "phrase failed",
+      "pause failed",
+    ]);
+    expect(result.rows[2].reason).toBe("only 0 of 5 gave a text after the name");
+    expect(result.exit).toBe(1);
+  });
+
+  it("fails mute and cable when the reports arrived before them", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      s.writeAll([
+        healthLine(),
+        healthLine({ muted: true }),
+        healthLine(),
+        healthLine({
+          ears: { state: "error", code: "VOICE_DEVICE_UNAVAILABLE", sttModelHash: TEST_STT_PIN },
+        }),
+        healthLine(),
+      ]);
+    });
+    const result = await runListening(stub, { only: ["mute", "cable"] });
+    expect(result.rows.map((row) => `${row.step} ${row.result}`)).toEqual([
+      "handshake ok",
+      "listening ok",
+      "mute failed",
+      "cable failed",
+    ]);
+    expect(result.rows[2].reason).toContain("no muted line");
+    expect(result.rows[3].reason).toContain("no VOICE_DEVICE_UNAVAILABLE");
+    expect(result.exit).toBe(1);
+  });
+});
+
+describe("bob#356 — a line that came in time is not lost", () => {
+  it("counts a transcript that waits while the process is busy over the end of the window", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const result = await runListening(stub, {
+      only: ["talk"],
+      limits: { talk: 150 },
+      onOut: (text) => {
+        if (text.startsWith("Talk for")) {
+          setTimeout(
+            () =>
+              stub.writeAll([
+                transcript("so the weather is fine today"),
+                transcript("Hey jarvis, what time is it?"),
+              ]),
+            1,
+          );
+        }
+        if (text.startsWith("heard: ")) busy(200);
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "talk", result: "failed" });
+    expect(result.rows[2].reason).toContain("had the name");
+    expect(result.exit).toBe(1);
+  });
+});
+
+describe("bob#356 — bob's limits for a playback", () => {
+  const START = 1_000;
+  const END_LIMIT = 200;
+
+  it.each([
+    ["started", 0, "ok"],
+    ["started", 1, "failed"],
+    ["ended", 0, "ok"],
+    ["ended", 1, "failed"],
+  ] as const)("%s at the limit plus %d ms", async (phase, after, expected) => {
+    const clock = { t: START };
+    let stub: Stub;
+    stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+      if (cmd.command !== "say") return;
+      const id = (cmd.args as Record<string, unknown>).playbackId as string;
+      setTimeout(() => {
+        clock.t = START + TEST_LIMITS.say + (phase === "started" ? after : 0);
+        s.write(playback(id, "started"));
+        if (phase === "started" && after === 1) return;
+        setTimeout(() => {
+          clock.t = START + TEST_LIMITS.say + END_LIMIT + (phase === "ended" ? after : 0);
+          s.write(playback(id, "ended"));
+        }, 2);
+      }, 1);
+    });
+    const result = await runListening(stub, {
+      only: ["playback"],
+      limits: { ended: END_LIMIT },
+      now: () => clock.t,
+    });
+    expect(result.rows[2].result).toBe(expected);
+    if (expected === "failed") {
+      expect(result.rows[2].reason).toBe(
+        phase === "started" ? "no started within 500 ms" : "no ended within 200 ms",
+      );
+    }
+    expect(result.exit).toBe(expected === "ok" ? 0 : 1);
+  });
 });

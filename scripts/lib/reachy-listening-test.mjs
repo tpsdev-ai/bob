@@ -63,8 +63,9 @@ function bounded(promise, ms) {
 
 /** The lines from the sidecar, in order, with a bounded take. A failure of the
  *  connection is final: nothing is added after it, what still waits is thrown
- *  away, and every take gives the failure. */
-function createStream() {
+ *  away, and every take gives the failure. Every line carries the time of its
+ *  arrival. */
+function createStream(now) {
   const items = [];
   const waiters = [];
   let fatal = null;
@@ -84,7 +85,7 @@ function createStream() {
   return {
     push(item) {
       if (fatal !== null) return;
-      items.push(item);
+      items.push({ ...item, at: now() });
       flush();
     },
     fail(reason) {
@@ -106,6 +107,20 @@ function createStream() {
     /** The run is over: a close the run itself causes is not a failure. */
     seal() {
       sealed = true;
+    },
+    /** What waits now, without waiting: a line that came in time is not lost
+     *  when the window ends. */
+    takeNow() {
+      if (fatal !== null) {
+        delivered = true;
+        return { fatal };
+      }
+      if (items.length > 0) return { item: items.shift() };
+      return { none: true };
+    },
+    /** Everything that waits now, in arrival order. */
+    drain() {
+      return items.splice(0, items.length);
     },
     take(ms) {
       if (fatal !== null) {
@@ -229,15 +244,23 @@ function earsStopped(health, expect) {
   };
 }
 
+/** The event loop reads once more before a window is called over: a line that
+ *  arrived in time is waiting in the stream, not lost. */
+async function settle() {
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
 /** The state each step shares: the expected handshake, the limits, the output,
  *  and a take that stops waiting when the person asks to skip. */
-function stepContext({ expect, lim, write, stream, skip, health, send }) {
+function stepContext({ expect, lim, write, stream, skip, health, send, now }) {
   return {
     expect,
     lim,
     write,
     health,
     send,
+    now,
     async take(ms) {
       const pending = stream.take(ms);
       const result = await Promise.race([pending.promise, skip]);
@@ -246,6 +269,31 @@ function stepContext({ expect, lim, write, stream, skip, health, send }) {
         return { skip: true };
       }
       return result;
+    },
+    /** The next line whose arrival is inside the window that ends at
+     *  `deadline`: `item`, `late` (a line that arrived after it), `none`,
+     *  `skip` or `fatal`/`timeout`. */
+    async waitUntil(deadline) {
+      const left = deadline - now();
+      let next = left > 0 ? await this.take(left) : { timeout: true };
+      if (next.skip || next.fatal) return next;
+      if (next.timeout) {
+        await settle();
+        next = stream.takeNow();
+        if (next.none) return { none: true };
+        if (next.fatal) return { fatal: next.fatal };
+      }
+      if (next.item.at > deadline) return { late: next.item };
+      return { item: next.item };
+    },
+    /** A step, and each prompt inside one, begins with what comes after it: what
+     *  waits is dropped, and the health lines in it decide whether the ears are
+     *  still there. */
+    begin() {
+      for (const item of stream.drain()) {
+        if (item.kind === "health") this.health = item.health;
+      }
+      return this.health === undefined ? null : earsStopped(this.health, this.expect);
     },
     fatal(reason) {
       return new FatalRun(reason);
@@ -258,10 +306,16 @@ function stepContext({ expect, lim, write, stream, skip, health, send }) {
 
 /** 1. `listening`: the ears report `listening` and the ears check is empty. */
 async function stepListening(ctx) {
-  const started = nowMs();
+  const started = ctx.now();
+  ctx.begin();
   ctx.write("Wait while the ears start listening; do not speak.");
   const printed = new Set();
   let health = ctx.health;
+  const failedOutcome = () => ({
+    result: "failed",
+    reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
+    times: { wait: ctx.now() - started },
+  });
   for (;;) {
     if (health) {
       const ears = health.ears;
@@ -274,29 +328,16 @@ async function stepListening(ctx) {
       }
       const failed = checkEarsHealth(health, ctx.expect).map(earsFailureLabel);
       if (earsAreListening(health, ctx.expect)) {
-        return { result: "ok", times: { wait: nowMs() - started } };
+        return { result: "ok", times: { wait: ctx.now() - started } };
       }
       if (failed.length > 0 && !code) {
         ctx.write(`ears: ${failed.join(", ")}`);
       }
     }
-    const left = started + ctx.lim.listen - nowMs();
-    if (left <= 0) {
-      return {
-        result: "failed",
-        reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
-        times: { wait: nowMs() - started },
-      };
-    }
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(started + ctx.lim.listen);
     if (next.skip) return { result: "skipped" };
-    if (next.timeout) {
-      return {
-        result: "failed",
-        reason: `the ears did not report listening within ${ctx.lim.listen} ms`,
-        times: { wait: nowMs() - started },
-      };
-    }
+    if (next.none) return failedOutcome();
+    if (next.late) return failedOutcome();
     if (next.fatal) throw ctx.fatal(next.fatal);
     if (next.item.kind === "health") health = next.item.health;
     else if (next.item.kind === "transcript") ctx.transcript(next.item.transcript.text);
@@ -318,14 +359,14 @@ const STEPS = [
 /** The next transcript, or `none` when the wait runs out, or `skip`, or the
  *  outcome of a health line that shows the ears are gone. */
 async function waitTranscript(ctx, ms) {
-  const deadline = nowMs() + ms;
+  const deadline = ctx.now() + ms;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) return { none: true };
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(deadline);
     if (next.skip) return { skip: true };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) return { none: true };
+    if (next.none) return { none: true };
+    // A line that arrived after the window is not an answer to it.
+    if (next.late) return { none: true };
     if (next.item.kind === "health") {
       const stopped = earsStopped(next.item.health, ctx.expect);
       if (stopped) return { failed: stopped };
@@ -337,6 +378,8 @@ async function waitTranscript(ctx, ms) {
 
 /** One sentence for the person, and what the transcript gave after the name. */
 async function onePhrase(ctx, label, ms) {
+  const stopped = ctx.begin();
+  if (stopped) return stopped;
   ctx.write(label);
   const got = await waitTranscript(ctx, ms);
   if (got.skip) return { skip: true };
@@ -351,6 +394,8 @@ async function onePhrase(ctx, label, ms) {
 
 /** 2. `phrase`: the name and the question, five times. */
 async function stepPhrase(ctx) {
+  const stopped = ctx.begin();
+  if (stopped) return stopped;
   const say = `Say: Hey ${ctx.expect.wakeName}, what time is it?`;
   let heard = 0;
   for (let i = 1; i <= 5; i++) {
@@ -368,6 +413,8 @@ async function stepPhrase(ctx) {
 
 /** 3. `pause`: the name, two seconds, then the question. */
 async function stepPause(ctx) {
+  const stopped = ctx.begin();
+  if (stopped) return stopped;
   ctx.write("Say the name, wait two seconds, then ask the question, three times.");
   let heard = 0;
   for (let i = 1; i <= 3; i++) {
@@ -389,20 +436,20 @@ async function stepPause(ctx) {
 
 /** 4. `talk`: 60 s without the name; no transcript may carry it. */
 async function stepTalk(ctx) {
+  const stopped = ctx.begin();
+  if (stopped) return stopped;
   ctx.write(`Talk for ${Math.round(ctx.lim.talk / 1000)} seconds without the name.`);
-  const deadline = nowMs() + ctx.lim.talk;
+  const deadline = ctx.now() + ctx.lim.talk;
   let quiet = 0;
   let named = 0;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) break;
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(deadline);
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) break;
+    if (next.none || next.late) break;
     if (next.item.kind === "health") {
-      const stopped = earsStopped(next.item.health, ctx.expect);
-      if (stopped) return stopped;
+      const earsGone = earsStopped(next.item.health, ctx.expect);
+      if (earsGone) return earsGone;
       continue;
     }
     if (next.item.kind !== "transcript") continue;
@@ -421,14 +468,12 @@ async function stepTalk(ctx) {
 /** The next health line that satisfies `ok`, or `timeout`/`skip`. Transcripts
  *  are printed as they come. */
 async function waitHealth(ctx, ms, ok) {
-  const deadline = nowMs() + ms;
+  const deadline = ctx.now() + ms;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) return { timeout: true };
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(deadline);
     if (next.skip) return { skip: true };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) return { timeout: true };
+    if (next.none || next.late) return { timeout: true };
     const item = next.item;
     if (item.kind === "health" && ok(item.health)) return { health: item.health };
     if (item.kind === "transcript") ctx.transcript(item.transcript.text);
@@ -437,14 +482,15 @@ async function waitHealth(ctx, ms, ok) {
 
 /** 7. `mute`: the hardware button reports muted, then unmuted and listening. */
 async function stepMute(ctx) {
-  const started = nowMs();
+  const started = ctx.now();
+  ctx.begin();
   ctx.write("Press the mute button on the device.");
   const on = await waitHealth(ctx, ctx.lim.mute, (h) => h.muted === true);
   if (on.skip) return { result: "skipped" };
   if (on.timeout) {
     return { result: "failed", reason: `no muted line within ${ctx.lim.mute} ms` };
   }
-  const muted = nowMs() - started;
+  const muted = ctx.now() - started;
   ctx.write("Press it again.");
   const off = await waitHealth(
     ctx,
@@ -459,12 +505,13 @@ async function stepMute(ctx) {
       times: { muted },
     };
   }
-  return { result: "ok", times: { muted, unmuted: nowMs() - started - muted } };
+  return { result: "ok", times: { muted, unmuted: ctx.now() - started - muted } };
 }
 
 /** 8. `cable`: the device reports unavailable, then listens again. */
 async function stepCable(ctx) {
-  const started = nowMs();
+  const started = ctx.now();
+  ctx.begin();
   ctx.write("Pull out the cable.");
   const out = await waitHealth(
     ctx,
@@ -478,7 +525,7 @@ async function stepCable(ctx) {
       reason: `no VOICE_DEVICE_UNAVAILABLE within ${ctx.lim.cable} ms`,
     };
   }
-  const unplugged = nowMs() - started;
+  const unplugged = ctx.now() - started;
   ctx.write("Plug it in again.");
   const back = await waitHealth(ctx, ctx.lim.cable, (h) => earsAreListening(h, ctx.expect));
   if (back.skip) return { result: "skipped" };
@@ -489,40 +536,45 @@ async function stepCable(ctx) {
       times: { unplugged },
     };
   }
-  return { result: "ok", times: { unplugged, replugged: nowMs() - started - unplugged } };
+  return { result: "ok", times: { unplugged, replugged: ctx.now() - started - unplugged } };
 }
 
 /** Send one `say` and watch its playback lines: `started`, then `ended`. A
  *  transcript from the send until `ECHO_WINDOW_MS` after the end fails the step. */
 async function sayAndWatch(ctx, { text, onEnded }) {
+  const stopped = ctx.begin();
+  if (stopped) return stopped;
   const playbackId = `play_${randomUUID()}`;
   const endLimit = ctx.lim.ended ?? estimatedPlaybackMs(text) + PLAYBACK_MARGIN_MS;
-  const sent = nowMs();
-  try {
-    await ctx.send("say", { text, playbackId });
-  } catch {
-    return { result: "failed", reason: "the say did not leave the command" };
+  const sent = ctx.now();
+  const wrote = await bounded(
+    ctx.send("say", { text, playbackId }).then(
+      () => "ok",
+      () => "failed",
+    ),
+    ctx.lim.say,
+  );
+  if (wrote !== "ok") {
+    return { result: "failed", reason: "the write of the say was not confirmed" };
   }
   let startedAt = 0;
   let endedAt = 0;
 
-  // `started`, within the say budget.
-  let deadline = sent + ctx.lim.say;
+  // `started`, within the say budget, which the write itself counts against.
+  const startDeadline = sent + ctx.lim.say;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) {
-      return { result: "failed", reason: `no started within ${ctx.lim.say} ms` };
-    }
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(startDeadline);
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) continue;
-    if (next.item.kind === "health") {
-      const stopped = earsStopped(next.item.health, ctx.expect);
-      if (stopped) return stopped;
-      continue;
+    if (next.none || next.late) {
+      return { result: "failed", reason: `no started within ${ctx.lim.say} ms` };
     }
     const item = next.item;
+    if (item.kind === "health") {
+      const earsGone = earsStopped(item.health, ctx.expect);
+      if (earsGone) return earsGone;
+      continue;
+    }
     if (item.kind === "playback" && item.playback.playbackId === playbackId) {
       if (item.playback.phase !== "started") {
         return {
@@ -530,7 +582,7 @@ async function sayAndWatch(ctx, { text, onEnded }) {
           reason: `the playback ${item.playback.phase} before it started`,
         };
       }
-      startedAt = nowMs();
+      startedAt = item.at;
       ctx.write(`started ${startedAt - sent} ms after the send; it has ${endLimit} ms to end`);
       break;
     }
@@ -541,23 +593,23 @@ async function sayAndWatch(ctx, { text, onEnded }) {
   }
 
   // `ended`, as long after `started` as bob waits for this line, with no transcript in between.
-  deadline = startedAt + endLimit;
+  const endDeadline = startedAt + endLimit;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) return { result: "failed", reason: `no ended within ${endLimit} ms` };
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(endDeadline);
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) continue;
-    if (next.item.kind === "health") {
-      const stopped = earsStopped(next.item.health, ctx.expect);
-      if (stopped) return stopped;
-      continue;
+    if (next.none || next.late) {
+      return { result: "failed", reason: `no ended within ${endLimit} ms` };
     }
     const item = next.item;
+    if (item.kind === "health") {
+      const earsGone = earsStopped(item.health, ctx.expect);
+      if (earsGone) return earsGone;
+      continue;
+    }
     if (item.kind === "playback" && item.playback.playbackId === playbackId) {
       if (item.playback.phase === "ended") {
-        endedAt = nowMs();
+        endedAt = item.at;
         onEnded?.(endedAt - startedAt);
         break;
       }
@@ -573,21 +625,20 @@ async function sayAndWatch(ctx, { text, onEnded }) {
   }
 
   // Nobody speaks in this step, so a transcript that comes now is the device's own sound.
-  deadline = endedAt + ctx.lim.echo;
+  const echoDeadline = endedAt + ctx.lim.echo;
   for (;;) {
-    const left = deadline - nowMs();
-    if (left <= 0) break;
-    const next = await ctx.take(left);
+    const next = await ctx.waitUntil(echoDeadline);
     if (next.skip) return { result: "skipped" };
     if (next.fatal) throw ctx.fatal(next.fatal);
-    if (next.timeout) break;
-    if (next.item.kind === "health") {
-      const stopped = earsStopped(next.item.health, ctx.expect);
-      if (stopped) return stopped;
+    if (next.none) break;
+    const item = next.item;
+    if (item.kind === "health") {
+      const earsGone = earsStopped(item.health, ctx.expect);
+      if (earsGone) return earsGone;
       continue;
     }
-    if (next.item.kind === "transcript") {
-      ctx.transcript(next.item.transcript.text);
+    if (item.kind === "transcript" && !next.late) {
+      ctx.transcript(item.transcript.text);
       return { result: "failed", reason: "a transcript arrived after the playback" };
     }
   }
@@ -612,9 +663,9 @@ async function stepLongLine(ctx) {
 }
 
 /** The `configure` write plus the reply that decides the mouth. */
-async function handshake({ client, stream, expect, lim }) {
-  const started = nowMs();
-  const time = () => ({ connect: nowMs() - started });
+async function handshake({ client, stream, expect, lim, now }) {
+  const started = now();
+  const time = () => ({ connect: now() - started });
   const opened = await bounded(
     client.connect().then(
       () => "ok",
@@ -702,7 +753,8 @@ async function handshake({ client, stream, expect, lim }) {
  * what the person types (Enter alone asks for a skip), `out` takes one line of
  * terminal output, `limits` replaces any wait. Returns `{ exit, rows }`.
  */
-export async function listeningTest({ socket, expect, only, lines, out, limits } = {}) {
+export async function listeningTest({ socket, expect, only, lines, out, limits, now } = {}) {
+  const clock = now ?? nowMs;
   const names = STEPS.map((step) => step.name);
   const unknown = (only ?? []).find((name) => !names.includes(name));
   if (unknown !== undefined) {
@@ -712,7 +764,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
   const write = (line) => {
     if (out) out(line);
   };
-  const stream = createStream();
+  const stream = createStream(clock);
   let healthLines = 0;
   const client = new UnixSocketReachyClient({ socket });
   client.onLine((raw) => {
@@ -739,7 +791,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
   const rows = [];
   let blocked = null;
   try {
-    const opened = await handshake({ client, stream, expect, lim });
+    const opened = await handshake({ client, stream, expect, lim, now: clock });
     rows.push(opened.row);
     if (opened.row.result !== "ok") blocked = "the mouth check failed";
     for (const step of STEPS) {
@@ -767,6 +819,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits }
             skip: arm(),
             health: opened.health,
             send: (command, args) => client.send(command, args),
+            now: clock,
           }),
         );
       } catch (err) {
