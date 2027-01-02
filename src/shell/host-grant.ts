@@ -121,6 +121,23 @@ export interface RatifiedSnapshot {
   position: GrantPosition;
 }
 
+function isRatifiedSnapshot(value: unknown): value is RatifiedSnapshot {
+  if (!isRecord(value) || !isRecord(value.files) || !isRecord(value.position)) return false;
+  return (
+    typeof value.role === "string" &&
+    isStringArray(value.tools) &&
+    isStringArray(value.excludeTools) &&
+    typeof value.resident === "boolean" &&
+    typeof value.allowResidentShell === "boolean" &&
+    isStringArray(value.capabilities) &&
+    isStringArray(Object.values(value.files)) &&
+    typeof value.soulHash === "string" &&
+    typeof value.position.name === "string" &&
+    typeof value.position.version === "string" &&
+    typeof value.position.hash === "string"
+  );
+}
+
 // The binding marker: written by hire/adoption into the AGENT's directory as the
 // evidence that this agent was once bound. It carries no authority — a boot that
 // finds a grant uses the grant — but a boot that finds a marker and NO grant
@@ -301,7 +318,12 @@ export function readBaseline(hostRoot: string, agent: string): RatifiedSnapshot 
       `bob: the baseline record for "${agent}" at ${p} is not valid JSON. Restore a valid baseline record with the operator.`,
     );
   }
-  return parsed as RatifiedSnapshot;
+  if (!isRatifiedSnapshot(parsed)) {
+    throw new Error(
+      `bob: the baseline record for "${agent}" at ${p} is malformed. Restore a valid baseline record with the operator.`,
+    );
+  }
+  return parsed;
 }
 
 export function writeBaseline(hostRoot: string, agent: string, snap: RatifiedSnapshot): string {
