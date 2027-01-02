@@ -282,7 +282,7 @@ start() {
     for label in "$VOICE" "$STT"; do
       case $missing in
         *"$label"*)
-          # macOS 27 loads no job file whose path begins with /usr/local/lib. This is the same file by its other name.
+          # macOS 27 does not load the job files by their usual path. This is the same file by its other name.
           launchctl bootstrap "gui/$uid" "/System/Volumes/Data$BOB/reachy-voice/$label.plist" ||
             stop "macOS says that it did not load $label (see the line above): log $WHO out and in again, and type the same command again."
           ;;

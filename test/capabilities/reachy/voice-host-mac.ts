@@ -29,8 +29,8 @@ const moved = (source: string, mac: string) =>
 
 // launchd: a job that is loaded is a file `launchd/<domain>/<label>` with what `launchctl print` says of it, and
 // an account that is logged in a folder `launchd/gui/<uid>`. A call that has the text in the file `broken` does
-// nothing and ends with the status in `status`. As on macOS 27, it loads no file whose path begins with
-// /usr/local/lib, and says the usual path of one that it loaded by its name below /System/Volumes/Data.
+// nothing and ends with the status in `status`. Like macOS 27 it does not load the job files by their usual
+// path, and it says that path of one that it loaded by its name below /System/Volumes/Data.
 const LAUNCHCTL = `#!/bin/sh
 echo "launchctl $*" >>AT/calls
 if [ -e AT/broken ]; then case "$*" in *"$(cat AT/broken)"*) exit "$(cat AT/status)" ;; esac; fi

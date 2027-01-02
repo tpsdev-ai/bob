@@ -307,45 +307,51 @@ so as created it has no session. Whether anything may replace the operator's
 `start` across reboots is the OQ1 host measurement (step 7).
 
 **The account's login.** As step 1 makes the account, macOS refuses its login at the screen
-("Your account has been disabled"). These commands let it in there, and keep it out of
-Remote Login. `voice-host.sh` runs none of them:
+("Your account has been disabled"). These commands let it in there. They first keep it out
+of Remote Login, as sshd itself reads its settings, and stop at the first one that fails.
+`voice-host.sh` runs none of them. They expect that no file with the name of `$RULE` is there:
 
 ```sh
-sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /Users/$SIDECAR_USER
-sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/true
-echo "DenyUsers $SIDECAR_USER" | sudo tee /etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
-sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
-sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
-sudo passwd $SIDECAR_USER
+RULE=/etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
+echo "DenyUsers $SIDECAR_USER" | sudo tee $RULE &&
+sudo sshd -T -C user=$SIDECAR_USER,host=localhost,addr=127.0.0.1 | grep -ix "denyusers $SIDECAR_USER" &&
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /Users/$SIDECAR_USER &&
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/true &&
+sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true &&
+sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true &&
+sudo passwd $SIDECAR_USER && echo SET
 ```
 
 - **Home:** macOS makes the folder at the first login. With `/var/empty` that login stopped
   at the wallpaper.
-- **Shell:** `/usr/bin/true` is enough for the login window, and gives no shell.
-- **Remote Login:** where it is open to all users, it takes the password of an account with
-  that shell. That gives no shell and no command, but a tunnel. `DenyUsers` refuses the account.
+- **Shell:** the login window accepts `/usr/bin/true`, and a login shell ends at once.
+  Terminal gives no prompt in that login either, so the grant probe (step 7) was not run there.
+- **Remote Login:** without the rule, and where it is open to all users, it accepted the
+  password with that shell: no shell and no command, but a tunnel.
 - **Login window:** the account is hidden, so the window has to ask for a name
-  (`SHOWFULLNAME`). With the second setting another account can be logged in at the same time.
-  From that account's screen the way there is the user icon in the menu bar, then
-  **Login Window…**.
+  (`SHOWFULLNAME`). With `MultipleSessionEnabled` another account can stay logged in. From
+  its screen the way is the user icon in the menu bar, then **Login Window…**; the icon is
+  switched on in that account's Control Center settings.
 
-**Leave `$SIDECAR_USER` on the screen.** It can be locked, and the display can sleep. While
-another account is on the screen the sidecar speaks, but macOS gives it silence in place of
-the microphone. After a log out or a restart, log it in and type `start` again. The
-microphone's grant stays.
+**Leave `$SIDECAR_USER` on the screen.** Measured with a made sound device and a client that
+asks for the microphone: the sidecar heard while the account was on the screen, also locked
+and with the display asleep. With another account on the screen it spoke, and macOS gave it
+silence in place of the microphone. After a log out or a restart the jobs were gone, so log
+the account in and type `start` again; the microphone's grant was still there.
 
-All this was measured in a virtual Mac with macOS 27.2, on 2027-01-02, with a made sound
-device. To take it back, after `back`:
+These are measurements of 2027-01-02 in a virtual Mac with macOS 27.2, not yet at the device.
+To take the account's login back, log it out at the screen after `back`, and then:
 
 ```sh
-sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false
-sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty
-sudo rm /etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false &&
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty &&
+sudo rm $RULE
 sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
 sudo defaults delete /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
 ```
 
-The password and the folder `/Users/$SIDECAR_USER` stay.
+The last two are for a Mac on which neither setting was there before; otherwise write the
+old value. The password and the folder `/Users/$SIDECAR_USER` stay.
 
 ### The launcher
 

@@ -222,8 +222,8 @@ jobs:
             test/capabilities/reachy/voice-host-root-356.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
-  # The same step on `xcode-27`, GitHub's name for its Mac with macOS 27: there launchd refuses job files that
-  # macOS 26 loads.
+  # The same step on `xcode-27`, GitHub's name for its Mac with macOS 27, which does not load the job files by
+  # their usual path.
   voice-host-27:
     name: macOS 27 Voice Host Proofs
     runs-on: xcode-27
@@ -243,7 +243,7 @@ jobs:
           BOB_VOICE_HOST_PROOFS: "1"
         run: |
           set -eu
-          sw_vers
+          sw_vers -productVersion | grep '^27\.'
           report="$RUNNER_TEMP/voice-host.xml"
           bun test test/capabilities/reachy/voice-host-356.test.ts \
             test/capabilities/reachy/voice-host-root-356.test.ts \

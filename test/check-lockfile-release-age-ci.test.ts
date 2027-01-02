@@ -348,6 +348,28 @@ test("the Mac job runs for the paths it covers, weekly and by hand, once per ref
   expect(read("ci.yml")).not.toContain("runs-on: macos");
 });
 
+test("voice-host.sh is tried as root on a second Mac, with macOS 27, by the same step", () => {
+  const { jobs } = parseYaml(readFileSync(join(WORKFLOWS, "voice-launcher.yml"), "utf8"));
+  const first = jobs["macos-launcher"].steps.at(-1);
+  const second = jobs["voice-host-27"];
+  expect(first.env).toEqual({ BOB_VOICE_HOST_PROOFS: "1" });
+  expect(first.run.trim().split(/\s*\\?\n\s*/)).toEqual([
+    "set -eu",
+    'report="$RUNNER_TEMP/voice-host.xml"',
+    "bun test test/capabilities/reachy/voice-host-356.test.ts",
+    "test/capabilities/reachy/voice-host-root-356.test.ts",
+    '--reporter=junit --reporter-outfile="$report"',
+    'scripts/junit-no-skips.sh "$report"',
+  ]);
+  expect(second["runs-on"]).toBe("xcode-27");
+  expect(second).not.toHaveProperty("if");
+  expect(second).not.toHaveProperty("continue-on-error");
+  const version = "sw_vers -productVersion | grep '^27\\.'\n";
+  const last = second.steps.at(-1);
+  expect(last.run).toContain(version);
+  expect({ ...last, run: last.run.replace(version, "") }).toEqual(first);
+});
+
 test("ci.yml action-pins runs the npm pin release-age checker with no condition", () => {
   const workflow = loadWorkflow("ci.yml");
   const job = workflow.jobs?.["action-pins"];

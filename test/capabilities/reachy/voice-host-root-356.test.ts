@@ -110,15 +110,33 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
           code: 1,
           err: expect.stringContaining("another install, start or back is still at work"),
         });
-        // The script's own lines: on a job file of root's next to the real ones, on a log in the folder of the
-        // sidecar's account (0700), and on a job that runs.
+        // The script's own lines: its command that loads a job, with a job file of root's next to the real ones
+        // and in the runner's login at the screen; then on a log in the folder of the sidecar's account (0700),
+        // and on a job that runs.
         const own = readFileSync(join(ROOT, "scripts/voice-host.sh"), "utf8");
-        const load = /^ *launchctl bootstrap "gui\/\$uid" ("[^"]*") \|\|$/m.exec(own)?.[1];
-        const trial = `${BOB}/reachy-voice/bob.trial.plist`;
-        done(`sed 's/${VOICE}/bob.trial/' ${at}/old.plist >${trial}`);
-        done(`BOB=${BOB} label=bob.trial; launchctl bootstrap system ${load}`);
-        expect(done("launchctl print system/bob.trial")).toContain(`\tpath = ${trial}\n`);
-        done(`launchctl bootout system/bob.trial && rm ${trial}`);
+        const load =
+          /^ *(launchctl bootstrap "gui\/\$uid" "[^"]*") \|\|$/m.exec(own)?.[1] ?? "exit 99";
+        const uid = userInfo().uid;
+        const trial = (label: string) => {
+          const plist = `${BOB}/reachy-voice/${label}.plist`;
+          writeFileSync(
+            join(at, "trial.plist"),
+            `<plist version="1.0"><dict><key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array><string>/bin/sleep</string><string>3600</string></array></dict></plist>\n`,
+          );
+          done(`install -o root -g wheel -m 644 ${at}/trial.plist ${plist}`);
+          return plist;
+        };
+        const plist = trial("bob.trial");
+        done(`BOB=${BOB} uid=${uid} label=bob.trial; ${load}`);
+        expect(done(`launchctl print gui/${uid}/bob.trial`)).toContain(`\tpath = ${plist}\n`);
+        // Why the command does not name the usual path. Where macOS 27 or later takes that one, this fails, and
+        // the script can name it again.
+        const usual = trial("bob.usual");
+        const mac = Number(done("sw_vers -productVersion").split(".")[0]);
+        const { code: loads } = root(`launchctl bootstrap gui/${uid} ${usual}`);
+        expect([mac, loads]).toEqual([mac, mac < 27 ? 0 : 5]);
+        done(`rm ${plist} ${usual}`);
         const runs = /^runs\(\) .*$/m.exec(own)?.[0] ?? "exit 99";
         const log = /^ *last=.*$/m.exec(own)?.[0] ?? "exit 99";
         done(`sudo -u jarvis-sidecar sh -c 'printf "first\\nlast\\n" >${STATE}/log/sidecar.log'`);
@@ -135,7 +153,10 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
     );
 
     afterAll(() => {
-      root(`launchctl bootout system/${VOICE}; launchctl bootout system/bob.trial`);
+      root(`launchctl bootout system/${VOICE}`);
+      for (const label of ["bob.trial", "bob.usual"]) {
+        root(`launchctl bootout gui/${userInfo().uid}/${label}`);
+      }
       rmSync(at, { recursive: true, force: true });
     });
   },
