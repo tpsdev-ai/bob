@@ -221,7 +221,9 @@ console.log(JSON.stringify(checks.find((c) => c.name === "launch config")));
         const allow = found.checks.find((c) => c.name === "tool allowlist");
         expect(allow?.status).toBe("fail");
         expect(allow?.detail).toContain(file());
-        expect(allow?.fix).toBe("correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again");
+        expect(allow?.fix).toBe(
+          "correct what the message names (the role is agent.role in bob.yaml), then run bob doctor again",
+        );
       }
     });
 
