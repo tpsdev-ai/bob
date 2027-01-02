@@ -88,7 +88,7 @@ function keepBodies(): { bodies: string[]; factory: (c: RunSessionConfig) => Pro
     bodies,
     factory: async (config) => {
       const block = contractBlockFor(config) ?? "";
-      bodies.push(block.split("\n\n")[1] ?? "");
+      bodies.push(block.split("\n\n").slice(1, -1).join("\n\n"));
       return fakeSession();
     },
   };
@@ -114,6 +114,7 @@ describe("the agent is told in which room it is (#613)", () => {
     }
     const [resident, ...turns] = bodies;
     expect(resident?.length).toBeGreaterThan(100);
+    for (const told of [CHANNEL_TOLD, DM_TOLD]) expect(resident).not.toContain(told);
     // The whole contract, so that no second line gets in. A job's is the resident session's.
     expect(turns).toEqual([`${CHANNEL_TOLD}\n${resident}`, `${DM_TOLD}\n${resident}`, resident]);
   });
@@ -228,7 +229,10 @@ describe("a session on a fallback provider (#613)", () => {
       log: () => {},
       sessionFactory: async (config) => {
         const block = contractBlockFor(config) ?? "";
-        seen.push({ borrower: config.borrower, body: block.split("\n\n")[1] ?? "" });
+        seen.push({
+          borrower: config.borrower,
+          body: block.split("\n\n").slice(1, -1).join("\n\n"),
+        });
         return fakeSession();
       },
     });
