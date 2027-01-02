@@ -931,23 +931,38 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
     expect(sc.log().split("say.refused reason=playbackId")).toHaveLength(ids.length + 1);
   }, 30_000);
 
-  it("an output that does not start sends one failed and no started", async () => {
-    const inst = install();
-    const sc = start(inst, CAPTURE_ON);
-    await waitFor(() => sc.log().includes("listening"), "listening");
-    writeFileSync(join(inst.lib, "start-fails"), "");
-    const { conn, lines } = await configuredLines(inst.sock);
-    try {
-      say(conn, "hello", "play_start");
-      await waitFor(() => playback(lines).length > 0, "the failed line");
-    } finally {
-      conn.destroy();
-    }
-    expect(playback(lines)).toEqual([{ playbackId: "play_start", phase: "failed" }]);
-    expect(sc.log()).toContain(
-      `say.play_failed error=PortAudioError playback=${digest("play_start")}`,
-    );
-  }, 30_000);
+  it.each([
+    ["open", "open-fails"],
+    ["start", "start-fails"],
+  ])(
+    "an output that does not %s sends one failed and no started, and the next say plays",
+    async (_, fails) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, fails);
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, "hello", "play_start");
+        await waitFor(() => playback(lines).length > 0, "the failed line");
+        rmSync(marker);
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).at(-1)?.phase === "ended", "the next say");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_start", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).toContain(
+        `say.play_failed error=PortAudioError playback=${digest("play_start")}`,
+      );
+    },
+    30_000,
+  );
 
   it("without capture a say sends no playback line: spoken, failed in synthesis, silent, refused, or failed at the write", async () => {
     const inst = install();
