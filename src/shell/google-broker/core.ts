@@ -447,8 +447,8 @@ async function reconcile(state: GrantState): Promise<{ remaining: number }> {
   }
 }
 
-/** bob#613: only `bob talk` asks. No turn of a running agent has this origin (turn-origin.ts),
- *  and the room table says which room that is (rooms.ts). */
+/** bob#613: only `bob talk` asks (rooms.ts). No turn of a running agent has its origin
+ *  (turn-origin.ts). */
 export const isPrivate = (origin: TurnOrigin | undefined): boolean =>
   ROOMS[roomOf(origin)].privateAnswers;
 

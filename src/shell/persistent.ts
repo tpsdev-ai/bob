@@ -74,10 +74,9 @@ import {
 } from "./turn-admission.js";
 import type { TurnOrigin } from "./turn-origin.js";
 
-// bob#613: a session of a room the agent must be told about carries the sentence as the FIRST
-// line of its standing contract — the contract's cap cuts from the END, so a sentence put after
-// it is the part that would be lost. A new config is built, so the agent's own
-// `config.standingContract` is unchanged and no other session gets the sentence.
+// bob#613: tells the agent in which room this session is, in the first line of its standing
+// contract: the contract's cap cuts from the end. It returns a new config, so no other session
+// gets the sentence.
 function toldConfig(own: RunSessionConfig, room: Room): RunSessionConfig {
   const told = ROOMS[room].told;
   if (told === undefined || own.standingContract === undefined) return own;

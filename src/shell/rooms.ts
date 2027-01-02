@@ -1,11 +1,7 @@
-// bob#613: the rooms a turn can come from, in ONE table.
-//
-// Four places decide by the kind of place a turn came from: the memory note
-// (`memory-source.ts`), Flair's share refusal (`flair/capability.ts`), the
-// Google broker's private-answers check (`google-broker/core.ts`) and the tool
-// admission gate (`tool-admission.ts`). Each reads this table, so a kind added
-// to `TurnOrigin` without a room is a compile error in one place, not a
-// question four people have to remember.
+// bob#613: the rooms a turn can come from, in one table. The memory note (`memory-source.ts`),
+// Flair's share refusal (`flair/capability.ts`), the Google broker's check for private answers
+// (`google-broker/core.ts`) and the tool admission gate (`tool-admission.ts`) read it. A kind
+// added to `TurnOrigin` without a room does not compile.
 //
 // Types only are imported here: `memory-source.ts` and `tool-admission.ts` read
 // this module, so a value import back would be a cycle.
@@ -60,10 +56,10 @@ export function roomOf(path: MemoryPath | undefined): Room {
     case "talk":
       return "talk";
     default: {
-      // A kind of `TurnOrigin` or `MemoryPath` with no room above is a compile error here.
+      // A kind of `TurnOrigin` or `MemoryPath` with no room above does not compile here. At run
+      // time a kind that bob does not know is treated like no path at all.
       const unroomed: never = path;
       void unroomed;
-      // At run time a kind this build does not know gets nothing, like no path at all.
       return "unknown";
     }
   }
@@ -74,11 +70,7 @@ export const VOICE_TOOL_ALLOWLIST: readonly string[] = Object.freeze(["reachy_sa
 
 const CANNOT_TELL = "bob cannot tell where this turn came from";
 
-/**
- * Every room has a row: a `Room` left out here does not compile. Each cell was
- * checked against what the four places answered before this table, and the
- * texts are those answers, to the character.
- */
+/** Every room has a row: a `Room` left out here does not compile. */
 export const ROOMS: Readonly<Record<Room, RoomRow>> = Object.freeze({
   channel: Object.freeze({
     via: "channel",
