@@ -1,13 +1,15 @@
 """Fixed derivation of the two launch jobs, and their check; run with
 /usr/bin/python3 -I and a fixed env.
 
-With no argument it prints the sidecar's job definition (JSON; RUNBOOK step 5
-converts it to the plist). The job is configured for the sidecar account's GUI domain,
-to start when bootstrapped into that account's GUI session (the RUNBOOK has an
-operator do that; nothing here bootstraps it); it is led by the signed voice-launcher, which spawns the sandbox-exec chain
-(bob#356 V2b 1a). With --stt it prints the speech-to-text job's definition, for
-the same domain: launchd holds its socket and starts stt.c's program for each
-connection. With --check, run as root, it verifies both deployed jobs, the
+With no argument it prints the sidecar's job definition (JSON). The job is
+configured for the sidecar account's GUI domain, to start when bootstrapped into
+that account's GUI session (scripts/voice-host.sh does that; nothing here
+bootstraps it); it is led by the signed voice-launcher, which spawns the
+sandbox-exec chain (bob#356 V2b 1a). With --voice FILE it prints the same for an
+install whose voice is a copy of FILE: scripts/voice-host-prepare.sh makes the
+plist before there is an install. With --stt it prints the speech-to-text job's
+definition, for the same domain: launchd holds its socket and starts stt.c's
+program for each connection. With --check, run as root, it verifies both deployed jobs, the
 launcher, the speech-to-text program, its model and its socket, the microphone's
 record when there is one, and the domains launchd loaded the two labels in. It
 never bootstraps or installs anything.
@@ -46,8 +48,8 @@ STT_RECORD = "/usr/local/libexec/bob/stt/reachy-stt.record"
 STT_MODEL = "/usr/local/libexec/bob/stt/ggml-small.en.bin"
 STT_MODEL_SHA256 = "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"
 # The microphone's record: one line, the UID of its CoreAudio device
-# (microphone.py). The command names it whether or not it is there; RUNBOOK
-# step 5 writes it.
+# (microphone.py). The command names it whether or not it is there;
+# scripts/voice-host.sh writes it.
 MICROPHONE_RECORD = "/usr/local/libexec/bob/reachy-voice/microphone.record"
 # The Apple Team ID of the launcher's Developer ID certificate (its subject
 # OU), read by build-voice-launcher.sh too. Empty until the certificate is
@@ -231,7 +233,9 @@ def stt_socket():
     return STATE + "/run/stt.sock"
 
 
-def launch_spec():
+def launch_spec(voice=None):
+    """The sidecar's job. voice: the file to take the voice's sha256 from, in place
+    of the installed one."""
     real = os.path.realpath
     python = real("/Library/Developer/CommandLineTools/usr/bin/python3")
     if real(sys.executable) != python or sys.flags.isolated != 1:
@@ -240,7 +244,7 @@ def launch_spec():
     install, piper, state = real(INSTALL), real(PIPER_DIR), real(STATE)
     work, socket = real(state + "/work"), real(state + "/run/voice.sock")
     model = real(piper + "/voice.onnx")
-    model_sha = file_sha256(model)
+    model_sha = file_sha256(model if voice is None else voice)
     stt_sock, stt_model = stt_socket(), real(STT_MODEL)
     microphone = real(MICROPHONE_RECORD)
     args = [LAUNCHER, "/usr/bin/sandbox-exec", "-f", real(install + "/reachy-voice.sb")]
@@ -302,7 +306,7 @@ def check_no_player(args, where):
         raise LaunchCheckError(
             "LAUNCH_PLAYER_ARGUMENT",
             where + " passes --player or a PLAYER= parameter, which this sidecar no longer takes; "
-            "render the plist from this launch.py, boot the job out and bootstrap it again (RUNBOOK step 5)",
+            "install this version again and start it (RUNBOOK steps 3 and 5)",
         )
 
 
@@ -396,7 +400,7 @@ def check_job(path):
     check_place(
         LAUNCHER, stat.S_ISREG, INSTALL_OWNER, PROGRAM_MODE,
         ("LAUNCH_LAUNCHER_PATH", "LAUNCH_LAUNCHER_MODE"),
-        "install it root:wheel mode 0755 (RUNBOOK step 5)",
+        "install it root:wheel mode 0755 (RUNBOOK step 3, with a Developer ID step 5)",
     )
     record = read_launcher_record()
     if file_sha256(LAUNCHER) != record["sha256"]:
@@ -454,7 +458,7 @@ def check_no_socket_link():
         if found is not None and stat.S_ISLNK(found.st_mode):
             raise LaunchCheckError(
                 "LAUNCH_STT_SOCKET_PATH",
-                part + " is a link; boot " + STT_LABEL + " out, remove the link and do RUNBOOK steps 4 and 5 again",
+                part + " is a link; boot " + STT_LABEL + " out, remove the link, install again and start (RUNBOOK steps 3 and 5)",
             )
         part = os.path.dirname(part)
 
@@ -515,11 +519,11 @@ def check_microphone():
     check_place(
         MICROPHONE_RECORD, stat.S_ISREG, INSTALL_OWNER, FILE_MODE,
         ("LAUNCH_MICROPHONE_PATH", "LAUNCH_MICROPHONE_MODE"),
-        "write it root:wheel mode 0644 (RUNBOOK step 5)",
+        "write it root:wheel mode 0644 (RUNBOOK step 3's install does)",
     )
     if links != 1:
         raise LaunchCheckError(
-            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 5)"
+            "LAUNCH_MICROPHONE_PATH", MICROPHONE_RECORD + " has a second hard link; write it again (RUNBOOK step 3's install does)"
         )
     uid = MICROPHONE_UID.fullmatch(read_record(MICROPHONE_RECORD, "utf-8"))
     if uid is None:
@@ -669,9 +673,9 @@ def check_both_loaded(uid, uids):
 
 
 def main(argv):
-    """The command line: no argument prints the sidecar's derived job, --stt the
-    speech-to-text job, --check checks the two deployed ones. A refusal exits 1
-    with its code on stderr."""
+    """The command line: no argument prints the sidecar's derived job, --voice FILE
+    the same with FILE's sha256 for the voice, --stt the speech-to-text job, --check
+    checks the two deployed ones. A refusal exits 1 with its code on stderr."""
     try:
         if argv == ["--check"]:
             if os.geteuid() != 0:
@@ -701,10 +705,12 @@ def main(argv):
             )
         elif not argv:
             json.dump(launch_spec(), sys.stdout)
+        elif len(argv) == 2 and argv[0] == "--voice":
+            json.dump(launch_spec(argv[1]), sys.stdout)
         elif argv == ["--stt"]:
             json.dump(stt_spec(), sys.stdout)
         else:
-            raise SystemExit("usage: launch.py [--stt | --check]")
+            raise SystemExit("usage: launch.py [--voice FILE | --stt | --check]")
     except LaunchCheckError as error:
         raise SystemExit("launch.py --check: " + str(error))
 

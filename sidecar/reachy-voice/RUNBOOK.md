@@ -11,9 +11,10 @@ SENDS, bob applies its policy and writes its audit record first; a process that
 reaches the socket directly bypasses both (see "What bob's audit covers").
 
 Steps 1–7 need an administrator **once** for the initial installation, at the
-host. A launcher rebuild and a TCC reset repeat the admin steps that steps 5
-and 7 describe, and an operator repeats step 5's bootstrap after each GUI
-login of the sidecar account; step 8 runs as bob.
+host. `scripts/voice-host-prepare.sh` and `scripts/voice-host.sh` do steps 3 to 5.
+A newer version repeats them, and step 7's reset and consent: its policy asks for both
+after each build of an ad-hoc launcher. An operator repeats step 5's `start` after each
+GUI login of the sidecar account; step 8 runs as bob.
 
 Files in this directory:
 
@@ -47,9 +48,11 @@ without bob's policy or audit. Keep that group to bob's user.
 
 ## 0. Set the names once
 
-Run steps 1–7 in one admin shell (`zsh`) after setting these. Step 8 (the
-release-host check) is the exception: it runs in bob's own account session,
-never as root. The agent user is the macOS account the jarvis-class bob runs as.
+Run steps 1–7 in one admin shell (`zsh`) after setting these, except where a step
+names another place. Among those are step 3's first script, without an administrator,
+and step 7's grant probe, in the sidecar account's session. Step 8 (the release-host
+check) runs in bob's own account session, never as root. The agent user is the macOS account the jarvis-class
+bob runs as.
 
 ```sh
 AGENT_USER=<the macOS user bob runs as>   # e.g. rocky
@@ -58,7 +61,6 @@ VOICE_GROUP=jarvis-voice
 REPO=<a checkout of the reviewed bob commit>
 INSTALL=/usr/local/libexec/bob/reachy-voice
 PIPER_DIR=/usr/local/libexec/bob/piper
-STT_DIR=/usr/local/libexec/bob/stt
 STATE=/usr/local/var/bob/reachy-voice
 PYTHON=/usr/bin/python3   # PINNED: Apple's system python3, always run -I
 ```
@@ -130,204 +132,85 @@ the profile without its `MICROPHONE` parameter, and then the profile refuses the
 microphone ([P1] to [P4]). The command with the parameter is the launch job's (step
 5), which bob's user cannot start through this rule.
 
-## 3. Install the sidecar and Piper (root-owned, hash-recorded)
+## 3. Make the folder and install it
 
-Once P7 establishes trusted ancestors and ACLs, the sidecar user cannot modify these files.
-
-**To update a host**, keep this order:
-
-1. Boot out each of the two jobs that is loaded:
-   `sudo launchctl bootout gui/$(id -u $SIDECAR_USER)/dev.tps.reachy-voice`, and the
-   same for `dev.tps.reachy-stt`.
-2. Replace the files: this step's, and step 5's launcher and its record.
-3. Render and install both plists (step 5). `--check` refuses a plist of the sidecar
-   from before the speech-to-text job or the microphone's record.
-4. Run step 5's block that bootstraps the jobs.
+**The folder, without an administrator.** In a checkout of the reviewed commit, on a
+Mac with Apple's chip, macOS 15 or later, the Command Line Tools and cmake. It can be
+another Mac than the sidecar's. The sidecar's Mac needs Apple's chip and a macOS that is
+not older than this one's: the two programs are built for that. The script needs the
+network, and `<voice>.onnx.json` beside the voice:
 
 ```sh
-# The sidecar's own files. Without all of them the block installs no Piper.
-SIDECAR_FILES=failed
-sudo install -d -o root -g wheel -m 0755 $INSTALL $PIPER_DIR &&
-  sudo install -o root -g wheel -m 0644 $REPO/sidecar/reachy-voice/sidecar.py \
-    $REPO/sidecar/reachy-voice/ears.py $REPO/sidecar/reachy-voice/microphone.py \
-    $REPO/sidecar/reachy-voice/reachy-voice.sb $REPO/sidecar/reachy-voice/reachy-stt.sb \
-    $REPO/sidecar/reachy-voice/proof.py \
-    $REPO/sidecar/reachy-voice/egress-probe.py $REPO/sidecar/reachy-voice/launch.py $INSTALL/ &&
-  SIDECAR_FILES=ok
-# Piper: piper-tts and its dependencies from the pinned wheel set, installed
-# into a fresh $PIPER_DIR/lib.new (wheels only, no dependency resolution, no
-# bytecode compiled), with the wake word packages, which only ears.py uses, plus
-# the entry script the sidecar runs under its own interpreter. PIPER_INSTALL
-# records the outcome; the install commands after this block run only when it
-# is "ok". A failed swap attempts to move the old lib back and reports a failed
-# restore; it does not delete the only copy.
-sudo rm -rf "${PIPER_DIR:?}/lib.new"
-PIPER_INSTALL=failed
-# pip picks wheels for the platform it is told and does not look at the Mac, so
-# the Mac is checked here: Apple's chip, macOS 15 or later.
-if ! { [ "$(uname -m)" = arm64 ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ]; }; then
-  PIPER_INSTALL=wrong-mac
-elif [ "$SIDECAR_FILES" != ok ]; then
-  PIPER_INSTALL=sidecar-failed
-elif sudo test -e "$PIPER_DIR/lib.new" || sudo test -L "$PIPER_DIR/lib.new" ||
-  sudo test -e "$PIPER_DIR/lib.old" || sudo test -L "$PIPER_DIR/lib.old"; then
-  PIPER_INSTALL=swap-dir-present
-elif sudo /usr/bin/python3 -I -m pip install --no-deps --only-binary=:all: --require-hashes \
-  --platform macosx_15_0_arm64 --no-compile --target "$PIPER_DIR/lib.new" \
-  -r $REPO/sidecar/reachy-voice/piper-requirements.txt; then
-  PIPER_INSTALL=ok
-  # The PortAudio library, the TensorFlow Lite library and the wake word model
-  # that the wheels bundle, against their pins, before the new lib replaces the
-  # old one. pinned takes a record and the paths that it has to name, and succeeds
-  # only when the record is, byte for byte, what shasum prints for these files.
-  pinned() {
-    (record=$1 && shift && cd "$PIPER_DIR/lib.new" &&
-      sums=$(/usr/bin/shasum -a 256 "$@") && printf '%s\n' "$sums" | /usr/bin/cmp -s - "$record")
-  }
-  pinned "$REPO/sidecar/reachy-voice/portaudio.sha256" \
-    _sounddevice_data/portaudio-binaries/libportaudio.dylib || PIPER_INSTALL=portaudio-mismatch
-  pinned "$REPO/sidecar/reachy-voice/wakeword.sha256" pymicro_wakeword/lib/libtensorflowlite_c.dylib \
-    pymicro_wakeword/models/hey_jarvis.tflite || PIPER_INSTALL=wakeword-unverified
-fi
-if [ "$PIPER_INSTALL" = ok ]; then
-  # Absent is fine; any other inspection failure is a distinct state and stops.
-  PIPER_LIB_STATE=$(sudo /usr/bin/python3 -I -c '
-import os, sys
-try:
-    os.lstat(sys.argv[1])
-except FileNotFoundError:
-    print("absent")
-except OSError:
-    print("cannot-inspect")
-else:
-    print("directory" if os.path.isdir(sys.argv[1]) else "cannot-inspect")
-' "$PIPER_DIR/lib") || PIPER_LIB_STATE=cannot-inspect
-  if [ "$PIPER_LIB_STATE" = directory ]; then
-    if ! sudo /usr/bin/python3 -I -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' \
-      "$PIPER_DIR/lib" "$PIPER_DIR/lib.old"; then
-      PIPER_INSTALL=move-failed
-    fi
-  elif [ "$PIPER_LIB_STATE" != absent ]; then
-    PIPER_INSTALL=inspect-failed
-  fi
-  # os.rename(2) refuses a non-empty destination directory (an empty one can be
-  # replaced) and never nests the source inside the destination.
-  if [ "$PIPER_INSTALL" = ok ] && ! sudo /usr/bin/python3 -I -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' \
-    "$PIPER_DIR/lib.new" "$PIPER_DIR/lib"; then
-    PIPER_INSTALL=swap-failed
-    if [ "$PIPER_LIB_STATE" = directory ] && sudo test -d "$PIPER_DIR/lib.old"; then
-      if ! sudo /usr/bin/python3 -I -c 'import os,sys; os.rename(sys.argv[1], sys.argv[2])' \
-        "$PIPER_DIR/lib.old" "$PIPER_DIR/lib"; then
-        PIPER_INSTALL=restore-failed
-      fi
-    fi
-  fi
-  if [ "$PIPER_INSTALL" = ok ]; then
-    sudo rm -rf "${PIPER_DIR:?}/lib.old"
-  fi
-fi
-if [ "$PIPER_INSTALL" = ok ]; then
-  sudo install -o root -g wheel -m 0644 \
-    $REPO/sidecar/reachy-voice/piper-entry.py $PIPER_DIR/piper ||
-    PIPER_INSTALL=install-failed
-  if [ "$PIPER_INSTALL" = ok ]; then
-    sudo chown -R root:wheel $PIPER_DIR && sudo chmod -R go-w $PIPER_DIR ||
-      PIPER_INSTALL=install-failed
-  fi
-  if [ "$PIPER_INSTALL" = ok ]; then
-    sudo cp <voice>.onnx $PIPER_DIR/voice.onnx || PIPER_INSTALL=voice-failed
-  fi
-  if [ "$PIPER_INSTALL" = ok ]; then
-    sudo cp <voice>.onnx.json $PIPER_DIR/voice.onnx.json || PIPER_INSTALL=voice-failed
-  fi
-  if [ "$PIPER_INSTALL" = ok ]; then
-    sudo chown root:wheel $PIPER_DIR/voice.onnx* && sudo chmod 0644 $PIPER_DIR/voice.onnx* ||
-      PIPER_INSTALL=voice-failed
-  fi
-fi
-if [ "$PIPER_INSTALL" = swap-dir-present ]; then
-  echo "reachy-voice: $PIPER_DIR/lib.new or $PIPER_DIR/lib.old exists after the cleanup step; refusing to start the swap. Remove or inspect it and rerun this step." >&2
-elif [ "$PIPER_INSTALL" = sidecar-failed ]; then
-  echo "reachy-voice: the sidecar's own files could not be installed (PIPER_INSTALL=sidecar-failed); $PIPER_DIR/lib was not replaced. Stop here and rerun this step." >&2
-elif [ "$PIPER_INSTALL" = wrong-mac ]; then
-  echo "reachy-voice: the pinned wheels are for a Mac with Apple's chip and macOS 15 or later (PIPER_INSTALL=wrong-mac); pip did not run and $PIPER_DIR/lib was not replaced. Stop here." >&2
-elif [ "$PIPER_INSTALL" = wakeword-unverified ]; then
-  echo "reachy-voice: the TensorFlow Lite library and the wake word model in $PIPER_DIR/lib.new could not be verified against wakeword.sha256 (PIPER_INSTALL=wakeword-unverified); $PIPER_DIR/lib was not replaced. Stop here." >&2
-elif [ "$PIPER_INSTALL" = portaudio-mismatch ]; then
-  echo "reachy-voice: the PortAudio library in $PIPER_DIR/lib.new could not be verified against portaudio.sha256 (PIPER_INSTALL=portaudio-mismatch); $PIPER_DIR/lib was not replaced. Stop here." >&2
-elif [ "$PIPER_INSTALL" = restore-failed ]; then
-  echo "reachy-voice: the swap failed and the previous $PIPER_DIR/lib could not be moved back from $PIPER_DIR/lib.old (PIPER_INSTALL=restore-failed). $PIPER_DIR/lib may be missing. Stop here: inspect both directories and move the good one to $PIPER_DIR/lib by hand before rerunning this step; the entry install did not run." >&2
-elif [ "$PIPER_INSTALL" = install-failed ]; then
-  echo "reachy-voice: installing the entry script or setting its ownership and permissions did not complete (PIPER_INSTALL=install-failed). Stop here and rerun this step." >&2
-elif [ "$PIPER_INSTALL" = voice-failed ]; then
-  echo "reachy-voice: installing the voice model did not complete (PIPER_INSTALL=voice-failed). Stop here and rerun this step." >&2
-elif [ "$PIPER_INSTALL" != ok ]; then
-  echo "reachy-voice: the Piper install did not complete ($PIPER_INSTALL). Stop here and rerun this step; the entry install did not run." >&2
-fi
-if [ "$PIPER_INSTALL" = ok ]; then
-  shasum -a 256 $INSTALL/* $PIPER_DIR/piper $PIPER_DIR/voice.onnx \
-    $PIPER_DIR/lib/_sounddevice_data/portaudio-binaries/libportaudio.dylib \
-    $PIPER_DIR/lib/pymicro_wakeword/lib/libtensorflowlite_c.dylib \
-    $PIPER_DIR/lib/pymicro_wakeword/models/hey_jarvis.tflite
-fi
-[ "$PIPER_INSTALL" = ok ]
+sh scripts/voice-host-prepare.sh <voice>.onnx <new folder>
 ```
 
-Then Silero's model, which tells speech from silence; `ears.py` loads it. The
-address names the commit that the tag `v4.0` points to, and the file is installed
-only when its sha256 is the one below:
+| In the folder | What it is |
+| --- | --- |
+| `reachy-voice/` | the sidecar's files from the checkout, the launcher's record and the two plists that `launch.py` derives |
+| `voice-launcher` | built by `build-voice-launcher.sh`, signed ad hoc |
+| `piper/` | `piper-entry.py`, the voice, the wheels of `piper-requirements.txt` in `lib`, and Silero's model, which tells speech from silence |
+| `stt/` | the speech-to-text program, built by `build-stt.sh`, its record and its model `small.en` (488 MB) |
+| `SHA256SUMS` | the sha256 of each other file. It comes last: a folder without it is not finished |
+
+The script stops when a file that it fetched is not the pinned one. It reads the pins
+of the two models from these lines; each commit is part of an address:
 
 ```sh
 SILERO_COMMIT=915dd3d639b8333a52e001af095f87c5b7f1e0ac
 SILERO_SHA256=a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28
-SILERO=$(mktemp -d)/silero_vad.onnx
-if curl -fsSL --retry 3 -o "$SILERO" \
-  "https://raw.githubusercontent.com/snakers4/silero-vad/$SILERO_COMMIT/files/silero_vad.onnx" &&
-  printf '%s  %s\n' "$SILERO_SHA256" "$SILERO" | /usr/bin/shasum -a 256 -s -c; then
-  sudo install -d -o root -g wheel -m 0755 $PIPER_DIR/models &&
-    sudo install -o root -g wheel -m 0644 "$SILERO" $PIPER_DIR/models/silero_vad.onnx &&
-    shasum -a 256 $PIPER_DIR/models/silero_vad.onnx   # the same sha256, read from the installed file
-else
-  echo "reachy-voice: Silero's model could not be fetched or does not match its sha256; it was not installed." >&2
-  false
-fi
-```
-
-The speech-to-text program is built here from source (the section before the
-last says what the build needs). What the build prints is its record, and
-`--check` compares the program with it:
-
-```sh
-STT_BUILD=$(mktemp -d)
-if $REPO/sidecar/reachy-voice/build-stt.sh "$STT_BUILD/reachy-stt" > "$STT_BUILD/record"; then
-  sudo install -d -o root -g wheel -m 0755 $STT_DIR &&
-    sudo install -o root -g wheel -m 0755 "$STT_BUILD/reachy-stt" $STT_DIR/reachy-stt &&
-    sudo install -o root -g wheel -m 0644 "$STT_BUILD/record" $STT_DIR/reachy-stt.record &&
-    cat $STT_DIR/reachy-stt.record   # commit=..., sha256=...
-else
-  echo "reachy-voice: the speech-to-text program could not be built; it was not installed." >&2
-  false
-fi
-```
-
-Its model, `small.en` (488 MB). The address names a commit, and the file is
-installed only when its sha256 is the one below, which `launch.py` pins too:
-
-```sh
 STT_MODEL_COMMIT=5359861c739e955e79d9a303bcbc70fb988958b1
 STT_MODEL_SHA256=c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d
-STT_MODEL=$(mktemp -d)/ggml-small.en.bin
-if curl -fsSL --retry 3 -o "$STT_MODEL" \
-  "https://huggingface.co/ggerganov/whisper.cpp/resolve/$STT_MODEL_COMMIT/ggml-small.en.bin" &&
-  printf '%s  %s\n' "$STT_MODEL_SHA256" "$STT_MODEL" | /usr/bin/shasum -a 256 -s -c; then
-  sudo install -d -o root -g wheel -m 0755 $STT_DIR &&
-    sudo install -o root -g wheel -m 0644 "$STT_MODEL" $STT_DIR/ggml-small.en.bin &&
-    shasum -a 256 $STT_DIR/ggml-small.en.bin   # the same sha256, read from the installed file
-else
-  echo "reachy-voice: the speech-to-text model could not be fetched or does not match its sha256; it was not installed." >&2
-  false
-fi
 ```
+
+`launch.py` pins the last one too. Keep the script's output in the host's install log:
+it has the launcher's cdhash, to which an ad-hoc microphone grant is pinned (step 7).
+Its last line is the command for the administrator, who puts in the folder's whole path
+on that Mac.
+
+Copy the folder to the sidecar's Mac, but not into Desktop, Documents or Downloads,
+which macOS protects from other programs. One file more in it, for example Finder's
+`.DS_Store`, and the install refuses it. The disk needs room for it twice.
+
+**The install, with an administrator.** Plug the speakerphone in and no other USB
+microphone. `voice-host.sh` is one file: take it from the reviewed commit, and compare
+its sha256 with that of the file in the reviewed checkout.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/tpsdev-ai/bob/<commit>/scripts/voice-host.sh
+shasum -a 256 voice-host.sh
+sudo sh voice-host.sh install <folder> <sha256 of its SHA256SUMS>
+```
+
+As root it builds nothing and fetches nothing. In this order:
+
+1. It copies the folder to where only root can read it, and refuses the copy when a
+   file was changed, added or taken away, and when it has a link. Nothing of the folder
+   runs before that.
+2. It refuses plists that the folder's `launch.py` does not make on this Mac, for
+   example because the Python is another one. It writes the microphone's record
+   (step 5) and makes the folders of step 4. Until here what was in place stays, and no
+   job is touched.
+3. The first install ends the job of the version from before, and moves its LaunchDaemon,
+   `reachy-voice` and `piper` to `/usr/local/libexec/bob/v1`, where they stay until
+   `back`. A later install does not change `v1` and does not keep the version that it
+   replaces.
+4. It puts the new files in place, owned by root, and runs `launch.py --check`, which
+   then has to find nothing wrong but that neither job is loaded (step 5).
+
+When it stops by itself, its line that begins with `Stopped:` says what to do. After a
+cut run, type the same command again. For a newer version, make a new folder and install
+that: the script takes the loaded jobs out itself. After it, [start](#start) the jobs,
+and do step 7's reset and consent, as its policy for the new launcher says.
+
+**Back to the version from before:**
+
+```sh
+sudo sh voice-host.sh back
+```
+
+It takes the new version and its two jobs out, and puts `v1` back and loads its job, if
+there was one. The `sidecarVersion` in bob's settings (step 6) has to be that of the
+version in place.
 
 Step 2's rule admits the installed proof command; check that once:
 
@@ -335,7 +218,7 @@ Step 2's rule admits the installed proof command; check that once:
 sudo -u $AGENT_USER sudo -n -u $SIDECAR_USER $PYTHON -I $INSTALL/proof.py open /dev/null
 ```
 
-Record those hashes in the host's install log. The release check (step 8)
+**What the release check compares.** The release check (step 8)
 verifies the installed `sidecar.py`, `ears.py`, `microphone.py`, `reachy-voice.sb`,
 `reachy-stt.sb`, `proof.py`, `egress-probe.py` and `launch.py` are byte-identical to the reviewed checkout
 and root-owned, and that `$PIPER_DIR/piper` is byte-identical to
@@ -351,7 +234,7 @@ line is accepted only for the distribution's own `RECORD` and for a `.pyc` under
 wheel's copy, so the hashed line for that same path is not compared). A file `RECORD` does
 not list is not enumerated. The files that `portaudio.sha256` and
 `wakeword.sha256` name under `lib` must each resolve inside `lib` and match their
-sha256; step 3 checks the same pins before the swap. Both refuse a `wakeword.sha256`
+sha256; step 3's first script checks the same pins. Both refuse a `wakeword.sha256`
 that does not hold one line for each of its two files and nothing else, and step 3
 a `portaudio.sha256` that holds anything but the line for its one file. The release
 check does not read `$PIPER_DIR/models/silero_vad.onnx`. `--piper-model-sha256`
@@ -360,22 +243,23 @@ when `--work-dir` is not an absolute path.
 
 ## 4. State directories
 
-The work directory is Piper's working directory and HOME; the sidecar writes
-no speech file. Speech files an earlier version left there (named `tts-*`) are
-removed at startup, or the sidecar refuses to start. The sidecar enforces
-nothing about other files there; keep the directory to the sidecar user. The socket directory
-lets the `jarvis-voice` group reach the socket.
+Step 3's `install` makes them, in `$STATE`, which only root can change:
 
-```sh
-sudo install -d -o root -g wheel -m 0755 $STATE
-sudo install -d -o $SIDECAR_USER -g staff -m 0700 $STATE/work
-sudo install -d -o $SIDECAR_USER -g $VOICE_GROUP -m 0750 $STATE/run
-sudo install -d -o $SIDECAR_USER -g staff -m 0700 $STATE/log
-# The deployment record: bob's account, root-owned. The release check (step 8)
-# binds to the account this names, never to one its caller names.
-printf '%s\n' "$AGENT_USER" | sudo tee $STATE/agent-user >/dev/null
-sudo chown root:wheel $STATE/agent-user && sudo chmod 0644 $STATE/agent-user
-```
+| Folder | Owner, group, mode | What it is for |
+| --- | --- | --- |
+| `work` | `$SIDECAR_USER`, `staff`, 0700 | Piper's working directory and HOME; the sidecar writes no speech file |
+| `run` | `$SIDECAR_USER`, `$VOICE_GROUP`, 0750 | the sockets; the `jarvis-voice` group reaches the sidecar's |
+| `log` | `$SIDECAR_USER`, `staff`, 0700 | the sidecar's log |
+
+Speech files an earlier version left in `work` (named `tts-*`) are
+removed at startup, or the sidecar refuses to start. The sidecar enforces
+nothing about other files there; keep the directory to the sidecar user.
+
+`$STATE/agent-user` is the deployment record: bob's account, root-owned. The release
+check (step 8) binds to the account this names, never to one its caller names. When it
+is missing or empty, `install` writes the one account beside `$SIDECAR_USER` in the
+`GroupMembership` of the group `$VOICE_GROUP`, and refuses a group with more or fewer
+members.
 
 The record is trusted only while it and every directory above it
 (`$STATE`, `/usr/local/var/bob`, `/usr/local/var`, `/usr/local`, `/usr`, `/`) are
@@ -384,7 +268,7 @@ example an Intel Homebrew `/usr/local/var`), step 8 fails until it is.
 
 ## 5. The launcher and the two launch jobs (the sidecar account's GUI domain)
 
-This step installs the sidecar's job and the speech-to-text job. The sidecar's
+Step 3's `install` puts both jobs in place, and this step starts them. The sidecar's
 launch job is configured for `$SIDECAR_USER`'s **GUI domain**
 (`gui/<uid>`), configured to start (`RunAtLoad` and `KeepAlive` true) when
 bootstrapped into that account's GUI session; it is never a LaunchDaemon and has no system-domain
@@ -401,40 +285,52 @@ does not derive; `--check` compares the deployed plist with the derivation. The 
 not placed in `/Library/LaunchAgents`, which loads for every GUI user, or in
 the account's `~/Library/LaunchAgents`, which the account can write.
 
-**Fail-closed default.** This installation has no automatic bootstrap: the
-procedure below has an operator bootstrap the job into `$SIDECAR_USER`'s GUI
-login session. `--check` verifies the loaded domain, plist path and command,
-not who loaded it. Step 1
-creates the account hidden, without a password, login shell or writable home,
-so as created it has no session; how it gets one, and whether anything may
-replace the operator's bootstrap across reboots, is the OQ1 host measurement
-(step 7). Until then this procedure does not bootstrap it.
+### Start
 
-Build the launcher on this host with the Command Line Tools (step 0), install it
-root-owned, and write its install record: the signing mode and the sha256 the
-build printed. Keep the build's output in the host's install log: an ad-hoc
-grant is pinned to the cdhash; a Developer ID signature carries the designated
-requirement, and whether TCC keys the grant to it is a host measurement
-(step 7). The launcher whose fixed command names the speech-to-text job's socket
-and model and the microphone's record comes from a changed source, so its cdhash
-and sha256 differ from the earlier build's, and it refuses the earlier command. A
-host updating to it keeps the order at the start of step 3, and then does step 7's
-reset and consent.
+**After each login of `$SIDECAR_USER` at this Mac's screen**, an administrator types:
 
 ```sh
-LAUNCHER=/usr/local/libexec/bob/voice-launcher
-PLIST=$INSTALL/dev.tps.reachy-voice.plist
-STT_PLIST=$INSTALL/dev.tps.reachy-stt.plist
-SIDECAR_UID=$(id -u $SIDECAR_USER)
-BUILT=$(mktemp -d)/voice-launcher
-BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh "$BUILT") && printf '%s\n' "$BUILD_OUT"
-SHA256=$(printf '%s\n' "$BUILD_OUT" | sed -n 's/^sha256=//p')
-codesign -dv "$BUILT"   # Identifier=dev.tps.reachy-voice.launcher, flags=0x10002(adhoc,runtime)
-sudo install -o root -g wheel -m 0755 "$BUILT" $LAUNCHER
-printf 'mode=adhoc\nsha256=%s\n' "$SHA256" | sudo tee $INSTALL/voice-launcher.record >/dev/null
-sudo chown root:wheel $INSTALL/voice-launcher.record
-sudo chmod 0644 $INSTALL/voice-launcher.record
+sudo sh voice-host.sh start
 ```
+
+It loads the jobs that `--check` names with `LAUNCH_NOT_LOADED` into that login's
+domain. `--check` says that last, when it has nothing else to refuse. When it refuses
+something else before the loading, `start` loads nothing and prints the last line of the
+refusal. After the loading `--check` has to be green, and five seconds later the sidecar
+has to run; when `start` stops, it unloads no job. Typed again, `start`
+loads nothing that is loaded, and checks both jobs.
+
+**Fail-closed default.** This installation has no automatic bootstrap. `--check`
+verifies the loaded domain, plist path and command, not who loaded it. Step 1
+creates the account hidden, without a password, login shell or writable home,
+so as created it has no session; how it gets one, and whether anything may
+replace the operator's `start` across reboots, is the OQ1 host measurement
+(step 7).
+
+**The login itself is not measured yet.** As step 1 makes the account, a login should
+fail: it has no password, and on macOS 27.2 the PAM service `authorization` asks
+`pam_opendirectory`, which refuses an account whose shell is `/usr/bin/false`
+([Apple's source](https://github.com/apple-oss-distributions/pam_modules/blob/pam_modules-217.100.6/common/Common.c#L489)).
+That the login at the screen uses this service is an assumption. So the smallest change
+to try is a password, which `passwd` asks for, and a shell. `voice-host.sh` does neither:
+
+```sh
+sudo passwd $SIDECAR_USER
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /bin/zsh
+```
+
+With them the account can also log in through Remote Login, where that is open to all
+users. Whether the home `/var/empty`, which the account cannot write, holds a session
+and the microphone's grant is open, too.
+
+### The launcher
+
+Step 3's first script builds it with the Command Line Tools, signed ad hoc, and writes
+its install record: the signing mode and the sha256 the build printed. An ad-hoc
+grant is pinned to the cdhash; a Developer ID signature carries the designated
+requirement, and whether TCC keys the grant to it is a host measurement
+(step 7). `install` puts the launcher and then the two plists in place, and from before
+that until it is through `start` refuses.
 
 **Developer ID signing.** With `--identity <SHA-1> --keychain <path>` the build
 signs with a Developer ID Application identity instead of ad hoc, with the
@@ -495,8 +391,8 @@ The import, once, by the operator on the signing host:
    that no copy of the key remains on disk, the Trash included, so that the
    key exists only as the non-exportable item in that keychain.
 
-Each build, in place of the ad-hoc one above: unlock the keychain at the
-terminal (it prompts), then build. Once
+Each build, in place of step 3's ad-hoc one: after `install` and before `start`, unlock
+the keychain at the terminal (it prompts), then build. Once
 the script uses the keychain, it sets it to lock after 300 s idle and on sleep,
 and, when it exits, attempts to lock it (if that lock attempt fails, it prints
 `BUILD_KEYCHAIN_NOT_LOCKED`: lock it by hand; if the keychain file is gone by
@@ -510,6 +406,7 @@ lists the dedicated keychain, set the list again without it,
 put the certificate's NotAfter in the calendar (step 7):
 
 ```sh
+LAUNCHER=/usr/local/libexec/bob/voice-launcher
 test -f "$KEYCHAIN" && security unlock-keychain "$KEYCHAIN"
 BUILT=$(mktemp -d)/voice-launcher
 BUILD_OUT=$($REPO/sidecar/reachy-voice/build-voice-launcher.sh \
@@ -538,37 +435,11 @@ Each refusal exits 1 with its fixed code and writes no launcher:
 | `BUILD_IDENTITY_INVALID` | an identity `find-identity -v` does not list as valid (for example an incomplete chain: install the G2 intermediate, import step 3) |
 | `BUILD_REQUIREMENT_MISMATCH` | a signed launcher that does not satisfy the requirement above (`codesign -v -R`) |
 
-A host that ran V1's LaunchDaemon: boot it out and remove its plist first
-(`--check` refuses while there is a file `dev.tps.reachy-voice.plist` or
-`dev.tps.reachy-stt.plist` in `/Library/LaunchDaemons` or `/Library/LaunchAgents`):
+### The microphone's record
 
-```sh
-sudo launchctl bootout system/dev.tps.reachy-voice
-sudo rm /Library/LaunchDaemons/dev.tps.reachy-voice.plist
-```
-
-**The microphone's record.** It is one line, the UID of the sidecar's microphone.
-This prints the devices that it can read and that have an input:
-
-```sh
-$PYTHON -I $INSTALL/microphone.py --list   # {"name": ..., "uid": ..., "usable": true, "transport": "usb", "rate": 48000.0, "muteReadable": true}
-```
-
-With the speakerphone plugged in, take its line if it says `"usable": true`, and write
-that line's `uid` into the record:
-
-```sh
-MICROPHONE_UID='<the uid>'
-MICROPHONE_NEW=$(mktemp)
-printf '%s\n' "$MICROPHONE_UID" >"$MICROPHONE_NEW" &&
-  [ ! -d $INSTALL/microphone.record.new ] &&
-  sudo install -o root -g wheel -m 0644 "$MICROPHONE_NEW" $INSTALL/microphone.record.new &&
-  sudo /usr/bin/python3 -I -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' \
-    $INSTALL/microphone.record.new $INSTALL/microphone.record || {
-  echo "reachy-voice: the record was not written. Remove a folder at $INSTALL/microphone.record or $INSTALL/microphone.record.new and rerun this block." >&2
-  false
-}
-```
+It is one line, the UID of the sidecar's microphone. `install` writes it: the one device
+that `microphone.py --list` calls usable and that is on USB. With none or more than one it
+stops. For another microphone, plug that one in and type the install command again.
 
 `usable` says that the device passes these checks at that moment: a UID that fits the
 record and that no other device has, `usb` or `bltn` (built in) as its `transport`,
@@ -581,53 +452,7 @@ record needs no new bootstrap: a new `configure` with capture on reads it again,
 the microphone module is loaded, CoreAudio is available and the listener on the list of
 devices is there.
 
-Render the two plists from the installed `launch.py`. When a render fails, the
-block installs neither: do not go on.
-
-```sh
-JOBS=$(mktemp -d)
-if /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-  /usr/bin/python3 -I $INSTALL/launch.py >"$JOBS/voice.plist" &&
-  /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-    /usr/bin/python3 -I $INSTALL/launch.py --stt >"$JOBS/stt.plist" &&
-  /usr/bin/plutil -convert xml1 "$JOBS/voice.plist" "$JOBS/stt.plist"; then
-  sudo install -o root -g wheel -m 0644 "$JOBS/voice.plist" $PLIST &&
-    sudo install -o root -g wheel -m 0644 "$JOBS/stt.plist" $STT_PLIST
-else
-  echo "reachy-voice: the plists could not be rendered; neither was installed." >&2
-  false
-fi
-```
-
-**After each GUI login of `$SIDECAR_USER`**, an operator bootstraps both jobs into
-that session's domain. The block bootstraps only the jobs that `--check` names with
-`LAUNCH_NOT_LOADED`. `--check` says that last, when it has nothing else to refuse
-in either job or in the microphone's record; whatever else it says, the block prints
-it and loads nothing. The block stops at a bootstrap that fails. At its end `--check`
-must be green and print
-`{"interpreter": ..., "domain": "gui/<uid>", "launcher": ..., "stt": ..., "microphone": ...}`:
-
-```sh
-check_jobs() {
-  sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
-    /usr/bin/python3 -I $INSTALL/launch.py --check
-}
-if CHECK=$(check_jobs 2>&1); then
-  printf '%s\n' "$CHECK" # green already: nothing to load
-else
-  case $CHECK in
-  "launch.py --check: LAUNCH_NOT_LOADED: "*)
-    { [[ $CHECK != *dev.tps.reachy-voice* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $PLIST; } &&
-      { [[ $CHECK != *dev.tps.reachy-stt* ]] || sudo launchctl bootstrap gui/$SIDECAR_UID $STT_PLIST; } &&
-      check_jobs
-    ;;
-  *)
-    printf '%s\n' "$CHECK" >&2
-    false
-    ;;
-  esac
-fi
-```
+### The jobs and their check
 
 **The speech-to-text job.** launchd holds the socket `$STATE/run/stt.sock` and
 starts the program, under `reachy-stt.sb`, for each connection, which is the
@@ -637,20 +462,23 @@ launcher. The job sends stderr to `/dev/null`: without that key an error of
 in step 4's folder `$STATE/run`, mode 0750. It is no boundary against that account,
 which can connect to it at any time.
 
-To take the job out again, boot it out and remove its plist, and the socket,
-which launchd leaves behind. When the bootout fails, both stay. The sidecar speaks
-without the job; `--check` fails, because it requires both jobs:
-
-```sh
-sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-stt &&
-  sudo rm $STT_PLIST $STATE/run/stt.sock
-```
-
-A root helper may automate the bootstrap only after the host measures that the
+A root helper may automate `start` only after the host measures that the
 bootstrap accepts this plist and the helper sees the session. The account can
 `launchctl bootout` its own job to unload it; that is fail-safe (a host step,
-which the proofs do not exercise). To stop it as the admin:
-`sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice`.
+which the proofs do not exercise). To stop a job as the admin, until the next `start`:
+
+```sh
+SIDECAR_UID=$(id -u $SIDECAR_USER)
+sudo launchctl bootout gui/$SIDECAR_UID/dev.tps.reachy-voice   # or dev.tps.reachy-stt
+```
+
+When `--check` is green it prints
+`{"interpreter": ..., "domain": "gui/<uid>", "launcher": ..., "stt": ..., "microphone": ...}`:
+
+```sh
+sudo /usr/bin/env -i DEVELOPER_DIR=/Library/Developer/CommandLineTools \
+  /usr/bin/python3 -I $INSTALL/launch.py --check
+```
 
 `--check` runs as root (only root reads every account's launchd domains; any
 other user gets `LAUNCH_CHECK_NOT_ROOT`) and never bootstraps or installs
@@ -670,7 +498,7 @@ executed or times out.
 | `LAUNCH_TEAM_UNSET` | a Developer ID record while `launch.py` pins no Team ID |
 | `LAUNCH_LAUNCHER_CERT_EXPIRED` | a Developer ID record whose `notafter` is now or past |
 | `LAUNCH_LAUNCHER_REQUIREMENT` | under a Developer ID record, a launcher that does not satisfy the requirement built from the identifier, `TEAM_ID` and the recorded leaf (`codesign -v -R`), an ad-hoc one included; under an ad-hoc record, a launcher `codesign` does not read as ad hoc |
-| `LAUNCH_PLAYER_ARGUMENT` | a plist, or a loaded job, whose arguments pass `--player` or a `PLAYER=` profile parameter (an earlier release's job: render the plist again, boot the job out and bootstrap it) |
+| `LAUNCH_PLAYER_ARGUMENT` | a plist, or a loaded job, whose arguments pass `--player` or a `PLAYER=` profile parameter (an earlier release's job: step 3's `install`, then `start`) |
 | `LAUNCH_PLIST_DIFFERS` | a plist of either job that differs from `launch.py`'s derivation in a value or its type (the sidecar's after resolving the interpreter path) |
 | `LAUNCH_STT_PROGRAM_PATH`, `LAUNCH_STT_MODEL_PATH` | no regular file at the pinned path of the speech-to-text program or of its model, or a path that resolves elsewhere (a link) |
 | `LAUNCH_STT_PROGRAM_MODE`, `LAUNCH_STT_MODEL_MODE` | that program not owned by root or not mode exactly 0755; that model not owned by root or not mode exactly 0644 |
@@ -681,7 +509,7 @@ executed or times out.
 | `LAUNCH_STT_SOCKET_PATH`, `LAUNCH_STT_SOCKET_MODE` | a link at `$STATE/run/stt.sock` or on the way to it, or a part of that path that cannot be inspected, loaded or not; with the speech-to-text job loaded, no socket there; a socket not owned by `$SIDECAR_USER` or not mode exactly 0600 |
 | `LAUNCH_NOT_LOADED`, `LAUNCH_LOADED_TWICE`, `LAUNCH_NOT_SIDECAR_GUI_DOMAIN` | either label loaded in zero domains (said after every other refusal, with each such label), in more than one, or in one that is not `gui/<sidecar uid>` (`system`, `user/<uid>`, another account's GUI domain) |
 | `LAUNCH_LOADED_FROM_OTHER_PLIST`, `LAUNCH_DOMAIN_UNREADABLE` | a GUI job loaded from another plist; a domain whose `launchctl print` exits nonzero with any status but 112 or 113 (from any domain) or 125 (from a `gui/` domain only; `system` and `user/` domains never accept it) |
-| `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them, differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out and bootstrap the plist again |
+| `LAUNCH_LIVE_JOB_DIFFERS` | a loaded job whose program or arguments, as `launchctl print` shows them, differ from the derivation: a stale job whose plist was replaced after its bootstrap. Boot it out, then `start` |
 | `LAUNCH_NO_SIDECAR_USER`, `LAUNCH_DIRECTORY_UNREADABLE` | no `$SIDECAR_USER` account; a local directory listing that `dscl` cannot produce or that does not parse |
 
 It reads `system` and both the `gui/<uid>` and the `user/<uid>` domain of every
@@ -693,9 +521,7 @@ without a GUI session (root and service accounts answer it as root, and launchd
 refuses a bootstrap there with the same status). Any other status refuses with
 `LAUNCH_DOMAIN_UNREADABLE`. The plist checks read the file on disk, and
 launchd keeps the job it loaded. When a plist or the launcher was replaced while
-its job was loaded, boot that job out (`sudo launchctl bootout
-gui/$SIDECAR_UID/dev.tps.reachy-voice`, or `dev.tps.reachy-stt`) and run the
-bootstrap block above again. `--check` compares only the loaded job's program and
+its job was loaded, boot that job out as above and type `start`. `--check` compares only the loaded job's program and
 arguments with the derivation, so it refuses when the command drifted
 (`LAUNCH_PLAYER_ARGUMENT` for the removed player argument, otherwise
 `LAUNCH_LIVE_JOB_DIFFERS`), not when only another setting (`KeepAlive`,
@@ -720,13 +546,13 @@ With capture on the health line can have one of these codes (`ears.code`):
 
 | Code | What to do |
 | --- | --- |
-| `VOICE_DEVICE_UNAVAILABLE` | No input. With `microphone.not_loaded` in the log repeat step 3 and start the sidecar's job again. Else look for an `input.` line with the reason, correct it and send a new `configure` with capture on. A microphone that was gone and is back can also open again by itself; after the reason `no-listener`, send a new `configure` even then. |
+| `VOICE_DEVICE_UNAVAILABLE` | No input. With `microphone.not_loaded` in the log repeat step 3 and `start`. Else look for an `input.` line with the reason, correct it and send a new `configure` with capture on. A microphone that was gone and is back can also open again by itself; after the reason `no-listener`, send a new `configure` even then. |
 | `VOICE_MIC_PERMISSION_REQUIRED` | A refusal, or no decision yet when the input was opened: the code can stay after the consent, until sound comes or the input is opened again. Look whether macOS asks at the sidecar account's screen, or allow `voice-launcher` in its settings (step 7). Then send a new `configure`: it opens the input again when the device's mute is off. Where the account may not use microphones at all, lift that restriction first. |
 | `VOICE_CAPTURE_INCONCLUSIVE` | No sound yet: speak. If the code stays, look at the microphone's button and at the consent (step 7). |
 | `VOICE_MUTE_UNREADABLE` | The device's mute cannot be read or watched. Use another microphone. |
-| `VOICE_MODEL_UNAVAILABLE` | No speech-to-text, or no ears. With `ears.failed` in the log repeat step 3. Else run `--check`, and when it is green start the sidecar's job again. |
-| `VOICE_WAKE_MODEL_MISMATCH` | The wake word model does not fit this sidecar. Repeat step 3. |
-| `VOICE_PLAYBACK_UNCERTAIN` | The output did not stop or close cleanly. Look at the output device; if the code stays, start the sidecar's job again. |
+| `VOICE_MODEL_UNAVAILABLE` | No speech-to-text, or no ears. With `ears.failed` in the log repeat step 3 and `start`. Else run `--check`, and when it is green boot the sidecar's job out and `start` it. |
+| `VOICE_WAKE_MODEL_MISMATCH` | The wake word model does not fit this sidecar. Repeat step 3 and `start`. |
+| `VOICE_PLAYBACK_UNCERTAIN` | The output did not stop or close cleanly. Look at the output device; if the code stays, boot the sidecar's job out and `start` it. |
 
 The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
 it with sounddevice on the session's default output device; it writes no speech
@@ -821,6 +647,7 @@ the policy above calls for a reset, reset that account's Microphone decisions
 launcher's):
 
 ```sh
+SIDECAR_UID=$(id -u $SIDECAR_USER)
 sudo launchctl asuser $SIDECAR_UID sudo -u $SIDECAR_USER /usr/bin/tccutil reset Microphone
 ```
 
@@ -848,8 +675,8 @@ any sound is `VOICE_CAPTURE_INCONCLUSIVE`.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a
-terminal in that account's console session, after installing the build (step 5)
-and the reset above:
+terminal in that account's console session, after installing the build (step 3, for a
+Developer ID launcher step 5) and the reset above:
 
 ```sh
 /usr/local/libexec/bob/voice-launcher --grant-probe
@@ -881,7 +708,7 @@ requirement=<its designated requirement>
 `nonzero_frames=1`: a frame with a nonzero sample arrived; `0`: none did (for
 example, no grant honoured, or a silent or muted input). `identifier`,
 `cdhash`, `teamid` and `requirement` are the code identity the probe ran as;
-compare the cdhash with the build's (step 5), and for a Developer ID launcher
+compare the cdhash with the build's (step 3, or step 5), and for a Developer ID launcher
 `teamid` with the `TEAM_ID` pinned in `launch.py`, and the leaf hash in the
 requirement with the record's `leaf`.
 The probe does not print which identity TCC attributed the request to: read
@@ -902,7 +729,7 @@ measurement:** if a system-domain instance is not honoured by the GUI-session
 grant, the job stays in the GUI domain and whether the sidecar account keeps a
 persistent session is the host owner's call; no other architecture is adopted
 after the result. Until OQ1 is measured and reviewed, the job stays in the GUI
-domain with the operator's bootstrap above.
+domain with the operator's `start` (step 5).
 
 **Playback, on the host.** CI's macOS job installs the pinned wheels and runs
 the real piper call on a small test voice and the sidecar's startup with the
@@ -1097,7 +924,7 @@ the exercises were run. Step 5's table says what to do for each code of an
 ## The speech-to-text program
 
 `stt.c` turns one utterance into text with whisper.cpp, on the CPU. Step 3
-installs it with its model, and step 5 its job.
+installs it with its model and its job, and step 5 starts the job.
 
 Building it needs cmake, the Command Line Tools and, for whisper.cpp's source,
 the network. `commit` is the whisper.cpp commit, which the script fixes. The same tools give
