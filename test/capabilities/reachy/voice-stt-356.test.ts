@@ -896,7 +896,9 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — build-stt.sh refuses before it buil
     for (const args of [[], ["--verify"], ["--source", ROOT], ["--other"], [output, output]]) {
       const result = spawnSync(BUILD, args, { encoding: "utf8", env: { PATH: tools() } });
       expect(result.status, args.join(" ")).toBe(2);
-      expect(result.stderr).toStartWith("usage: build-stt.sh ");
+      expect(result.stderr).toBe(
+        "usage: build-stt.sh [--source <folder>] <absolute output path>\n       build-stt.sh --verify <program>\n",
+      );
     }
     expect(existsSync(output)).toBe(false);
   });

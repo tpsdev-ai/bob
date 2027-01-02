@@ -27,8 +27,8 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      sttModelHash} (see Sidecar). With capture off: "off" and null.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
-     For a `say` whose playbackId is valid, a capture-on connection sends
-     `playback` lines on it: `started` before the first write to the output,
+     For a `say` whose playbackId is valid, a capture-on connection gets
+     `playback` lines as long as it stands: `started` before the first write to the output,
      then one `ended` (the output stopped and closed without an error) or
      `failed`; a line can fail then without having sounded. A `say` that is
      refused, muted or fails before `started` gets its `failed` alone. A
@@ -171,13 +171,13 @@ CAPTURE_INCONCLUSIVE = "VOICE_CAPTURE_INCONCLUSIVE"
 
 
 def log(event, **fields):
-    """Tries to write one content-free log line to stderr. When stderr refuses it the
-    line is lost and the sidecar goes on: what bob is told does not depend on the log."""
+    """Tries to write one content-free log line to stderr. Whatever goes wrong there,
+    the sidecar goes on, and the line can be missing or come late."""
     parts = [event] + [f"{k}={v}" for k, v in sorted(fields.items())]
     try:
         sys.stderr.write("reachy-voice: " + " ".join(parts) + "\n")
         sys.stderr.flush()
-    except OSError:
+    except Exception:  # refused, closed or absent
         pass
 
 

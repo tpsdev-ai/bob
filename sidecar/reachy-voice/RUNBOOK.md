@@ -965,8 +965,8 @@ for bytecode), the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the library and the model pymicro-wakeword bundles match
 `wakeword.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
-with the sha256 and the signing its record holds, and nothing is at
-`/Library/LaunchDaemons/dev.tps.reachy-voice.plist` or
+with the sha256 and the signing its record holds, and Python's `os.path.lexists`
+finds nothing at `/Library/LaunchDaemons/dev.tps.reachy-voice.plist` or
 `/Library/LaunchAgents/dev.tps.reachy-voice.plist` (where launchd loaded the
 label is step 5's `--check`, run as root before this check; it must be green.
 `--check` also reads the speech-to-text job: its plist against the derivation,

@@ -62,9 +62,11 @@ function python(): string {
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
 // a module, sets its synthesis deadline (seconds) and calls its main. With
-// $RV_TEST_SAY_LOG_FAILS, stderr refuses each log line about a say.
+// $RV_TEST_SAY_LOG_FAILS, sys.stderr is another one for each log line about a say: one whose
+// write or whose flush raises an OSError ("write", "flush"), a closed stream ("closed"), or
+// None ("absent").
 const GUARD = `
-import importlib.util, os, runpy, sys, tempfile
+import importlib.util, io, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
     sys.stderr.write("tempfile-called\\n")
     sys.stderr.flush()
@@ -81,15 +83,27 @@ if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_SAY_LOG_FA
     spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
     sidecar = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sidecar)
-    if os.environ.get("RV_TEST_SAY_LOG_FAILS"):
+    how = os.environ.get("RV_TEST_SAY_LOG_FAILS")
+    if how:
         class Refusing:
             def write(self, text):
-                if text.startswith("reachy-voice: say."):
+                if how == "write":
                     raise OSError("refused")
-                sys.__stderr__.write(text)
             def flush(self):
-                sys.__stderr__.flush()
-        sys.stderr = Refusing()
+                raise OSError("refused")
+        closed = io.TextIOWrapper(io.BytesIO())
+        closed.close()
+        broken = {"closed": closed, "absent": None}.get(how, Refusing())
+        real_log = sidecar.log
+        def log(event, **fields):
+            kept = sys.stderr
+            if event.startswith("say."):
+                sys.stderr = broken
+            try:
+                real_log(event, **fields)
+            finally:
+                sys.stderr = kept
+        sidecar.log = log
     if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
         sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
@@ -871,15 +885,17 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
     30_000,
   );
 
-  it.each([
-    ["spoken", "hello", null, ["started", "ended"]],
-    ["failed at the write", "hello", "write-fails", ["started", "failed"]],
-    ["refused", "\ud800", null, ["failed"]],
-  ])(
-    "a say that is %s sends its lines also when its log line cannot be written, and the next one plays",
-    async (_name, text, fails, phases) => {
+  it.each(
+    ["write", "flush", "closed", "absent"].flatMap((how) => [
+      { say: "spoken", how, text: "hello", fails: null, phases: ["started", "ended"] },
+      { say: "failed", how, text: "hello", fails: "write-fails", phases: ["started", "failed"] },
+      { say: "refused", how, text: "\ud800", fails: null, phases: ["failed"] },
+    ]),
+  )(
+    "a say that is $say sends its lines also when stderr fails at its log line ($how), and the next one plays",
+    async ({ how, text, fails, phases }) => {
       const inst = install();
-      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: "1" });
+      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: how });
       await waitFor(() => sc.log().includes("listening"), "listening");
       const marker = join(inst.lib, fails ?? "nothing-fails");
       writeFileSync(marker, "");

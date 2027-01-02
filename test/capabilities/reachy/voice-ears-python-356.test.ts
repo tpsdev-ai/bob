@@ -276,11 +276,12 @@ show([[len(v) for v in before], any(any(v) for v in before), ring.copy_into(byte
 
   it("with a full ring an utterance is the 2.0 s up to the hit and everything up to the end of speech; what follows in the same block opens the next one", () => {
     const seen = ears(`
-whole = sound(80000, hits=[50000, 62000], ends=[60005, 70000])
+whole = sound(80000, hits=[50000, 60400], ends=[60005, 70000])
 listener = made()
 got = feed(listener, whole, block=4800)
 show([places(whole, got), [type(u).__name__ for u in got], listener.too_long])`);
-    // The blocks are 1,600 samples at 16 kHz: 60,160 lies inside one.
+    // The blocks are 1,600 samples at 16 kHz: the first end (60,160) and the second
+    // hit (60,400) lie in the one from 59,200 to 60,800.
     expect(seen).toEqual([
       [
         [18080, 60160],
@@ -669,6 +670,11 @@ show(refused(lambda: ears.WakeWord(args[0])))`,
     expect(failing("OSError")).toEqual([UNAVAILABLE, UNAVAILABLE]);
     expect(failing("RuntimeError")).toEqual([MISMATCH, MISMATCH]);
     expect(failing("ValueError")).toEqual([MISMATCH, MISMATCH]);
+    writeFileSync(join(lib, "pymicro_wakeword/__init__.py"), "a text with /a/path\n");
+    expect(python(`${PINS}show(refused(lambda: ears.WakeWord(args[0])))`, [lib], lib)).toEqual([
+      UNAVAILABLE,
+      UNAVAILABLE,
+    ]);
   });
 });
 
