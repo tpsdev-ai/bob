@@ -116,6 +116,7 @@ exit $? >> 8;
   const script = (change = (source: string) => source) => {
     let source = moved(change(text(join(ROOT, "scripts/voice-host.sh"))), root);
     source = swap(source, "export PATH=/usr", `export PATH=${at}/front:${at}/bin:/usr`);
+    source = swap(source, "exec 9</var/root\n", `exec 9<${at}/front\n`);
     source = swap(source, "WHO=jarvis-sidecar\n", `WHO=${ME}\n`);
     source = swap(source, "! -user root", `! \\( -user root -o -user ${ME} \\)`);
     writeFileSync(join(at, "voice-host.sh"), source);

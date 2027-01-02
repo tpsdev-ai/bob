@@ -8,7 +8,7 @@
 # `install` takes the folder that voice-host-prepare.sh made. The first one keeps the version that it finds in
 # place in $KEPT, until `back`; a later one replaces the new version only. `start` loads the two jobs, once the
 # sidecar's account has logged in at the screen. `back` puts the kept version back. Each can be typed again
-# after a cut run. Three names say how far a run came:
+# after a cut run, and one runs at a time. Three names say how far a run came:
 #   $KEPT.cut  what is in place, if anything, is the version from before
 #   $KEPT      that version is kept in there; what is in place, if anything, is new
 #   $MIXED     an `install` or a `back` is not finished, or the check at the end refused. Parts of two new
@@ -334,6 +334,16 @@ case $me in
   0) ;;
   '' | *[!0-9]*) stop "macOS does not say who runs this: restart this Mac, and type the same command again." ;;
   *) stop "run this with sudo." ;;
+esac
+# One run at a time: each of them uses $NEW and moves the same folders. macOS drops the lock when this run and the
+# last program that it started have ended, however they end. Only root can open that folder, so nobody else can hold it.
+exec 9</var/root
+rc=0
+lockf -s -t 0 9 || rc=$?
+case $rc in
+  0) ;;
+  75) stop "another install, start or back is still at work on this Mac: wait until it has ended, and type the same command again." ;;
+  *) stop "macOS does not say whether another install, start or back is at work ($rc): restart this Mac, and type the same command again." ;;
 esac
 case ${1:-}:$# in
   install:3) install "$2" "$3" ;;

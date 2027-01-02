@@ -104,6 +104,11 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
             err: expect.stringContaining("macOS shows no login of jarvis-sidecar at the screen"),
           });
         }
+        const held = `exec 9</var/root; lockf -s -t 0 9 && sh ${join(ROOT, "scripts/voice-host.sh")} start`;
+        expect(root(held)).toMatchObject({
+          code: 1,
+          err: expect.stringContaining("another install, start or back is still at work"),
+        });
         // The script's own lines, on a log in the folder of the sidecar's account (0700), and on a job that runs.
         const own = readFileSync(join(ROOT, "scripts/voice-host.sh"), "utf8");
         const runs = /^runs\(\) .*$/m.exec(own)?.[0] ?? "exit 99";

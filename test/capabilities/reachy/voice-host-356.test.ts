@@ -561,6 +561,35 @@ describe.skipIf(process.platform !== "darwin")(
     );
 
     it(
+      "a second install, start or back during an install stops, and the install ends as a whole one",
+      () => {
+        const others = ["start", "back", `install ${join(at, "folder")} ${sum}`];
+        const busy =
+          "Stopped: another install, start or back is still at work on this Mac: wait until it has ended, and type the same command again.\n";
+        // While the folder is copied, and between the parts that go in place. Without the lock the other runs come
+        // here too, so each place has its turn once.
+        for (const [name, when] of Object.entries({ cp: "*", mv: "*/new/copy/stt*" })) {
+          keep(at, "v1", "restore");
+          const said = join(at, `during-${name}`);
+          const runs = others.map((words) => `/bin/sh ${at}/voice-host.sh ${words} || :`);
+          const lines = `case $* in ${when}) [ -e ${said} ] || { : >${said}; { ${runs.join("; ")}; } >>${said} 2>&1; } ;; esac`;
+          const { code, err } = inFront(name, lines, () => install());
+          expect([name, text(said)]).toEqual([name, busy.repeat(others.length)]);
+          expect([name, code, err]).toEqual([name, 0, ""]);
+          expect(machine(at)).toEqual(fresh);
+        }
+        keep(at, "v1", "restore");
+        const { code, err } = inFront("lockf", "exit 71", () => install());
+        expect([code, err]).toEqual([
+          1,
+          "Stopped: macOS does not say whether another install, start or back is at work (71): restart this Mac, and type the same command again.\n",
+        ]);
+        expect(machine(at)).toEqual(v1);
+      },
+      LIMIT,
+    );
+
+    it(
       "when macOS does not say whether a part, a marker or their folder is there, the script stops, and back makes the Mac as V1 left it",
       () => {
         const whole = ["install", join(at, "folder"), sum];
