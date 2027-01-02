@@ -19,13 +19,15 @@ describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real p
     const seen: string[] = [];
     const b = await connect(sc, { capture: true, generation: 1, reads: true }, (line) => {
       const got = JSON.parse(line);
-      seen.push(got.type === "health" ? `${got.ears.state} ${got.mode}` : `text: ${got.text}`);
+      const { generation, ears, mode, text } = got;
+      seen.push(got.type === "health" ? `${generation} ${ears.state} ${mode}` : `text: ${text}`);
     });
     const take = async () => {
       await until(() => seen.length > 0, "a line");
       return seen.splice(0);
     };
-    expect(await take()).toEqual(["listening trained"]);
+    expect(await take()).toEqual(["1 listening trained"]);
+    await sc.run("[first := it._hearing._ears] and None");
     const utterances = await sc.run(
       "[sound := quiet(1, 1) + recording('hey-jarvis') + quiet(1.5, 2), microphone.hear(sound)] and expected(sound)",
     );
@@ -36,7 +38,8 @@ describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real p
     await settled(sc);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual(utterances);
     await b.configure(2);
-    expect(await take()).toEqual(["listening trained"]); // with the same Ears
+    expect(await take()).toEqual(["2 listening trained"]);
+    expect(await sc.run("it._hearing._ears is first")).toBe(true);
     await sc.run("microphone.hear(sound)");
     expect(await take()).toEqual(["text: what time is it"]);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([utterances[0], utterances[0]]);
