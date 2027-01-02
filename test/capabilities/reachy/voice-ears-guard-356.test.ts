@@ -24,6 +24,7 @@ import {
   estimatedPlaybackMs,
   HeardText,
   normalizeSpeech,
+  PLAYBACK_TAIL_MS,
 } from "../../../src/capabilities/reachy/echo.js";
 import * as policy from "../../../src/capabilities/reachy/policy.js";
 import {
@@ -75,6 +76,7 @@ function world(
   const said: unknown[] = [];
   let memoryCalls = 0;
   const clock = testClock();
+  let playbackId: unknown;
   let origin: TurnOrigin = { kind: "run" };
   const state: PolicyState = {
     profile: "voice",
@@ -88,7 +90,10 @@ function world(
     pi: noPi,
     commands: {
       async send(command, args) {
-        if (command === "say") said.push(args.text);
+        if (command === "say") {
+          said.push(args.text);
+          playbackId = args.playbackId;
+        }
         return null;
       },
     },
@@ -119,6 +124,11 @@ function world(
   const transcript = (text: string) =>
     wired.handleLine({ type: "transcript", text, ts: "t", wakeHeard: true });
   const health = (over: Health = {}) => captureOnHealth(wired, state, over);
+  /** The sidecar's report for the last line. */
+  const report = async (phase: string) =>
+    expect(await wired.handleLine({ type: "playback", playbackId, phase })).toEqual({
+      kind: "none",
+    });
   return {
     wired,
     state,
@@ -140,7 +150,17 @@ function world(
       expect(memoryCalls).toBe(0);
     },
     health,
+    report,
     speak: (text: string) => wired.speak(text),
+    /** Speak a line that plays for as long as estimated; the sidecar reports its start and its
+     *  end. Then the tail passes. */
+    played: async (text: string) => {
+      expect(await wired.speak(text)).toMatchObject({ kind: "admitted" });
+      await report("started");
+      clock.advance(estimatedPlaybackMs(text));
+      await report("ended");
+      clock.advance(PLAYBACK_TAIL_MS);
+    },
     /** Connect and answer with this health line, then move the clock past the
      *  guard's wait (unless the case drives the clock itself). */
     connect: async (over: Health = {}, wait = true) => {
@@ -162,12 +182,14 @@ const LONG_LINE =
 const dropLine = (text: string) => `reachy: dropped a transcript (${text}); not admitted`;
 
 describe("bob#356 V2b — the playback interlock counts a long line in full", () => {
-  it("an addressed transcript unrelated to a 500-character line, 20 s into it, drops", async () => {
+  it("an addressed transcript unrelated to a 500-character line, 20 s into its estimate, drops, also when the line ended early", async () => {
     expect(LONG_LINE.length).toBe(500);
     expect(estimatedPlaybackMs(LONG_LINE)).toBe(30_600);
     const w = world();
     await w.connect();
     expect(await w.speak(LONG_LINE)).toMatchObject({ kind: "admitted" });
+    await w.report("started");
+    await w.report("ended");
     w.clock.advance(20_000);
     expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: playback); not admitted");
@@ -178,6 +200,8 @@ describe("bob#356 V2b — the playback interlock counts a long line in full", ()
     const w = world();
     await w.connect();
     expect(await w.speak(LONG_LINE)).toMatchObject({ kind: "admitted" });
+    await w.report("started");
+    await w.report("ended");
     w.clock.advance(2_000);
     expect(await w.transcript(LONG_LINE)).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: playback); not admitted");
@@ -195,8 +219,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     await w.connect();
     const line =
       "the room is on the second floor and the door code is on your badge, and the coffee is fresh";
-    await w.speak(line);
-    w.clock.advance(estimatedPlaybackMs(line) + 1);
+    await w.played(line);
     const lastWords = "jarvis, the door code is on your badge, and the coffee is fresh";
     expect(await w.transcript(lastWords)).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: say-match); not admitted");
@@ -208,8 +231,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     await w.connect();
     const line =
       "the room is on the second floor and the door code is on your badge, and the coffee is fresh";
-    await w.speak(line);
-    w.clock.advance(estimatedPlaybackMs(line) + 1);
+    await w.played(line);
     expect(
       await w.transcript(
         "the door code is on your badge, and the coffee is fresh, what time is it",
@@ -222,8 +244,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     const w = world();
     await w.connect();
     const line = "put the printed agenda is on the desk before noon and tell me when you are done";
-    await w.speak(line);
-    w.clock.advance(estimatedPlaybackMs(line) + 1);
+    await w.played(line);
     // The window `the printxd agenda is in` is two edits from the line's
     // `the printed agenda is on`, and the whole transcript is no part of it.
     expect(
@@ -245,8 +266,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
     const w = world();
     await w.connect();
     const named = "jarvis, the door code is on your badge and the coffee is fresh";
-    await w.speak(named);
-    w.clock.advance(estimatedPlaybackMs(named) + 1);
+    await w.played(named);
     expect(await w.transcript("jarvis, the door code")).toEqual({ kind: "none" });
     expect(w.logs).toContain("reachy: dropped a transcript (echo guard: say-match); not admitted");
   });
@@ -330,8 +350,7 @@ describe("bob#356 V2b — say-match also knows the parts of a long line", () => 
   it("an addressed question with words of its own is admitted", async () => {
     const w = world();
     await w.connect();
-    await w.speak(LONG_LINE);
-    w.clock.advance(estimatedPlaybackMs(LONG_LINE) + 1);
+    await w.played(LONG_LINE);
     expect(await w.transcript("jarvis, what is on the calendar")).toMatchObject({
       kind: "admitted",
       action: "voice",
@@ -407,6 +426,8 @@ describe("bob#356 V2b — the gate before the echo guard", () => {
     await w.speak("the printed agenda is on the desk");
     await w.refuses("jarvis, a word during the playback", "CONNECT_GUARD");
     await w.refuses("pistachio during the playback", "CONNECT_GUARD");
+    await w.report("started");
+    await w.report("ended");
     w.clock.advance(AFTER_CONNECT_MS - 1);
     await w.refuses("jarvis, xylophone on monday", "CONNECT_GUARD");
     await w.refuses("marzipan without the name", "CONNECT_GUARD");

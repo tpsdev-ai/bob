@@ -38,6 +38,7 @@ const PROFILE = join(DIR, "reachy-voice.sb");
 const FIXTURES = join(import.meta.dirname, "..", "..", "fixtures", "reachy-voice");
 const AFPLAY = "/usr/bin/afplay";
 const digest = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 16);
+const CAPTURE_ON = { RV_TEST_CAPTURE: "1" };
 
 const scratch: string[] = [];
 const procs: ChildProcess[] = [];
@@ -60,9 +61,12 @@ function python(): string {
 // that writes "tempfile-called" to stderr and raises, after putting
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
-// a module, sets its synthesis deadline (seconds) and calls its main.
+// a module, sets its synthesis deadline (seconds) and calls its main. With
+// $RV_TEST_SAY_LOG_FAILS, and capture on, sys.stderr is another one for each log line about a
+// say: one whose write or whose flush raises an OSError ("write", "flush"), a closed stream
+// ("closed"), or None ("absent").
 const GUARD = `
-import importlib.util, os, runpy, sys, tempfile
+import importlib.util, io, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
     sys.stderr.write("tempfile-called\\n")
     sys.stderr.flush()
@@ -75,11 +79,35 @@ if os.environ.get("RV_TEST_SYS_PATH"):
 for name in filter(None, os.environ.get("RV_TEST_PREIMPORT", "").split(",")):
     __import__(name)
 sys.argv = sys.argv[1:]
-if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_CAPTURE"):
     spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[0])
     sidecar = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sidecar)
-    sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
+    if os.environ.get("RV_TEST_CAPTURE"):
+        sidecar.Session.capture = True
+    how = os.environ.get("RV_TEST_SAY_LOG_FAILS")
+    if how:
+        class Refusing:
+            def write(self, text):
+                if how == "write":
+                    raise OSError("refused")
+            def flush(self):
+                raise OSError("refused")
+        closed = io.TextIOWrapper(io.BytesIO())
+        closed.close()
+        broken = {"closed": closed, "absent": None}.get(how, Refusing())
+        real_log = sidecar.log
+        def log(event, **fields):
+            kept = sys.stderr
+            if event.startswith("say."):
+                sys.stderr = broken
+            try:
+                real_log(event, **fields)
+            finally:
+                sys.stderr = kept
+        sidecar.log = log
+    if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
+        sidecar.SYNTH_TIMEOUT_S = float(os.environ["RV_TEST_SYNTH_TIMEOUT"])
     raise SystemExit(sidecar.main(sys.argv[1:]))
 runpy.run_path(sys.argv[0], run_name="__main__")
 `;
@@ -101,7 +129,7 @@ function install() {
 }
 type Install = ReturnType<typeof install>;
 
-function start(inst: Install, env: Record<string, string> = {}) {
+function start(inst: Install, env: Record<string, string> = {}, mute = "absent") {
   const proc = spawn(
     python(),
     [
@@ -120,7 +148,7 @@ function start(inst: Install, env: Record<string, string> = {}) {
       "--piper-model-sha256",
       inst.sha,
       "--device-mute",
-      "absent",
+      mute,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } },
   );
@@ -158,6 +186,45 @@ async function configured(sock: string): Promise<Socket> {
 
 const say = (conn: Socket, text: string, playbackId: string) =>
   conn.write(`${JSON.stringify({ command: "say", args: { text, playbackId } })}\n`);
+
+/** Every line the sidecar sends on a connection, in order. */
+function collect(conn: Socket): Record<string, unknown>[] {
+  const lines: Record<string, unknown>[] = [];
+  let buffer = "";
+  conn.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let nl = buffer.indexOf("\n");
+    while (nl !== -1) {
+      const raw = buffer.slice(0, nl);
+      buffer = buffer.slice(nl + 1);
+      nl = buffer.indexOf("\n");
+      if (raw.trim() !== "") lines.push(JSON.parse(raw) as Record<string, unknown>);
+    }
+  });
+  return lines;
+}
+
+/** A configured connection and a collector for everything it receives. */
+async function configuredLines(sock: string) {
+  const conn = createConnection(sock);
+  await new Promise<void>((resolve, reject) => {
+    conn.once("error", reject);
+    conn.once("connect", resolve);
+  });
+  const lines = collect(conn);
+  conn.write(
+    `${JSON.stringify({ command: "configure", args: { protocol: "reachy-voice/2", wakeName: "jarvis", generation: 1, capture: false } })}\n`,
+  );
+  await waitFor(() => lines.some((line) => line.type === "health"), "the health line");
+  return { conn, lines };
+}
+
+/** The playback lines a connection received, in order. */
+function playback(lines: Record<string, unknown>[]) {
+  return lines
+    .filter((line) => line.type === "playback")
+    .map((line) => ({ playbackId: line.playbackId, phase: line.phase }));
+}
 
 describe("bob#356 V2b 1a — speech plays from memory", () => {
   it("the tempfile guard fires on a call (control)", () => {
@@ -583,4 +650,376 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
     expect(early.status, early.stderr).toBe(0);
     expect(early.stdout).toBe("ran\n");
   });
+});
+
+describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say with a valid id", () => {
+  it("a spoken line sends started then ended, for this say's id", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello there", "play_1");
+      await waitFor(() => playback(lines).some((line) => line.phase === "ended"), "the ended line");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      { playbackId: "play_1", phase: "started" },
+      { playbackId: "play_1", phase: "ended" },
+    ]);
+    expect(lines[0]).toMatchObject({ type: "health", capture: true });
+    expect(sc.log()).toContain(`say.spoken playback=${digest("play_1")}`);
+  }, 30_000);
+
+  it.each([
+    ["a failed synthesis", "piper-fails", "say.synth_failed"],
+    ["silent output", "piper-silent", "say.synth_empty"],
+    ["odd-length output", "piper-odd", "say.synth_misaligned"],
+    ["output past the longest say", "piper-floods", "say.synth_too_long"],
+  ])(
+    "%s sends one failed and no started",
+    async (_name, text, event) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, text as string, "play_refused");
+        await waitFor(
+          () => playback(lines).some((line) => line.phase === "failed"),
+          "the failed line",
+        );
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([{ playbackId: "play_refused", phase: "failed" }]);
+      expect(sc.log()).toContain(`${event} playback=${digest("play_refused")}`);
+    },
+    30_000,
+  );
+
+  it("a synthesis timeout sends one failed", async () => {
+    const inst = install();
+    const sc = start(inst, { RV_TEST_SYNTH_TIMEOUT: "1", ...CAPTURE_ON });
+    await waitFor(() => sc.log().includes("listening"), "listening", 5_000);
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "piper-stalls", "play_stall");
+      await waitFor(
+        () => playback(lines).some((line) => line.phase === "failed"),
+        "the failed line",
+        8_000,
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([{ playbackId: "play_stall", phase: "failed" }]);
+    expect(sc.log()).toContain(`say.timeout playback=${digest("play_stall")}`);
+  }, 15_000);
+
+  it("an OSError sends one failed", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    // The synthesis child's working directory is gone: Popen raises OSError.
+    rmSync(inst.work, { recursive: true, force: true });
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello", "play_error");
+      await waitFor(
+        () => playback(lines).some((line) => line.phase === "failed"),
+        "the failed line",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([{ playbackId: "play_error", phase: "failed" }]);
+    expect(sc.log()).toContain(
+      `say.error error=FileNotFoundError playback=${digest("play_error")}`,
+    );
+  }, 30_000);
+
+  it("a write that fails sends started then failed", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    writeFileSync(join(inst.lib, "write-fails"), "");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello", "play_write");
+      await waitFor(
+        () => playback(lines).some((line) => line.phase === "failed"),
+        "the failed line",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      { playbackId: "play_write", phase: "started" },
+      { playbackId: "play_write", phase: "failed" },
+    ]);
+    expect(sc.log()).toContain(
+      `say.play_failed error=PortAudioError playback=${digest("play_write")}`,
+    );
+  }, 30_000);
+
+  it.each(["stop", "close"])(
+    "a %s() that reports an error after the write sends started then failed; close() is called, and no say.spoken names the line",
+    async (call) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, `${call}-fails`);
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, "hello", "play_end");
+        await waitFor(() => playback(lines).length > 1, "the two lines");
+        rmSync(marker);
+        // The next line comes after everything that the failed one sent.
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_end", phase: "started" },
+        { playbackId: "play_end", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      const tag = digest("play_end");
+      expect(sc.log()).toContain(`say.play_failed error=PortAudioError playback=${tag}`);
+      expect(sc.log()).not.toContain(`say.spoken playback=${tag}`);
+      // After the startup check's open and close: this say's stream.
+      const events = outputEvents(sc.log()).slice(2, 6);
+      expect(events.map(({ event }) => event)).toEqual(["open", "write", "stop", "close"]);
+    },
+    30_000,
+  );
+
+  it.each(
+    ["write", "flush", "closed", "absent"].flatMap((how) => [
+      { say: "spoken", how, text: "hello", fails: null, phases: ["started", "ended"] },
+      { say: "failed", how, text: "hello", fails: "write-fails", phases: ["started", "failed"] },
+      { say: "refused", how, text: "\ud800", fails: null, phases: ["failed"] },
+    ]),
+  )(
+    "a say that is $say sends its lines also when stderr fails at its log line ($how), and the next one plays",
+    async ({ how, text, fails, phases }) => {
+      const inst = install();
+      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: how, ...CAPTURE_ON });
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, fails ?? "nothing-fails");
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, text, "play_unlogged");
+        await waitFor(() => playback(lines).length === phases.length, "its lines");
+        rmSync(marker);
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).at(-1)?.playbackId === "play_ok", "the next say");
+        await waitFor(() => playback(lines).at(-1)?.phase === "ended", "its end");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        ...phases.map((phase) => ({ playbackId: "play_unlogged", phase })),
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).not.toContain("reachy-voice: say.");
+    },
+    30_000,
+  );
+
+  it("a muted say sends one failed", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON, "unknown");
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello", "play_muted");
+      await waitFor(
+        () => playback(lines).some((line) => line.phase === "failed"),
+        "the failed line",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([{ playbackId: "play_muted", phase: "failed" }]);
+    expect(sc.log()).toContain(`say.muted playback=${digest("play_muted")}`);
+  }, 30_000);
+
+  it.each([
+    ["a text of two lines", { text: "two\nlines" }, "text"],
+    ["a field too many", { text: "hello", voice: "another" }, "fields"],
+  ])(
+    "a say refused after its id was read, for %s, sends one failed",
+    async (_name, args, reason) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        const line = { command: "say", args: { ...args, playbackId: "play_bad" } };
+        conn.write(`${JSON.stringify(line)}\n`);
+        await waitFor(() => playback(lines).length > 0, "the failed line");
+        // The next line comes after everything that the refused one sent.
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_bad", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).toContain(`say.refused playback=${digest("play_bad")} reason=${reason}`);
+    },
+    30_000,
+  );
+
+  it("a text with half of a surrogate pair is refused with one failed; the next say, with a whole pair, plays", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    // The first and the last of the high halves, and of the low ones.
+    const halves = ["\ud800", "\udbff after", "before \udc00", "\udfff"];
+    try {
+      for (const [i, text] of halves.entries()) say(conn, text, `play_half${i}`);
+      // Beside the pair: the characters just before and just after the halves.
+      say(conn, "\ud7ff \ud83d\ude00 \ue000", "play_whole");
+      await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the whole pair");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      ...halves.map((_, i) => ({ playbackId: `play_half${i}`, phase: "failed" })),
+      { playbackId: "play_whole", phase: "started" },
+      { playbackId: "play_whole", phase: "ended" },
+    ]);
+    for (const i of halves.keys()) {
+      expect(sc.log()).toContain(`say.refused playback=${digest(`play_half${i}`)} reason=text`);
+    }
+  }, 30_000);
+
+  it("a say without a valid id is refused and sends no playback line", async () => {
+    const inst = install();
+    const sc = start(inst, CAPTURE_ON);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    const ids = [undefined, null, 7, "", "two words", "play_line\n", "x".repeat(65)];
+    try {
+      for (const playbackId of ids) {
+        const line = { command: "say", args: { text: "hello", playbackId } };
+        conn.write(`${JSON.stringify(line)}\n`);
+      }
+      // The next line comes after everything that the refused ones sent.
+      say(conn, "ok", "play_ok");
+      await waitFor(() => playback(lines).some(({ phase }) => phase === "ended"), "the control");
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([
+      { playbackId: "play_ok", phase: "started" },
+      { playbackId: "play_ok", phase: "ended" },
+    ]);
+    expect(sc.log().split("say.refused reason=playbackId")).toHaveLength(ids.length + 1);
+  }, 30_000);
+
+  it.each([
+    ["open", "open-fails"],
+    ["start", "start-fails"],
+  ])(
+    "an output that does not %s sends one failed and no started, and the next say plays",
+    async (_, fails) => {
+      const inst = install();
+      const sc = start(inst, CAPTURE_ON);
+      await waitFor(() => sc.log().includes("listening"), "listening");
+      const marker = join(inst.lib, fails);
+      writeFileSync(marker, "");
+      const { conn, lines } = await configuredLines(inst.sock);
+      try {
+        say(conn, "hello", "play_start");
+        await waitFor(() => playback(lines).length > 0, "the failed line");
+        rmSync(marker);
+        say(conn, "ok", "play_ok");
+        await waitFor(() => playback(lines).at(-1)?.phase === "ended", "the next say");
+      } finally {
+        conn.destroy();
+      }
+      expect(playback(lines)).toEqual([
+        { playbackId: "play_start", phase: "failed" },
+        { playbackId: "play_ok", phase: "started" },
+        { playbackId: "play_ok", phase: "ended" },
+      ]);
+      expect(sc.log()).toContain(
+        `say.play_failed error=PortAudioError playback=${digest("play_start")}`,
+      );
+    },
+    30_000,
+  );
+
+  it("without capture a say sends no playback line: spoken, failed in synthesis, silent, refused, or failed at the write", async () => {
+    const inst = install();
+    const sc = start(inst);
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello there", "play_spoken");
+      await waitFor(
+        () => sc.log().includes(`say.spoken playback=${digest("play_spoken")}`),
+        "say.spoken",
+      );
+      say(conn, "piper-fails", "play_synth");
+      await waitFor(
+        () => sc.log().includes(`say.synth_failed playback=${digest("play_synth")}`),
+        "say.synth_failed",
+      );
+      say(conn, "piper-silent", "play_empty");
+      await waitFor(
+        () => sc.log().includes(`say.synth_empty playback=${digest("play_empty")}`),
+        "say.synth_empty",
+      );
+      say(conn, "two\nlines", "play_bad");
+      await waitFor(
+        () => sc.log().includes(`say.refused playback=${digest("play_bad")} reason=text`),
+        "say.refused",
+      );
+      writeFileSync(join(inst.lib, "write-fails"), "");
+      say(conn, "hello", "play_write");
+      await waitFor(
+        () =>
+          sc
+            .log()
+            .includes(`say.play_failed error=PortAudioError playback=${digest("play_write")}`),
+        "say.play_failed",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(lines[0]).toMatchObject({ type: "health", capture: false });
+    expect(playback(lines)).toEqual([]);
+  }, 30_000);
+
+  it("without capture a muted say sends no playback line", async () => {
+    const inst = install();
+    const sc = start(inst, {}, "unknown");
+    await waitFor(() => sc.log().includes("listening"), "listening");
+    const { conn, lines } = await configuredLines(inst.sock);
+    try {
+      say(conn, "hello", "play_muted");
+      await waitFor(
+        () => sc.log().includes(`say.muted playback=${digest("play_muted")}`),
+        "say.muted",
+      );
+    } finally {
+      conn.destroy();
+    }
+    expect(playback(lines)).toEqual([]);
+  }, 30_000);
 });
