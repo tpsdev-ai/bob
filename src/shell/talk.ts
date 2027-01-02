@@ -19,7 +19,12 @@ import {
 import { needsSignIn } from "./google-broker/read-services.js";
 import { openLocked } from "./google-broker/store.js";
 import type { GoogleEgress } from "./google-broker/transport.js";
-import { type AnswerQuestion, createPrivateAnswers, NO_ANSWER_LINE } from "./private-answers.js";
+import {
+  type AnswerQuestion,
+  clean,
+  createPrivateAnswers,
+  NO_ANSWER_LINE,
+} from "./private-answers.js";
 import { startPrivateModel } from "./private-model.js";
 import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
@@ -65,18 +70,6 @@ export interface TalkOptions {
   readonly lock?: (path: string) => void;
   readonly egress?: GoogleEgress;
 }
-
-/** `text` without control, format, unassigned and ignorable characters, and with a space after a
- *  colon between a letter and a non-space, and after a dot before a letter and another letter
- *  or combining mark: most addresses are no links then. */
-const clean = (text: string): string =>
-  text
-    .normalize("NFC")
-    .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-    .replace(/\t/g, " ")
-    .replace(/[^\P{C}\n]|\p{DI}/gu, "")
-    .replace(/(?<=\p{L}):(?=\S)|[.\u3002\uFF0E\uFF61](?=\p{L}[\p{L}\p{M}])/gu, "$& ")
-    .trim();
 
 /**
  * The bytes that show `text`, with two spaces before each line: the left edge is the prompt's.
@@ -281,7 +274,7 @@ export async function converse(
     return await finished;
   };
   output.write(
-    `Private talk with ${name} (bob ${readBuildInfo().version}). bob saves no question and no answer. A question does not know the one before. "exit" ends the talk.\n`,
+    `Private talk with ${name} (bob ${readBuildInfo().version}). bob saves no question and no answer. It remembers the last three until the talk ends. "exit" ends the talk.\n`,
   );
   return await Promise.race([finished, questions()]);
 }

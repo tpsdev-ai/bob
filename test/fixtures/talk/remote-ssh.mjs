@@ -97,6 +97,13 @@ async function browser(address) {
   const state = auth.searchParams.get("state") ?? "";
   writeFileSync(join(dir, "port"), String(port));
   if (conf.browser === "exit1") process.exit(1);
+  if (conf.browser === "late-error") {
+    // It answers, and ends with an error after the sign-in has its answer.
+    await hit(port, `/?code=${CODE}&state=${encodeURIComponent(state)}`);
+    writeFileSync(join(dir, "browser-done"), "1");
+    await sleep(conf.delayMs ?? 300);
+    process.exit(1);
+  }
   if (conf.browser === "delay") {
     await sleep(conf.delayMs ?? 60_000);
     return;
@@ -150,6 +157,7 @@ function hit(port, path, method = "GET") {
 /** The sign-in half. `conf.mode` decides what the other machine sends. */
 async function signIn() {
   if (conf.mode === "lines") {
+    if (conf.hearPort === true) log({ role: "port", line: JSON.parse(await firstLine()) });
     const lines = conf.lines ?? ["hi"];
     for (const line of lines) process.stdout.write(`${line}\n`);
     if (conf.stay === true) {
@@ -169,15 +177,34 @@ async function signIn() {
     process.stdout.write(`${JSON.stringify(conf.refusedLine)}\n`);
     return;
   }
+  if (conf.mode === "open-refused") {
+    // The address and a refusal in one write, so the refusal can arrive before the browser's error.
+    const openPort = Number(JSON.parse(await firstLine()).port);
+    const address = `${JSON.stringify({ open: tampered(openPort) })}\n`;
+    process.stdout.write(`${address}${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
+    return;
+  }
+  if (conf.mode === "open-hold") {
+    // It names its address and then says nothing more, for as long as the test lets it.
+    const hello = JSON.parse(await firstLine());
+    if (conf.hearPort === true) log({ role: "port", line: hello });
+    process.stdout.write(`${JSON.stringify({ open: tampered(hello.port) })}\n`);
+    await sleep(conf.holdMs ?? 60_000);
+    log({ role: "held" });
+    return;
+  }
   if (conf.mode === "cut-before" || conf.mode === "cut-after" || conf.mode === "refused-line") {
     const openPort = Number(JSON.parse(await firstLine()).port);
+    await sleep(conf.openMs ?? 0);
     process.stdout.write(`${JSON.stringify({ open: tampered(openPort) })}\n`);
     if (conf.mode === "cut-before") {
       if (conf.refusedLine) process.stdout.write(`${JSON.stringify(conf.refusedLine)}\n`);
       return;
     }
     await firstLine();
+    await sleep(conf.lineMs ?? 0);
     if (conf.mode === "refused-line") {
+      log({ role: "last-line" });
       process.stdout.write(`${JSON.stringify(conf.refusedLine ?? { refused: "no" })}\n`);
       process.stdout.write(conf.after ?? "");
       if (conf.stay === true) await sleep(60_000);
