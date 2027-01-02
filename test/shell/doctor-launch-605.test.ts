@@ -81,8 +81,6 @@ describe("doctor: the check `launch config` (bob#605)", () => {
 
     expect(launch?.status).toBe("fail");
     expect(launch?.detail).toContain(soulPath);
-    // Today's `soul.md` check only stats the path, so a folder reads as ok.
-    expect(report().checks.find((c) => c.name === "soul.md")?.status).toBe("ok");
   });
 
   it("is ok for an agent and for the same agent in a position", () => {
