@@ -8,9 +8,14 @@
 ;;   TTS_DIR        Piper's install: entry, libraries, voice model (read, map, exec)
 ;;   WORK_DIR       the sidecar's private 0700 work directory (read, write)
 ;;   SOCKET         the one UNIX socket the sidecar listens on
+;;   STT_SOCKET     the speech-to-text job's socket (connect)
+;;   STT_MODEL      that job's model file (read)
+;;
+;; Without the last two the profile still loads, and refuses what they allow.
 ;;
 ;; P1/P3 in test/capabilities/reachy/isolation.test.ts show each probed operation
-;; succeeding without this profile first (unregistered mach names are excluded).
+;; succeeding without this profile too; of the mach names only those count that
+;; can be looked up without it, and at least two must be.
 ;; P2/P4 round-trip a handshake and a `say` over the authorized socket under it.
 
 (version 1)
@@ -61,11 +66,16 @@
 (allow file-read* file-write* (subpath (param "WORK_DIR")))
 (allow file-write-data (literal "/dev/null"))
 
-;; Network: the ONE authorized UNIX socket, listened on. Nothing outbound.
+;; Network: the ONE authorized UNIX socket, listened on, and below it the one
+;; connection out, to the speech-to-text job's socket.
 (allow network-bind network-inbound
        (local unix-socket (path-literal (param "SOCKET"))))
 (allow file-read* file-write-create file-write-unlink file-write-mode
        (literal (param "SOCKET")))
+(when (param "STT_SOCKET")
+      (allow network-outbound (remote unix-socket (path-literal (param "STT_SOCKET")))))
+(when (param "STT_MODEL")
+      (allow file-read* (literal (param "STT_MODEL"))))
 
 ;; Audio OUTPUT for the sidecar's own PortAudio stream: the HAL and the
 ;; component registrar only (no analytics, no preferences daemon, no

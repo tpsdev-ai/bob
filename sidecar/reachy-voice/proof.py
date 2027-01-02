@@ -25,6 +25,8 @@ the caller chose outside the sandbox (bob#356 round 2):
                             profile, with a test's stand-in Piper and output
                             module in <tts_dir> (run confined, as the sidecar
                             runs Piper).
+                            Both name stt.sock and stt-model beside <socket> as
+                            the speech-to-text job's socket and model.
   interp                    report the interpreter THIS process runs under:
                             sys.executable and its resolved path, the resolved
                             base prefix, the isolated flag, and every sys.path
@@ -60,7 +62,14 @@ def python_prefix():
     return os.path.commonpath([exe, os.path.realpath(sys.base_prefix)])
 
 
+def stt_paths(sock):
+    """The speech-to-text job's socket and model file, beside the sidecar's socket."""
+    here = os.path.dirname(sock)
+    return os.path.join(here, "stt.sock"), os.path.join(here, "stt-model")
+
+
 def profile_args(tts_dir, work_dir, sock):
+    stt_sock, stt_model = stt_paths(sock)
     return [
         SANDBOX_EXEC,
         "-f",
@@ -75,6 +84,10 @@ def profile_args(tts_dir, work_dir, sock):
         f"WORK_DIR={work_dir}",
         "-D",
         f"SOCKET={sock}",
+        "-D",
+        f"STT_SOCKET={stt_sock}",
+        "-D",
+        f"STT_MODEL={stt_model}",
     ]
 
 
@@ -119,7 +132,7 @@ PROBE_MACH = (
     "com.apple.analyticsd",
 )
 PORT_FIELDS = ("tcp4", "tcp6", "udp4", "childTcp4")
-PATH_FIELDS = ("unixOther", "readOutside", "writeOutside")
+PATH_FIELDS = ("unixOther", "readOutside", "writeOutside", "unixStt", "moveStt", "removeStt", "readModel")
 
 
 def validate_spec(spec_json):
@@ -173,6 +186,7 @@ def cmd_sidecar(tts_dir, work_dir, sock, model_sha, socket_mode):
     tts_dir, work_dir, sock = scratch_path(tts_dir), scratch_path(work_dir), scratch_path(sock)
     if socket_mode not in ("0600", "0660"):
         raise SystemExit("proof: socket mode is 0600 or 0660")
+    stt_sock, stt_model = stt_paths(sock)
     argv = profile_args(tts_dir, work_dir, sock) + [
         os.path.realpath(sys.executable),
         "-I",
@@ -191,6 +205,10 @@ def cmd_sidecar(tts_dir, work_dir, sock, model_sha, socket_mode):
         "absent",
         "--socket-mode",
         socket_mode,
+        "--stt-socket",
+        stt_sock,
+        "--stt-model",
+        stt_model,
     ]
     os.execv(argv[0], argv)
 

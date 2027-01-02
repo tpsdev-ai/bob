@@ -126,13 +126,17 @@ function install() {
 }
 type Install = ReturnType<typeof install>;
 
-function start(inst: Install, env: Record<string, string> = {}, mute = "absent") {
+function start(
+  inst: Install,
+  env: Record<string, string> = {},
+  mute = "absent",
+  [program, ...before]: string[] = [python(), "-I", "-c", GUARD],
+  options: string[] = [],
+) {
   const proc = spawn(
-    python(),
+    program,
     [
-      "-I",
-      "-c",
-      GUARD,
+      ...before,
       SIDECAR,
       "--socket",
       inst.sock,
@@ -146,6 +150,7 @@ function start(inst: Install, env: Record<string, string> = {}, mute = "absent")
       inst.sha,
       "--device-mute",
       mute,
+      ...options,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ...env } },
   );
@@ -531,7 +536,7 @@ _libname = ${JSON.stringify(join(inst.lib, "_sounddevice_data", "portaudio-binar
 
 // ─── The profile's afplay deny ──────────────────────────────────────────────
 
-/** The profile's top-level forms, comments removed. */
+/** The profile's rules, comments removed, those inside a `(when <condition> …)` included. */
 function forms(profile: string): string[] {
   const text = profile.replace(/;[^\n]*/g, "");
   const out: string[] = [];
@@ -547,7 +552,10 @@ function forms(profile: string): string[] {
     }
   }
   expect(depth).toBe(0);
-  return out;
+  // A `when`'s first form is its condition.
+  return out.flatMap((form) =>
+    form.startsWith("(when") ? forms(form.slice("(when".length, -1)).slice(1) : [form],
+  );
 }
 /** A rule's operations: the symbols before its first filter. */
 function operations(form: string): string[] {
@@ -565,6 +573,7 @@ describe("bob#356 V2b 1a — the profile denies afplay", () => {
       .map((form, i) => ({ form, i }))
       .filter(({ form }) => form.startsWith("(allow"));
     expect(allows.length).toBeGreaterThan(0);
+    expect(allows.filter(({ form }) => form.includes("STT_"))).toHaveLength(2);
     for (const { form, i } of allows) {
       expect(form).not.toContain("afplay");
       expect(form).not.toContain('(param "PLAYER")');
@@ -647,6 +656,70 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
     expect(early.status, early.stderr).toBe(0);
     expect(early.stdout).toBe("ran\n");
   });
+});
+
+describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => {
+  it.each([
+    ["with the speech-to-text job's socket and model in its command and its profile", true],
+    ["without them", false],
+  ])(
+    "%s, it speaks; it reports the sha256 of a model it was given only with capture on",
+    async (_name, named) => {
+      const inst = install();
+      const socket = join(inst.base, "stt.sock");
+      const model = join(inst.base, "stt-model");
+      writeFileSync(model, "fixture model");
+      const [prefix, real] = JSON.parse(
+        spawnSync(
+          "/usr/bin/python3",
+          [
+            "-I",
+            "-c",
+            "import json,os,sys;print(json.dumps([os.path.realpath(p) for p in (sys.base_prefix, sys.executable)]))",
+          ],
+          { encoding: "utf8" },
+        ).stdout,
+      );
+      const parameters = {
+        PYTHON_PREFIX: prefix,
+        SIDECAR_DIR: DIR,
+        TTS_DIR: inst.tts,
+        WORK_DIR: inst.work,
+        SOCKET: inst.sock,
+        ...(named ? { STT_SOCKET: socket, STT_MODEL: model } : {}),
+      };
+      const confined = [
+        "/usr/bin/sandbox-exec",
+        "-f",
+        PROFILE,
+        ...Object.entries(parameters).flatMap(([key, value]) => ["-D", `${key}=${value}`]),
+        real,
+        "-I",
+      ];
+      const options = named ? ["--stt-socket", socket, "--stt-model", model] : [];
+      const sc = start(inst, {}, "absent", confined, options);
+      await waitFor(() => sc.log().includes("listening") || sc.exit() !== undefined, "listening");
+      expect(sc.exit(), sc.log()).toBeUndefined();
+      const { conn, lines } = await configuredLines(inst.sock, true);
+      try {
+        say(conn, "hello there", "play_1");
+        await waitFor(
+          () => playback(lines).some((line) => line.phase === "ended"),
+          "the ended line",
+        );
+      } finally {
+        conn.destroy();
+      }
+      const sttModelHash = named
+        ? createHash("sha256").update("fixture model").digest("hex")
+        : null;
+      expect(lines[0]).toMatchObject({ type: "health", ears: { sttModelHash } });
+      const off = await configuredLines(inst.sock, false);
+      off.conn.destroy();
+      expect(off.lines[0]).toMatchObject({ type: "health", ears: { sttModelHash: null } });
+    },
+    30_000,
+  );
 });
 
 describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say with a valid id", () => {
