@@ -5,9 +5,9 @@
 // transcripts come from tests. bob keeps a text heuristic as a backstop:
 //
 //   * PLAYBACK INTERLOCK: under the `voice` profile a transcript that arrives
-//     while a recorded line plays is dropped. The line plays from the send for
-//     as long as its text is estimated to take (`estimatedPlaybackMs`, with no
-//     upper cap). On a capture-on link the sidecar's reports count as well: the
+//     while a recorded line counts as playing is dropped. It counts from just
+//     before the send, for as long as its text is estimated to take
+//     (`estimatedPlaybackMs`, with no upper cap), whether or not it sounds. On a capture-on link the sidecar's reports count as well: the
 //     capability drops those transcripts until the line's terminal (`ended`,
 //     `failed`, `cancelled`), and the line's end is `PLAYBACK_TAIL_MS` after
 //     the later of the terminal and `started` plus the estimate.

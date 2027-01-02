@@ -233,8 +233,8 @@ export const UNRECOGNISED_LINE_REASON =
 /** The phases a playback line may carry (bob#356 V2b). `started` comes before
  *  the first write to the output, and then one `ended`, `failed` or
  *  `cancelled`: a line can fail after `started` without having sounded. A say
- *  that fails before `started` gets its `failed` alone. The sidecar does not
- *  send `cancelled` yet. */
+ *  with a valid id on a capture-on link that fails before `started` gets its
+ *  `failed` alone. The sidecar does not send `cancelled` yet. */
 export const PLAYBACK_PHASES = ["started", "ended", "failed", "cancelled"] as const;
 export type PlaybackPhase = (typeof PLAYBACK_PHASES)[number];
 

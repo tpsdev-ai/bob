@@ -55,6 +55,11 @@ describe("bob#356 V2b — the playback line is strict", () => {
     for (const bad of [
       { ...line, extra: true },
       { ...line, playbackId: "play_1" },
+      { ...line, playbackId: id },
+      { ...line, playbackId: `play_${id}\n` },
+      { ...line, playbackId: `play_${id.replace("4333", "433g")}` },
+      { ...line, playbackId: `play_${id.replace("8333", "A333")}` },
+      { ...line, playbackId: `play_${id.replace("3-4", "-34")}` },
       { ...line, phase: "begun" },
     ]) {
       expect(decodeLine(bad)).toEqual({
@@ -307,7 +312,8 @@ async function closes(
   ]);
 }
 
-/** Notes every timer of more than a second that starts from here on. */
+/** Notes every timer of more than a second that starts from here on, and every
+ *  refresh() of a timer. */
 function longTimers() {
   const real = globalThis.setTimeout;
   const started: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
@@ -317,7 +323,18 @@ function longTimers() {
     if (ms > 1_000) started.push({ ms, timer });
     return timer;
   }) as typeof setTimeout);
-  return { started, restore: () => spy.mockRestore() };
+  const refreshed: unknown[] = [];
+  const timers = Object.getPrototypeOf(real(() => {}, 0)) as { refresh: () => unknown };
+  const refresh = timers.refresh;
+  timers.refresh = function (this: unknown) {
+    refreshed.push(this);
+    return refresh.call(this);
+  };
+  const restore = () => {
+    spy.mockRestore();
+    timers.refresh = refresh;
+  };
+  return { started, refreshed, restore };
 }
 
 const droppedByPlayback = "reachy: dropped a transcript (echo guard: playback); not admitted";
@@ -484,6 +501,7 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
         timers.restore();
       }
       expect(timers.started).toEqual([]);
+      expect(timers.refreshed).toEqual([]);
       if (how === "the terminal is late") {
         w.clock.advance(501); // 1,501 after the first started
         await w.deliver({ type: "playback", playbackId, phase: "ended" });
@@ -491,6 +509,24 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
       await closes(both, 2_500);
     },
   );
+
+  it("lines that are malformed do not extend the wait for started", async () => {
+    const both = await setup({ playbackMs: () => 2_000 });
+    const { w } = both;
+    const playbackId = await w.say("the meeting is at noon");
+    const started = { type: "playback", playbackId, phase: "started" };
+    w.clock.advance(14_999);
+    for (const wrong of [
+      { ...started, playbackId: "play_44444444-4444-4444-8444-444444444444" },
+      { ...started, phase: "begun" },
+      JSON.stringify(started),
+    ]) {
+      expect(await w.deliver(wrong)).toMatchObject({ kind: "malformed" });
+    }
+    w.clock.advance(2);
+    expect(await w.deliver(started)).toEqual(refusedPlayback);
+    await closes(both);
+  });
 
   it("no started in time closes the link: open after the allowance alone, closed after the margin too", async () => {
     const both = await setup({
@@ -735,7 +771,7 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     });
   });
 
-  it("an id that is not pending, and a second started, are malformed and move nothing", async () => {
+  it("an id that is not pending, and a second started in time, are malformed and move nothing", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
     const another = async (phase: string) => {
       const playbackId = "play_44444444-4444-4444-8444-444444444444";
@@ -753,7 +789,8 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     await another("ended"); // and after it
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     expect(w.logs).toContain("reachy: dropped malformed input: a second started for a pending say");
-    // Lines that fail the schema: an id of another form, a fifth phase, a field too many.
+    // Lines that fail the schema: an id of another form, a fifth phase, a field too many,
+    // and a JSON string that holds the right line.
     for (const wrong of [
       { playbackId: "play_1", phase: "ended" },
       { playbackId: id, phase: "begun" },
@@ -761,6 +798,8 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     ]) {
       expect(await w.deliver({ type: "playback", ...wrong })).toMatchObject({ kind: "malformed" });
     }
+    const quoted = JSON.stringify({ type: "playback", playbackId: id, phase: "ended" });
+    expect(await w.deliver(quoted)).toEqual({ kind: "malformed", reason: "not a JSON object" });
     expect(w.wired.link().phase).toBe("ready");
     // The line is still pending, and its end is where the first started put it.
     expect(await w.wired.speak("another line")).toMatchObject({ reason: pendingRefusal });
@@ -773,14 +812,16 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     });
   });
 
-  it("bob's mute does not swallow the ended of a line in flight", async () => {
+  it("bob's mute does not swallow the started and the ended of a line in flight", async () => {
     const { w } = await setup({ playbackMs: () => 1_000 });
     const id = await w.say("a long line");
-    await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     w.state.mute = true;
-    expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
-    await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
-    expect(w.wired.link().phase).toBe("ready");
+    for (const phase of ["started", "ended"]) {
+      expect(await w.transcript("jarvis, what is on the calendar")).toEqual({ kind: "drop" });
+      expect(await w.deliver({ type: "playback", playbackId: id, phase })).toEqual({
+        kind: "none",
+      });
+    }
     w.state.mute = false;
     expect(w.wired.link().phase).toBe("ready");
     expect(await w.wired.speak("after the line")).toMatchObject({ kind: "admitted" });
