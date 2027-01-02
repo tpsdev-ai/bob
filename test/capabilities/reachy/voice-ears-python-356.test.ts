@@ -199,12 +199,25 @@ def breaks(part, method, error, failing=lambda: None):
 def holds(views):
     return any(any(v) for v in views)
 
+def watched(parts, seen):
+    """From now on the reset() of each part first notes what seen() gives."""
+    notes = []
+    def watch(part, works):
+        def reset():
+            notes.append(seen())
+            works()
+        part.reset = reset
+    for part in parts:
+        watch(part, part.reset)
+    return notes
+
 def run(broken, length=30080, ends=[30000], fail=None):
-    """Feeds a hit and what follows until a part fails, then a block, stop() and a
-    block; then, with the parts as they were, stop() and a whole utterance."""
+    """Feeds a hit and what follows until a part fails, then two blocks, stop() and two
+    blocks; then, with the parts as they were, stop() and a whole utterance."""
     listener = made()
     parts = {"down": listener._downsampler, "end": listener._end_of_speech, "wake": listener._wake}
     before, held = memory(listener), []
+    filled = watched(parts.values(), lambda: holds(before))
     for name, method, error in broken:
         breaks(parts[name], method, error, lambda: held.append(holds(before)))
     whole = sound(length, hits=[20000], ends=ends)
@@ -213,19 +226,19 @@ def run(broken, length=30080, ends=[30000], fail=None):
     def heard():
         return [parts["end"].heard, parts["wake"].heard]
     errors = [refused(lambda: feed(listener, whole))]
-    left, first = holds(before), heard()
-    errors.append(refused(lambda: listener.feed(bytes(960))))
+    left, first, filled = holds(before), heard(), filled[:]
+    errors += [refused(lambda: listener.feed(bytes(960))) for _ in range(2)]
     nothing = [heard() == first]
     errors.append(refused(listener.stop))
     first = heard()
-    errors.append(refused(lambda: listener.feed(bytes(960))))
+    errors += [refused(lambda: listener.feed(bytes(960))) for _ in range(2)]
     nothing.append(heard() == first)
     resets = [part.resets for part in parts.values()]
     for name, method, _ in broken:
         vars(parts[name]).pop(method)
     errors.append(refused(listener.stop))
     whole = sound(20000, hits=[8000], ends=[16000])
-    return [errors, held[0], left, nothing, resets, places(whole, feed(listener, whole)), listener.too_long]
+    return [errors, held[0], filled, left, nothing, resets, places(whole, feed(listener, whole)), listener.too_long]
 `;
 
 describe("bob#356 V2b 3b — ears.py without packages", () => {
@@ -347,12 +360,12 @@ def run(*counts):
     """The length behind the hit of each utterance, in frames of 30 ms."""
     return [(len(u) // 2 - 160) / 480 for u in feed(listener, after(*counts), block=480)]
 first = [run(14, 20), run(13, 100), run(0, 100)]
-dropped = [run(500), listener.too_long, run(13, 100)]
+dropped = [run(500), listener.too_long, run(13, 100), listener.too_long, run(500), listener.too_long]
 stopped = [run(14, 19), listener.stop(), run(13, 100)]
 show([first, dropped, stopped])`);
     expect(seen).toEqual([
       [[34], [113], [100]],
-      [[], 1, [113]],
+      [[], 1, [113], 1, [], 2],
       [[], null, [113]],
     ]);
   });
@@ -425,21 +438,30 @@ show([run(40160, [40000]), run(272160, [])])`);
     ]);
   });
 
-  it("when a reset fails after an utterance or a drop, the listener's buffers hold only zeros at once, and feed() refuses with the first failure's code, or with VOICE_MODEL_UNAVAILABLE for an error without one, and hears nothing until a stop() in which every reset worked; every part is tried each time; a drop is counted once, and an end at exactly 15 s is not counted", () => {
+  it("when a reset fails after an utterance or a drop, the listener's buffers hold only zeros before another part is reset, and feed() refuses each block with the first failure's code, or with VOICE_MODEL_UNAVAILABLE for an error without one, and hears nothing until a stop() in which every reset worked; the resets of both detectors are tried, and in stop() those of all three parts; a drop is counted once, and an end at exactly 15 s is not counted", () => {
     const seen = ears(`${FAILING}
 def after(*broken, **more):
     return run([(part, "reset", error) for part, error in broken], **more)
 own, other = ears.EarsError("OWN"), ears.EarsError("OTHER")
 plain = RuntimeError("a text with /a/path")
 show([after(("wake", own)), after(("end", own)), after(("wake", other), ("end", own)), after(("wake", plain)),
-      after(("wake", own), length=260160, ends=[]), after(("wake", own), length=260160, ends=[260100])])`);
-    const refusals = (code: string, dropped: number) => [
-      [...Array(4).fill([code, code]), null],
-      ...[true, false, [true, true]],
+      after(("wake", own), length=260160, ends=[]), after(("end", own), length=260160, ends=[]),
+      after(("wake", own), length=260160, ends=[260100])])`);
+    // `second`: the buffers still hold sound when the wake word's part is reset, after the other.
+    const refusals = (code: string, second: boolean, dropped = 0) => [
+      [...Array(6).fill([code, code]), null],
+      ...[true, [true, second], false, [true, true]],
       ...[[1, 2, 2], [[0, 16160]], dropped],
     ];
-    const own = refusals("OWN", 0);
-    expect(seen).toEqual([own, own, own, refusals(UNAVAILABLE, 0), refusals("OWN", 1), own]);
+    expect(seen).toEqual([
+      refusals("OWN", true),
+      refusals("OWN", false),
+      refusals("OWN", false),
+      refusals(UNAVAILABLE, true),
+      refusals("OWN", true, 1),
+      refusals("OWN", false, 1),
+      refusals("OWN", true),
+    ]);
   });
 
   it("when a step() fails, the same holds until the next stop(); the utterance counts as dropped only when the speech check fails in its last frame at 15 s", () => {
@@ -453,8 +475,8 @@ show([
     run([("down", "step", plain)], fail=25000),
 ])`);
     const refusals = (code: string, dropped: number) => [
-      [[code, code], [code, code], null, null, null],
-      ...[true, false, [true, false]],
+      [...Array(3).fill([code, code]), ...Array(4).fill(null)],
+      ...[true, [], false, [true, false]],
       ...[[1, 1, 1], [[0, 16160]], dropped],
     ];
     const plain = refusals(UNAVAILABLE, 0);
@@ -462,22 +484,24 @@ show([
   });
 
   it.each(["_downsampler", "_end_of_speech", "_wake"])(
-    "a stop() in which the reset of %s fails has overwritten the buffers and tried every part, and feed() refuses until a stop() that works",
+    "a stop() in which the reset of %s fails overwrites the buffers before it tries every part, and feed() refuses each block until a stop() that works",
     (part) => {
       const seen = ears(`${FAILING}
 listener = made()
 parts = [listener._downsampler, listener._end_of_speech, listener._wake]
+filled = watched(parts, lambda: holds(before))
 breaks(listener.${part}, "reset", ears.EarsError("OWN"))
 feed(listener, sound(25000, hits=[20000]))
 before, resets = memory(listener), [part.resets for part in parts]
 def block():
     return refused(lambda: listener.feed(bytes(960)))
-seen = [holds(before), refused(listener.stop), holds(before), block()]
+seen = [holds(before), refused(listener.stop), filled[:], block(), block()]
 seen.append([part.resets - first for part, first in zip(parts, resets)])
 vars(listener.${part}).pop("reset")
 show(seen + [refused(listener.stop), block()])`);
       const own = ["OWN", "OWN"];
-      expect(seen).toEqual([true, own, false, own, [1, 1, 1], null, null]);
+      const empty = [false, false, false];
+      expect(seen).toEqual([true, own, empty, own, own, [1, 1, 1], null, null]);
     },
   );
 
@@ -1010,26 +1034,39 @@ show([held, errors, zeros, len(first), len([u for u in heard if u])])`,
     30_000,
   );
 
-  it("a model that the TensorFlow Lite library cannot read, an interpreter without a model and tensors that get no memory are refused", () => {
+  it("a model that the TensorFlow Lite library cannot read is refused", () => {
     const own = ownLib();
-    writeFileSync(join(own, MODEL), "no model");
     const seen = real(
       `
-import ctypes, hashlib
+import hashlib
+sys.path.insert(0, args[3])
+first = refused(lambda: ears.WakeWord(args[3]))
+with open(args[4], "wb") as file:
+    file.write(b"no model")
+ears.WAKE_MODEL_SHA256 = hashlib.sha256(b"no model").hexdigest()
+show([first, refused(lambda: ears.WakeWord(args[3]))])`,
+      [own, join(own, MODEL)],
+      /^ERROR: The model is not a valid Flatbuffer buffer\n$/,
+    );
+    expect(seen).toEqual([null, [UNAVAILABLE, UNAVAILABLE]]);
+  }, 30_000);
+
+  it("an interpreter without a model and tensors that get no memory are refused", () => {
+    const seen = real(
+      `
+import ctypes
 wake = ears.WakeWord(args[2])
 lib, interpreter = wake._model.lib, wake._model.interpreter
 wrong = (ctypes.c_int * 3)(1, 3, 41)
 assert lib.TfLiteInterpreterResizeInputTensor(interpreter, 0, wrong, 3) == 0
-ears.WAKE_MODEL_SHA256 = hashlib.sha256(b"no model").hexdigest()
 show([
     refused(lambda: lib.TfLiteInterpreterCreate(None, None)),
     refused(lambda: lib.TfLiteInterpreterAllocateTensors(interpreter)),
-    refused(lambda: ears.WakeWord(args[3])),
 ])`,
-      [own],
+      [],
       /^ERROR: .*reshape\.cc.*\nERROR: Node number \d+ \(RESHAPE\) failed to prepare\.\n/,
     );
-    expect(seen).toEqual(Array(3).fill([UNAVAILABLE, UNAVAILABLE]));
+    expect(seen).toEqual(Array(2).fill([UNAVAILABLE, UNAVAILABLE]));
   }, 30_000);
 
   it("reset() checks the file that the package loads, not the one that the model's name leads to since: it refuses a link out of the folder and another content", () => {
