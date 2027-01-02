@@ -44,9 +44,9 @@ jobs:
   # requests the microphone. Its proof steps have no step condition: they run whenever this
   # workflow runs and the steps before them succeed. scripts/junit-no-skips.sh fails the proof step when its JUnit report
   # holds a skipped test, no test, or is missing (test/junit-no-skips.test.ts
-  # runs it on real bun reports in the Linux unit suite). No dependency
-  # install: the files it tests (and the local check script they import) use
-  # only bun and node built-ins.
+  # runs it on real bun reports in the Linux unit suite). No npm install: the
+  # files it tests (and the local check script they import) use only bun and node
+  # built-ins. The Python packages come from the real-package lane below.
   macos-launcher:
     name: macOS Voice Launcher Proofs
     runs-on: macos-latest
@@ -78,17 +78,18 @@ jobs:
             exit 1
           fi
       # The real-package lane (bob#356): the pinned wheel set, installed with
-      # RUNBOOK step 3's pip flags (hashes required) by a venv's pip, and a real
-      # Piper voice, laid out as a Piper directory. pip's download cache and the
-      # voice are cached; --require-hashes and shasum check them after every
-      # restore. The voice is one of the smallest in Piper's voice repository
-      # (x_low, 16 kHz), pinned by revision and sha256: the RUNBOOK leaves the
-      # production voice to the operator, so there is no pinned one to fetch.
+      # RUNBOOK step 3's pip flags (hashes required) by a venv's pip, a real
+      # Piper voice and Silero's model, laid out as a Piper directory. pip's
+      # download cache, the voice and the model are cached; --require-hashes and
+      # shasum check them after every restore. The voice is one of the smallest
+      # in Piper's voice repository (x_low, 16 kHz), pinned by revision and
+      # sha256: the RUNBOOK leaves the production voice to the operator, so there
+      # is no pinned one to fetch.
       - name: Real-package lane cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bob-piper-lane
-          key: piper-lane-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sidecar/reachy-voice/piper-requirements.txt') }}-e88cf290
+          key: piper-lane-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('sidecar/reachy-voice/piper-requirements.txt') }}-e88cf290-a35ebf52
       - name: Real-package lane (pinned wheels and a real voice)
         env:
           LANE: ${{ runner.temp }}/piper-lane
@@ -96,14 +97,17 @@ jobs:
           VOICE_PATH: de/de_DE/eva_k/x_low/de_DE-eva_k-x_low
           VOICE_ONNX_SHA256: e88cf290fbfb768bf111330d2e8a46e376b0d85e3423a28bfebbc863a260dad8
           VOICE_CONFIG_SHA256: ef14b3dcb279ab4b18422a7a132877bee7a148821bd91152fb7ae9c4b3d79625
+          SILERO_COMMIT: 915dd3d639b8333a52e001af095f87c5b7f1e0ac
+          SILERO_SHA256: a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28
         run: |
           set -eu
           cache="$HOME/.cache/bob-piper-lane"
-          mkdir -p "$cache/pip" "$cache/voice" "$LANE"
+          mkdir -p "$cache/pip" "$cache/voice" "$cache/models" "$LANE/models"
           /usr/bin/python3 -I -m venv "$RUNNER_TEMP/piper-venv"
           PIP_CACHE_DIR="$cache/pip" "$RUNNER_TEMP/piper-venv/bin/python" -I -m pip install \
             --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes \
-            --no-compile --target "$LANE/lib" -r sidecar/reachy-voice/piper-requirements.txt
+            --platform macosx_15_0_arm64 --no-compile --target "$LANE/lib" \
+            -r sidecar/reachy-voice/piper-requirements.txt
           for ext in onnx onnx.json; do
             if [ ! -f "$cache/voice/voice.$ext" ]; then
               curl -fsSL --retry 3 -o "$cache/voice/voice.$ext" \
@@ -113,6 +117,13 @@ jobs:
           printf '%s  %s\n%s  %s\n' "$VOICE_ONNX_SHA256" "$cache/voice/voice.onnx" \
             "$VOICE_CONFIG_SHA256" "$cache/voice/voice.onnx.json" | shasum -a 256 -c
           cp "$cache/voice/voice.onnx" "$cache/voice/voice.onnx.json" "$LANE/"
+          silero="$cache/models/silero_vad.onnx"
+          if [ ! -f "$silero" ]; then
+            curl -fsSL --retry 3 -o "$silero" \
+              "https://raw.githubusercontent.com/snakers4/silero-vad/$SILERO_COMMIT/files/silero_vad.onnx"
+          fi
+          printf '%s  %s\n' "$SILERO_SHA256" "$silero" | shasum -a 256 -c
+          cp "$silero" "$LANE/models/"
           cp sidecar/reachy-voice/piper-entry.py "$LANE/piper"
           echo "voice: $VOICE_PATH at $VOICE_REVISION"
       - name: Launcher, root-refusal, launchd and real-package proofs (no skips)
@@ -132,6 +143,8 @@ jobs:
             test/capabilities/reachy/launch-job.test.ts \
             test/capabilities/reachy/voice-ram-playback-356.test.ts \
             test/capabilities/reachy/voice-real-packages-356.test.ts \
+            test/capabilities/reachy/voice-ears-python-356.test.ts \
+            test/capabilities/reachy/runbook-install.test.ts \
             --reporter=junit --reporter-outfile="$report"
           scripts/junit-no-skips.sh "$report"
       # bob#356 V2b 1b: the speech-to-text program. Two builds in different

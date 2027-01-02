@@ -365,7 +365,8 @@ describe("bob#478 — the private-session tool-set rule", () => {
 describe("bob#478 — production sessions of an agent with a Google policy", () => {
   const GUILD = "333333333333333333";
   const REFUSED = "refusing a Google-granted agent's session at configuration";
-  const JARVIS_TOOLS = loadRole("jarvis").tools.allow;
+  // These agents have no reachy capability, so a list with its tool is refused.
+  const JARVIS_TOOLS = loadRole("jarvis").tools.allow.filter((name) => name !== "reachy_say");
 
   type Built = {
     getActiveToolNames(): string[];
