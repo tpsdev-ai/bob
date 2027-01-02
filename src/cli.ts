@@ -19,6 +19,7 @@ import {
   buildIdentityLine,
   DEFAULT_FLAIR_URL,
   defaultHostRoot,
+  defaultPositionAgentsRoot,
   describeProvisioning,
   down,
   formatReport,
@@ -942,7 +943,7 @@ async function main(): Promise<number> {
           }
           const diff = positionDiff({
             name,
-            agentsRoot: stringFlag(args.flags, "agents-root") ?? `${process.env.HOME}/agents`,
+            agentsRoot: stringFlag(args.flags, "agents-root") ?? defaultPositionAgentsRoot(),
           });
           console.log(formatPositionDiff(name, diff));
           return diff.empty ? 0 : 3;
@@ -960,7 +961,7 @@ async function main(): Promise<number> {
           const result = adoptAgent({
             name,
             positionName: as,
-            agentsRoot: stringFlag(args.flags, "agents-root") ?? `${process.env.HOME}/agents`,
+            agentsRoot: stringFlag(args.flags, "agents-root") ?? defaultPositionAgentsRoot(),
           });
           console.log(`[bob position adopt] ${name} bound to position "${as}"`);
           console.log(`  ratified role:   ${result.grant.role}`);
