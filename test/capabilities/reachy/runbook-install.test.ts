@@ -67,7 +67,6 @@ const pinLine = (path: string, bytes: string) =>
 const PORTAUDIO_LINE = pinLine(PORTAUDIO, PORTAUDIO_BYTES);
 const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
 const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
-const DARWIN = process.platform === "darwin";
 const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip's mark
 
 // A `sudo` stand-in. It drops the ownership flags and the root chown. With
@@ -93,7 +92,6 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || exit 0
 if [ "$1" = chown ]; then exit 0; fi
-if [ "$1 \${2:-}" = "${DARWIN ? "" : "mv -fh"}" ]; then shift 2; set -- mv -fT "$@"; fi  # GNU's
 if [ "$1" = cp ]; then
   if [ "\${SHIM_FAIL_VOICE:-0}" = 1 ]; then exit 1; fi
   exec "$@"
@@ -311,8 +309,9 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       `mkdir "$INSTALL/other"; ln -s other ${at}`,
     ]) {
       const filled = `umask 077; mkdir "$INSTALL"; ${before}\n${block.replace("<the uid>", uid)}`;
-      const { install, output } = run({}, {}, { block: filled });
+      const { install, output, status } = run({}, {}, { block: filled });
       const record = join(install, "microphone.record");
+      expect(status, output).toBe(0);
       expect(existsSync(record), output).toBe(true);
       expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
       const now = lstatSync(record);
@@ -321,6 +320,19 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       if (before.startsWith("mkdir")) expect(readdirSync(other)).toEqual([]);
       else if (before) expect(readFileSync(other, "utf8")).toBe("old\n");
       expect(readdirSync(install).length).toBe(before ? 2 : 1);
+    }
+  });
+
+  it("with a folder in the record's place, or in its new file's, the block fails, says so and puts nothing into the folder", () => {
+    const text = readFileSync(RUNBOOK, "utf8");
+    const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
+    for (const name of ["microphone.record", "microphone.record.new"]) {
+      const filled = `mkdir -p "$INSTALL/${name}"\n${block.replace("<the uid>", "a uid")}`;
+      const { install, output, status } = run({}, {}, { block: filled });
+      expect(status, name).not.toBe(0);
+      expect(output).toContain("reachy-voice: the record was not written.");
+      expect(readdirSync(join(install, name)), name).toEqual([]);
+      if (name.endsWith(".new")) expect(readdirSync(install)).toEqual([name]);
     }
   });
 });
@@ -958,7 +970,8 @@ describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => 
 // launch.py fails for the arguments in the file `fails`. Its --check refuses with
 // the text in `refusal` until the log has as many bootstrap calls as that text
 // names jobs, and at least one; a bootstrap that failed is in the log too. After
-// that it refuses with the text in `last`, if there is one. The stand-in launchctl
+// that, or from the start when `refusal` is empty, it refuses with the text in
+// `last`, if there is one. The stand-in launchctl
 // fails for a call with the text in `broken`.
 describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
   const LAUNCH = `
@@ -970,7 +983,7 @@ if given == "--check":
         calls.write("--check\\n")
         calls.seek(0)
         refusal = open(at + "refusal").read()
-        if calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
+        if refusal and calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
             sys.exit(refusal)
     last = open(at + "last").read()
     if last:
@@ -1104,6 +1117,13 @@ else:
       ...plists.map((plist) => `bootstrap gui/4242 ${plist}`),
       "--check",
     ]);
+  });
+
+  it("loads nothing when --check is green already, and prints what it says", () => {
+    const { sh, calls } = step5({ refusal: "" });
+    const r = sh(one(BOOTSTRAP));
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, "green\n", ""]);
+    expect(calls()).toEqual(["--check"]);
   });
 
   it("loads nothing when --check refuses with another code, and prints the refusal", () => {

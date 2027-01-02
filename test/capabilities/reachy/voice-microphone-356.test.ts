@@ -249,7 +249,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     },
   );
 
-  it.concurrent("the permission: refused, nothing opens; not decided, it opens and the code holds until sound comes; granted or unreadable, it opens as inconclusive", async () => {
+  it.concurrent("the permission refused, not decided, granted and unreadable, one after the other, before sound and after it: the code, and whether an input starts", async () => {
     const sc = await room("plug()");
     const b = await client(sc);
     await b.take(1);
@@ -264,6 +264,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await withStatus("put(permission=1)")).toEqual([ASKED, 0]);
     expect(await withStatus("put(permission=2)")).toEqual([ASKED, 0]);
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
+    // The consent alone does not change the code: sound or another opening does.
+    await sc.run("put(permission=3)");
+    await b.send("state");
+    expect(await b.take(1)).toEqual([ASKED]);
     expect(await withStatus("put(permission=3)")).toEqual([SILENT, 1]);
     expect(await withStatus("put(permission=2, has_class=0)")).toEqual([SILENT, 1]);
     const library = "microphone_py.LIBRARIES";
@@ -274,7 +278,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     ).toEqual([ASKED, 1]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
-    // No answer any more counts after sound too; then sound shows again that it works.
+    // A decision that is open again counts after sound too; then sound shows again that it works.
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
@@ -285,7 +289,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await b.take(4)).toEqual(["playing", "started", "ended", ASKED]);
     expect(await calls(sc)).toEqual(CLOSED);
     expect(await withStatus("put(permission=3)")).toEqual(["listening", 1]);
-    // After an opening without an answer it does not.
+    // After an opening before the decision it does not.
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
     expect(await withStatus("put(permission=3)")).toEqual([SILENT, 1]);
     // A refusal stays the code beside a mute that cannot be read.
@@ -350,6 +354,8 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
   const again = {
     mute: "audio.set_mute(7, 1) or audio.set_mute(7, 0)",
     life: "audio.set_alive(7, 0) or audio.set_alive(7, 1)",
+    rate: "audio.set_rate(7, 44100) or audio.set_rate(7, 48000)",
+    streams: "audio.set_streams(7, 0) or audio.set_streams(7, 1)",
   };
   it.concurrent.each([
     ["the mute goes on and off", again.mute],
@@ -413,19 +419,50 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(b.seen).toEqual([]);
   });
 
-  const LOST = [
-    ["the mute goes on and off", again.mute, ["listening"]],
-    ["the device goes", "audio.unplug(7)", [MISSING]],
-    ["its rate changes", "audio.set_rate(7, 44100)", [MISSING]],
-    ["its input streams go", "audio.set_streams(7, 0)", [MISSING]],
-  ] as const;
+  // What comes, the lines for bob, and what is done to the input.
+  const REOPENED = [...CLOSED, ...OPENED];
+  const LOST: [string, string, string[], string[]][] = [
+    ["the mute goes on and off", again.mute, [], REOPENED],
+    ["the device goes", "audio.unplug(7)", [MISSING], CLOSED],
+    ["its rate changes", "audio.set_rate(7, 44100)", [MISSING], CLOSED],
+    ["its input streams go", "audio.set_streams(7, 0)", [MISSING], CLOSED],
+  ];
   const HARMLESS = ["another device comes", "plug(9, 'another')"] as const;
+  const BACK = [
+    HARMLESS,
+    ["its rate goes to 44100 and back", again.rate],
+    ["its input streams go and come back", again.streams],
+  ] as const;
+
+  it.concurrent("a device that tells of its rate and streams at each start of its input: one start, and it listens", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    await calls(sc);
+    await waiting(
+      sc,
+      SYSTEM,
+      "AudioQueueStart",
+      `[works(*args), ${again.rate}, ${again.streams}][0]`,
+    );
+    await b.configure(2);
+    expect(await b.take(1)).toEqual([SILENT]);
+    await settled(sc);
+    expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
+    await sc.run("say_aloud()");
+    expect(await b.take(2)).toEqual(["listening", TEXT]);
+  });
 
   it.concurrent.each([
-    ...LOST.map(([what, notice, lines]) => [what, notice, "does not go out", lines] as const),
-    [...HARMLESS, "goes out", ["text: from before"]] as const,
-  ])("when %s (%s) while a text is being decoded, that text %s", async (...given) => {
-    const [, notice, goes, lines] = given;
+    ...LOST,
+    ...BACK.map(([what, notice]): (typeof LOST)[number] => [
+      what,
+      notice,
+      ["text: from before"],
+      [],
+    ]),
+  ])("when %s (%s) while a text is being decoded: bob's lines, and the input", async (...given) => {
+    const [, notice, lines, input] = given;
     const sc = await room("plug()", { manner: { answer: "from before" } });
     const b = await client(sc);
     await b.take(1);
@@ -438,10 +475,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     await sc.run(notice);
     await sc.run("pause.over.set()");
     await settled(sc);
-    // The mute is off again: nothing changed for bob.
-    expect(b.seen).toEqual(notice === again.mute ? [] : [...lines]);
-    const closed = notice === again.mute ? [...CLOSED, ...OPENED] : CLOSED;
-    expect(await calls(sc)).toEqual(goes === "goes out" ? [] : closed);
+    expect([b.seen, await calls(sc)]).toEqual([lines, input]);
     expect(await sc.run("dirty()")).toBe(0);
   });
 
@@ -451,10 +485,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       ["program", "it._hearing", "step", "waiting()", []] as const,
     ].flatMap(([at, object, method, when, sent]) => [
       ...LOST.map(([what, notice]) => [what, at, notice, object, method, when, sent] as const),
-      [HARMLESS[0], at, HARMLESS[1], object, method, when, [6400]] as const,
+      ...BACK.map(([what, notice]) => [what, at, notice, object, method, when, [6400]] as const),
     ]),
   )(
-    "when %s while the loop is at the %s, sound from before goes to the program only if the device is as before",
+    "when %s while the loop is at the %s: what the program gets of the sound from before",
     async (...given) => {
       const [, , notice, object, method, when, sent] = given;
       const sc = await room("plug()");
@@ -468,7 +502,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       await settled(sc);
       await until(() => sc.stt.got.every((u) => u.whole || u.over), "the end");
       expect(sc.stt.got.map((u) => u.sound.length)).toEqual([...sent]);
-      if (notice === HARMLESS[1]) expect(await b.take(2)).toEqual(["listening", TEXT]);
+      if (sent.at(0)) expect(await b.take(2)).toEqual(["listening", TEXT]);
       expect(await sc.run("dirty()")).toBe(0);
     },
   );
@@ -597,7 +631,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await calls(sc)).toEqual([]);
   });
 
-  it.concurrent("while a change comes after each reading and before the commands, a state request is answered within one more round; a change that comes before it, in its round, counts for the answer", async () => {
+  it.concurrent("a state request while a change comes after each reading and before the commands: its answer comes within one more round; one right after a mute, in a round without a reading: its answer has the mute", async () => {
     const sc = await room("plug()");
     const b = await client(sc);
     await b.take(1);
@@ -632,17 +666,84 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     const b = await client(sc);
     await b.take(1);
     await calls(sc);
-    await sc.run("gate.shut()");
+    await sc.run("gate.shut() or put(permission=0)"); // whose code is the opening's
     const once = `noted or noted.append(${BROKEN})`;
     await waiting(sc, "it", "_serve", `[${once}, works(*args)][1]`);
     await b.configure(2);
     await until(() => sc.run(COMMAND), "the configure");
     await settled(sc);
-    expect([b.seen.splice(0), await calls(sc)]).toEqual([[SILENT], [...CLOSED, ...OPENED]]);
+    expect([b.seen.splice(0), await calls(sc)]).toEqual([[ASKED], [...CLOSED, ...OPENED]]);
     expect(await reasons(sc)).toEqual(["AudioQueueEnqueueBuffer:-1"]);
     await sc.run("say_aloud()");
     expect(await b.take(2)).toEqual(["listening", TEXT]);
   });
+
+  /** The first disposal from now on fails, and those after it do not. */
+  const disposalFails = async (sc: Started) => {
+    await sc.run("globals().update(closed=[])");
+    const fails = "put(fails='' if closed[1:] else 'AudioQueueDispose')";
+    const does = `[works(*args), closed.append(1), ${fails}][0]`;
+    await waiting(sc, SYSTEM, "AudioQueueStop", does);
+  };
+  const resetFails = (sc: Started) => sc.run("setattr(it._hearing._ears._wake, 'reset', None)");
+  const NO_EARS = "error VOICE_MODEL_UNAVAILABLE";
+  it.concurrent.each([
+    ["the mute went on and off", "the disposal", again.mute, disposalFails, MISSING],
+    ["the mute went on and off", "the ears' reset", again.mute, resetFails, NO_EARS],
+    ["a buffer did not go back", "the disposal", BROKEN, disposalFails, MISSING],
+    ["a buffer did not go back", "the ears' reset", BROKEN, resetFails, NO_EARS],
+  ] as [string, string, string, (sc: Started) => Promise<unknown>, string][])(
+    "%s right before the loop reads a configure, and %s fails in the closing for it: the code, no new sound for the program, and the next configure opens the input",
+    async (_, __, notice, fails, line) => {
+      const sc = await room("plug()");
+      const b = await client(sc);
+      await b.take(1);
+      await sc.run("gate.shut()");
+      await fails(sc);
+      const once = `noted or noted.append(${notice})`;
+      await waiting(sc, "it", "_serve", `[${once}, works(*args)][1]`);
+      await b.configure(2);
+      await until(() => sc.run(COMMAND), "the configure");
+      await settled(sc);
+      await sc.run("say_aloud()");
+      await settled(sc);
+      expect([b.seen.splice(0), sc.stt.got.length]).toEqual([[line], 0]);
+      expect(await sc.run("it._hearing.is_open()")).toBe(false);
+      await b.configure(3);
+      expect(await b.take(1)).toEqual([SILENT]);
+      await sc.run("say_aloud()");
+      expect(await b.take(2)).toEqual(["listening", TEXT]);
+    },
+  );
+
+  const SWITCHED = `open(sys.argv[-1], "w").write("another")`;
+  it.concurrent.each([
+    ["takes its place", "the disposal", "audio.unplug(7) or plug(8)", disposalFails],
+    ["takes its place", "the ears' reset", "audio.unplug(7) or plug(8)", resetFails],
+    ["is in the record at a configure", "the disposal", SWITCHED, disposalFails],
+    ["is in the record at a configure", "the ears' reset", SWITCHED, resetFails],
+  ] as [string, string, string, (sc: Started) => Promise<unknown>][])(
+    "another device %s, and %s fails for the old input: the other one opens, and the program gets only its sound",
+    async (_, __, change, fails) => {
+      // For the record both devices are there from the start: no notification, only the configure.
+      const sc = await room(change === SWITCHED ? 'plug() or plug(8, "another")' : "plug()");
+      const b = await client(sc);
+      await b.take(1);
+      await sc.run("gate.shut() or say_aloud(1.0, end=False)");
+      await fails(sc);
+      await sc.run(change);
+      if (change === SWITCHED) {
+        await b.configure(2);
+        await until(() => sc.run(COMMAND), "the configure");
+      }
+      await settled(sc);
+      // For bob nothing changed, but for the configure's own line.
+      expect(b.seen.splice(0)).toEqual(change === SWITCHED ? [SILENT] : []);
+      const sound = await sc.run("say_aloud()");
+      expect(await b.take(2)).toEqual(["listening", TEXT]);
+      expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([sound]);
+    },
+  );
 
   const REPLACED = "audio.unplug(7) or plug(8)";
   it.concurrent.each([
@@ -698,7 +799,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     }
   });
 
-  it.concurrent("a rate or streams that change: the input is closed, and with the right ones it opens again", async () => {
+  it.concurrent("a wrong rate or no streams, and then the right ones: the input is closed, and opens again", async () => {
     const sc = await room("plug()");
     const b = await client(sc);
     await b.take(1);
@@ -736,7 +837,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     }
   });
 
-  it.concurrent("when a buffer does not go back to the queue the input is closed until the next configure; when a stop is why, that is no fault", async () => {
+  it.concurrent("when a buffer does not go back to the queue the input is closed, another device that comes does not open it, and a configure does; when a stop is why, that is no fault", async () => {
     const sc = await room("plug()");
     const b = await client(sc);
     await b.take(1);
@@ -869,6 +970,17 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       const next = await client(sc);
       expect(await next.take(1), selector).toEqual([MISSING]);
       expect(await reasons(sc)).toEqual(Array(at + 1).fill("no-listener"));
+      // Plugged in again it stays closed when nobody could be told of it; a configure opens it.
+      if (selector === "dev#") {
+        await calls(sc);
+        await sc.run("put(refuses_listener=0) or audio.unplug(7) or plug()");
+        await settled(sc);
+        expect(next.seen).toEqual([]);
+        expect(await calls(sc)).toEqual([]);
+        await next.configure(2);
+        expect(await next.take(1)).toEqual([SILENT]);
+        expect(await calls(sc)).toEqual(OPENED);
+      }
       next.conn.destroy();
       await until(() => sc.log().split("disconnected").length === at + 3, "the end");
     }
@@ -936,7 +1048,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await calls(sc)).toEqual(OPENED);
   });
 
-  it("--list prints each device with an input and opens no stream; `usable` are those that pass its checks, and both readers take their UID from a record", () => {
+  it("--list with devices that pass its checks and some that do not, and one without an input: its lines, no stream, and both readers with a record of a UID from it", () => {
     const listed = spawnSync(
       "/usr/bin/python3",
       [
@@ -1078,11 +1190,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with the real Cor
     writeFileSync(record, "no such device\n");
     const seen = script(
       `
-changed, microphone.RECORD_OWNER = threading.Event(), os.getuid()
+told, changed, microphone.RECORD_OWNER = [], threading.Event(), os.getuid()
 input_ = microphone.Microphone(sys.argv[2])
 def look():
     try:
-        input_.look(lambda lost: changed.set())
+        input_.look(lambda lost: told.append(lost) or changed.set())
     except microphone.Refused as refused:
         return refused.reason
 system = [look(), input_._system][1]
@@ -1099,11 +1211,11 @@ steps += [changed.wait(10), len(system.devices()) - before]
 changed.clear()
 steps += [audio.AudioHardwareDestroyAggregateDevice(made), changed.wait(10), len(system.devices()) - before]
 input_.leave()
-print(json.dumps([look()] + steps))
+print(json.dumps([look()] + steps + [any(told)]))
 `,
       [record],
     );
-    expect(JSON.parse(seen)).toEqual(["no-device", 0, true, 1, 0, true, 0]);
+    expect(JSON.parse(seen)).toEqual(["no-device", 0, true, 1, 0, true, 0, false]);
   });
 
   it("--list ends with 0 and prints devices only", () => {

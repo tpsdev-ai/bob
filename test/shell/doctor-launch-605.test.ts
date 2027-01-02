@@ -74,7 +74,7 @@ describe("doctor: the check `launch config` (bob#605)", () => {
   };
   const adopt = () => adoptAgent({ name, positionName: "builder", ...roots });
 
-  // In a child process with a limit: a read of the pipe would wait for ever.
+  // In a child process with a limit: a read by path would wait for a writer.
   it.each(["folder", "named pipe"])(
     "fails with the launch's refusal when soul.md is a %s",
     (what) => {
@@ -101,6 +101,68 @@ console.log(JSON.stringify(checks.find((c) => c.name === "launch config")));
         status: "fail",
         detail: `bob: ${soulPath} is not a regular file. Put the agent's soul there as a text file, then run the command again.`,
       });
+    },
+    20_000,
+  );
+
+  const bobYamlRefusal = (path: string) =>
+    `bob: ${path} is not a regular file. Put the agent's bob.yaml there as a text file, then run the command again.`;
+
+  // In a child process with a limit: a read by path would wait for a writer.
+  it.each(["folder", "named pipe"])(
+    "refuses bob.yaml that is a %s, in a launch and in `bob doctor`",
+    (what) => {
+      const yamlPath = yaml;
+      rmSync(yamlPath, { force: true });
+      if (what === "folder") mkdirSync(yamlPath);
+      else expect(spawnSync("mkfifo", [yamlPath], { timeout: 10_000 }).status).toBe(0);
+      const probe = join(home, "doctor-probe-bob-yaml.ts");
+      const doctor = fileURLToPath(new URL("../../src/shell/doctor.ts", import.meta.url));
+      const run = fileURLToPath(new URL("../../src/shell/run.ts", import.meta.url));
+      writeFileSync(
+        probe,
+        `import { runDoctor } from ${JSON.stringify(doctor)};
+import { resolveRunConfig } from ${JSON.stringify(run)};
+let refusal = "none";
+try {
+  resolveRunConfig(${JSON.stringify({ name, ...roots })});
+} catch (err) {
+  refusal = err.message;
+}
+const { checks } = runDoctor(${JSON.stringify({ name, homeDir: home, ...roots })});
+const wanted = ["launch config", "provider.context_window", "tool allowlist", "subscription auth"];
+console.log(JSON.stringify({ refusal, checks: checks.filter((c) => wanted.includes(c.name)) }));
+`,
+      );
+      const run2 = spawnSync(process.execPath, [probe], {
+        encoding: "utf8",
+        timeout: 10_000,
+        killSignal: "SIGKILL",
+      });
+      expect([run2.status, run2.signal, run2.stderr]).toEqual([0, null, ""]);
+      const out = JSON.parse(run2.stdout);
+      expect(out.refusal).toBe(bobYamlRefusal(yamlPath));
+      expect(out.checks).toEqual([
+        { name: "tool allowlist", status: "skip", detail: `${yamlPath} unreadable` },
+        {
+          name: "provider.context_window",
+          status: "fail",
+          detail: `${yamlPath} unreadable (${bobYamlRefusal(yamlPath)}), so the context window cannot be checked`,
+          fix: `make ${yamlPath} a regular file this user can read, then re-run bob doctor`,
+        },
+        {
+          name: "launch config",
+          status: "fail",
+          detail: bobYamlRefusal(yamlPath),
+          fix: "correct what the message names, then re-run 'bob doctor coder-a'",
+        },
+        {
+          name: "subscription auth",
+          status: "fail",
+          detail: `cannot read ${yamlPath} (${bobYamlRefusal(yamlPath)})`,
+          fix: `restore or make readable ${yamlPath}, then re-run 'bob doctor coder-a'`,
+        },
+      ]);
     },
     20_000,
   );

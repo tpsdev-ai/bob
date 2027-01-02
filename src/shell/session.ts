@@ -94,8 +94,8 @@ import {
   installProvenanceGuard,
   isOperationOrItsGuard,
   type PrivateReason,
-  type ProvenanceBinding,
   ProvenanceTag,
+  provenanceBinding,
 } from "./provenance-guard.js";
 import {
   BOB_CAPABILITY_ENV_PREFIX,
@@ -1447,8 +1447,8 @@ export interface BobFactoryInput {
   // the factory's dispose-on-refusal catch without a process-global module mock.
   buildSession?: typeof createAgentSessionFromServices;
   // bob#356 V2a: provider-key custody SHARED with the other factories of one
-  // runtime. The persistent runtime builds each voice session through a new
-  // factory; the resident session's factory already read and
+  // runtime. The persistent runtime builds the session of each conversation and job
+  // through a new factory; the resident session's factory already read and
   // deleted a keyed row's variable, so those factories reuse the key this map
   // holds instead of reading the environment again. The map lives in the
   // runtime's factory closure, not in a config object or at module scope.
@@ -1665,7 +1665,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
   // the first invocation that reaches a keyed row reads its variable ONCE into
   // this closure, which outlives a single factory invocation; later invocations
   // reuse it without re-reading process.env. A caller that builds several
-  // factories for one runtime (the persistent runtime's voice sessions) passes
+  // factories for one runtime (the persistent runtime's conversations and jobs) passes
   // them one shared map (BobFactoryInput.custodyKeys).
   const custodyKeys = input.custodyKeys ?? new Map<string, string>();
   return async ({ sessionManager }) => {
@@ -1839,6 +1839,7 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         throw new Error("bob: run bob models <agent> to apply provider.base_url");
       }
     }
+    const binding = provenanceBinding(row, config.model, baseUrl, granted);
     if (row?.auth.kind === "none") {
       const effective = modelRuntime.getModel(config.provider, config.model);
       const endpoint = baseUrl ?? row.endpoint ?? effective?.baseUrl;
@@ -1852,7 +1853,19 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
         );
       }
       assertProviderEndpointAllowed(row, endpoint);
-      installBaseUrlTransport(modelRuntime, config.provider, endpoint, row.request, row.budget);
+      // bob#356: pi retries a request below the guard's verbs, so a private session's
+      // request is decided again before each fetch.
+      installBaseUrlTransport(
+        modelRuntime,
+        config.provider,
+        endpoint,
+        row.request,
+        row.budget,
+        undefined,
+        (model) => {
+          if (tag.isPrivate) assertPrivateModel(binding, model);
+        },
+      );
     }
     // A keyed row is bob's OWN provider (round 3): construct it in memory and
     // refuse any on-disk entry, so no `models.json`/`auth.json` field can
@@ -1935,19 +1948,6 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     // configured model does not resolve local is refused now, before any
     // provider request.
     if (guarded) {
-      const binding: ProvenanceBinding = {
-        rows:
-          row === undefined
-            ? []
-            : [
-                {
-                  runtime: row.runtime,
-                  auth: row.auth,
-                  endpoint: row.auth.kind === "none" ? (baseUrl ?? row.endpoint) : row.endpoint,
-                },
-              ],
-        ratified: granted?.lanModelPins ?? [],
-      };
       installProvenanceGuard(modelRuntime, { tag, binding });
       if (tag.isPrivate) {
         assertPrivateModel(binding, modelRuntime.getModel(config.provider, config.model));
@@ -2204,6 +2204,10 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
       caps: config.extensionSources.flatMap((s) => config.capabilityBySource?.[s] ?? []),
       tools: (result.session as unknown as AuditSession).getActiveToolNames(),
     });
+
+    // bob#356: the tag this session was guarded with, for a caller that prompts a private
+    // session only (turn-admission.ts). A session without a guard carries none.
+    if (guarded) Object.assign(result.session, { provenance: tag });
 
     return {
       ...result,

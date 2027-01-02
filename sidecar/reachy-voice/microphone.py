@@ -9,8 +9,8 @@ The device is accepted when it is the only one with that UID, is alive, is USB o
 built in, has an input stream and runs at 48000 Hz. Otherwise there is no
 microphone; no other device is taken instead.
 
-  microphone.py --list    one JSON line for each device with an input: name, uid,
-                          transport, rate, whether its mute can be read, and
+  microphone.py --list    one JSON line for each device that it can read and that has
+                          an input: name, uid, transport, rate, muteReadable, and
                           `usable`: whether it passes the checks above now, with a
                           uid that fits the record. It opens no stream.
 
@@ -154,7 +154,7 @@ class Refused(Exception):
 def read_record(path):
     """The UID in the record. The file is root's, its mode lets no other account write
     it, and it has one name and is no link. ACLs are not read here (the release check's
-    [P7] does). launch.py --check has its own reading: as root it loads no other file."""
+    [P7] does). launch.py --check has its own reading and does not import this file."""
     handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         found = os.fstat(handle)
@@ -360,6 +360,8 @@ class Microphone:
             self._watched.remove((device, which))
 
     def _change(self, _, count, addresses, *rest):
+        # The others count by what the reading finds: a device that tells of its rate or
+        # streams when its input starts would else be opened again and again.
         self._changed(any(addresses[at].selector in LOSSES for at in range(count)))
         return 0
 
@@ -427,8 +429,8 @@ class Microphone:
 
     def close(self):
         self._dispose()
-        if self._broken is not None:
-            raise Refused(f"AudioQueueEnqueueBuffer:{self._broken}")
+        broken, self._broken = self._broken, None
+        return None if broken is None else f"AudioQueueEnqueueBuffer:{broken}"
 
     def _dispose(self):
         # AudioQueue.h, of calls that succeed and that no callback makes: a stop waits

@@ -98,6 +98,7 @@ import { presenceIdentityProblem } from "./presence-identity.js";
 import { sharedNames } from "./private-answers.js";
 import { nextProvider, readProviderEpisode } from "./provider-episode.js";
 import { type ProviderRegistry, providerRecord } from "./provider-registry.js";
+import { readRegularFile } from "./regular-file.js";
 import { loadRole, type RoleTemplate } from "./role-loader.js";
 import {
   declaredProviderModel,
@@ -1056,7 +1057,7 @@ function providerRefusalCheck(
   const path = join(agentDir, "provider-refusal.json");
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    text = readRegularFile(path, `${path} is not a regular file`);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") {
       return { name, status: "ok", detail: "none recorded" };

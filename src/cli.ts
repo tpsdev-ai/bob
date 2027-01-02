@@ -787,6 +787,7 @@ async function main(): Promise<number> {
         try {
           return await runLogin({
             name,
+            registry: loadProviderRegistry(),
             ...(provider !== undefined ? { provider } : {}),
             ...(agentsRoot !== undefined ? { agentsRoot } : {}),
           });
@@ -813,6 +814,7 @@ async function main(): Promise<number> {
         try {
           return await runLogout({
             name,
+            registry: loadProviderRegistry(),
             ...(agentsRoot !== undefined ? { agentsRoot } : {}),
           });
         } catch (err) {

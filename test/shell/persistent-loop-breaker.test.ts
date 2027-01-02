@@ -113,6 +113,36 @@ describe("persistent turn path — the loop breaker", () => {
     await handleFull.shutdown();
   }, 15_000);
 
+  it("logs the repeated call; for a private session without the arguments, and without a name that is none of its tools", async () => {
+    scaffold(root, "pulse");
+    const whole = 'edit {"path":"f.ts","oldText":"a"};';
+    const hidden = "(a name that is no tool of this private session)";
+    for (const [reasons, tools, name, shown] of [
+      [undefined, [], "edit", whole],
+      [[], [], "edit", whole],
+      [["google-read"], ["edit"], "edit", "edit (arguments not shown: private session);"],
+      [["google-read"], ["read"], hidden, `${hidden} (arguments not shown: private session);`],
+      [["google-read"], undefined, hidden, `${hidden} (arguments not shown: private session);`],
+    ] as const) {
+      const { session } = loopSession([editCall, editCall, editCall, editCall]);
+      if (reasons !== undefined) Object.assign(session, { provenance: { reasons } });
+      if (tools !== undefined) Object.assign(session, { getActiveToolNames: () => tools });
+      const logs: string[] = [];
+      const handle = await startPersistent({
+        name: "pulse",
+        agentsRoot: root,
+        sessionFactory: async () => session,
+        log: (line) => logs.push(line),
+      });
+      const error = await handle.admitTurn({ kind: "cron", job: "b" }, "hi").catch((err) => err);
+      expect(error).toBeInstanceOf(ToolLoopError);
+      expect(error.toolName).toBe(name);
+      expect(error.message).toBe(`the tool call ${name} repeated 4 times in a row`);
+      expect(logs.find((line) => line.includes("LOOP BREAKER"))).toContain(`: ${shown}`);
+      await handle.shutdown();
+    }
+  }, 15_000);
+
   it("does not fire one short of the limit", async () => {
     scaffold(root, "pulse");
     const fake = loopSession([editCall, editCall, editCall]);

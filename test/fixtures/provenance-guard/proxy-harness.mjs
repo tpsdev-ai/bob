@@ -72,6 +72,7 @@ async function verbs() {
     tag,
     binding: {
       rows: [{ runtime: "local-a", auth: { kind: "none" }, endpoint: ENDPOINT }],
+      model: "m",
       ratified: [],
     },
   });

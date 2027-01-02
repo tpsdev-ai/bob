@@ -1,12 +1,13 @@
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isAlias, isMap, isSeq, type Node, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, type Node, parseDocument } from "yaml";
 import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRegistry,
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
+import { readRegularFile } from "./regular-file.js";
 import { MAX_TIMER_MS, type RunLimitsBlock } from "./run-bounds.js";
 import {
   ModelBudgetError,
@@ -18,7 +19,10 @@ import {
 /** The text of the `bob.yaml` at `path` as a launch reads it: without an indentation, in
  *  spaces, that the whole file has in common. */
 export function readBobYamlText(path: string): string {
-  const text = readFileSync(path, "utf8");
+  const text = readRegularFile(
+    path,
+    `bob: ${path} is not a regular file. Put the agent's bob.yaml there as a text file, then run the command again.`,
+  );
   const lines = text.split(/\r?\n/);
   // The lines that are not blank and no comment: only spaces and tabs may stand before its "#",
   // and a byte order mark at the start of the file.
@@ -263,8 +267,9 @@ export function readProviderField(yamlText: string, key: string): string | undef
   return text === "" ? undefined : text.replace(/^["']|["']$/g, "");
 }
 
-// One `provider.fallbacks` entry: the provider to run and the pair that
-// describes it. `baseUrl` is that entry's own address, when it declares one.
+// One `provider.fallbacks` entry, or `voice.provider` (bob#356): the provider to run
+// and the pair that describes it. `baseUrl` is that entry's own address, when it
+// declares one.
 export interface ProviderFallbackEntry {
   name: string;
   model: string;
@@ -369,6 +374,57 @@ function refuseAmbiguousYaml(node: Node | null, blockKey: string): void {
   }
 }
 
+// The checks of one provider entry: of `provider.fallbacks`, and `voice.provider`
+// (bob#356). `words` names the entry and its provider in two refusals. `claim` can refuse
+// the runtime id.
+export function readProviderEntry(
+  item: unknown,
+  registry: ProviderRegistry,
+  refuse: (detail: string) => never,
+  words: { entry: string; provider: string },
+  claim?: (name: string, runtime: string) => void,
+): ProviderFallbackEntry {
+  if (item === null || typeof item !== "object" || Array.isArray(item)) {
+    return refuse(`${words.entry}must be a mapping with name, model and context_window.`);
+  }
+  const entry = item as Record<string, unknown>;
+  for (const k of Object.keys(entry)) {
+    if (!(FALLBACK_KEYS as readonly string[]).includes(k)) {
+      return refuse(`unknown key "${k}" — supported keys are ${FALLBACK_KEYS.join(", ")}.`);
+    }
+  }
+  const name = typeof entry.name === "string" ? entry.name.trim() : "";
+  const model = typeof entry.model === "string" ? entry.model.trim() : "";
+  if (name === "") return refuse(`needs a "name" (${words.provider}).`);
+  if (model === "") return refuse(`needs a "model" (the model id to run on ${name}).`);
+  if (entry.context_window === undefined) {
+    return refuse(`needs a "context_window" (the tokens ${name}/${model} may hold).`);
+  }
+  const contextWindow = positiveTokens(entry.context_window);
+  if (contextWindow === undefined) {
+    return refuse(
+      `"context_window" must be a positive whole number of tokens (for example 262144).`,
+    );
+  }
+  let runtime: string;
+  try {
+    runtime = resolveRuntimeProviderName(name, registry);
+  } catch (error) {
+    return refuse((error as Error).message);
+  }
+  claim?.(name, runtime);
+  let baseUrl: string | undefined;
+  if (entry.base_url !== undefined) {
+    if (typeof entry.base_url !== "string" || entry.base_url.trim() === "") {
+      return refuse(`"base_url" must be an http/https URL string.`);
+    }
+    const refusal = providerBaseUrlRefusal(name, entry.base_url, registry);
+    if (refusal !== undefined) return refuse(refusal);
+    baseUrl = new URL(entry.base_url).href;
+  }
+  return { name, model, contextWindow, ...(baseUrl !== undefined ? { baseUrl } : {}) };
+}
+
 // bob#579 slice 3 — `provider.fallbacks`: the reader's checks only, because
 // they need no environment. A refusal names an entry by its position; its line
 // number is the line of `fallbacks:`. An entry cannot repeat the primary's
@@ -400,60 +456,27 @@ function readProviderFallbacks(
       // An unsupported primary name is refused by the callers that read it.
     }
   }
-  return value.map((item, index) => {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) {
-      return refuse(index, `each entry must be a mapping with name, model and context_window.`);
-    }
-    const entry = item as Record<string, unknown>;
-    for (const k of Object.keys(entry)) {
-      if (!(FALLBACK_KEYS as readonly string[]).includes(k)) {
-        return refuse(
-          index,
-          `unknown key "${k}" — supported keys are ${FALLBACK_KEYS.join(", ")}.`,
-        );
-      }
-    }
-    const name = typeof entry.name === "string" ? entry.name.trim() : "";
-    const model = typeof entry.model === "string" ? entry.model.trim() : "";
-    if (name === "") return refuse(index, `needs a "name" (the provider to fall back to).`);
-    if (model === "") return refuse(index, `needs a "model" (the model id to run on ${name}).`);
-    if (entry.context_window === undefined) {
-      return refuse(index, `needs a "context_window" (the tokens ${name}/${model} may hold).`);
-    }
-    const contextWindow = positiveTokens(entry.context_window);
-    if (contextWindow === undefined) {
-      return refuse(
-        index,
-        `"context_window" must be a positive whole number of tokens (for example 262144).`,
-      );
-    }
-    let runtime: string;
-    try {
-      runtime = resolveRuntimeProviderName(name, registry);
-    } catch (error) {
-      return refuse(index, (error as Error).message);
-    }
-    const runtimeOwner = runtimes.get(runtime);
-    if (runtimeOwner !== undefined) {
-      return refuse(
-        index,
-        runtimeOwner === name
-          ? `lists ${name} twice — each provider may appear once.`
-          : `${name} and ${runtimeOwner} both resolve to pi's "${runtime}" provider — each runtime id may appear once.`,
-      );
-    }
-    runtimes.set(runtime, name);
-    let baseUrl: string | undefined;
-    if (entry.base_url !== undefined) {
-      if (typeof entry.base_url !== "string" || entry.base_url.trim() === "") {
-        return refuse(index, `"base_url" must be an http/https URL string.`);
-      }
-      const refusal = providerBaseUrlRefusal(name, entry.base_url, registry);
-      if (refusal !== undefined) return refuse(index, refusal);
-      baseUrl = new URL(entry.base_url).href;
-    }
-    return { name, model, contextWindow, ...(baseUrl !== undefined ? { baseUrl } : {}) };
-  });
+  const words = { entry: "each entry ", provider: "the provider to fall back to" };
+  return value.map((item, index) =>
+    readProviderEntry(
+      item,
+      registry,
+      (detail) => refuse(index, detail),
+      words,
+      (name, runtime) => {
+        const runtimeOwner = runtimes.get(runtime);
+        if (runtimeOwner !== undefined) {
+          refuse(
+            index,
+            runtimeOwner === name
+              ? `lists ${name} twice — each provider may appear once.`
+              : `${name} and ${runtimeOwner} both resolve to pi's "${runtime}" provider — each runtime id may appear once.`,
+          );
+        }
+        runtimes.set(runtime, name);
+      },
+    ),
+  );
 }
 
 function tokensFor(yamlText: string, key: string, value: unknown): number {
@@ -473,7 +496,8 @@ export function readProviderLimits(
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): ProviderLimitsBlock {
   const raw = parseBobYamlBlock(yamlText, "provider") as Record<string, unknown> | undefined;
-  const out: ProviderLimitsBlock = { models: {} };
+  // No prototype, so that each id is a key of its own, `__proto__` too.
+  const out: ProviderLimitsBlock = { models: Object.create(null) };
   if (raw === undefined || raw === null) return out;
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new BobYamlError(
@@ -965,26 +989,39 @@ export function lineOf(yamlText: string, pattern: RegExp): number {
   return 1;
 }
 
-// 1-based line of a sub-key inside a top-level block, falling back to the
-// block's own line.
-function lineOfKey(yamlText: string, blockKey: string, subKey: string): number {
-  const lines = yamlText.split(/\r?\n/);
-  let inBlock = false;
-  let blockLine = 1;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (/^[A-Za-z0-9_-]+\s*:/.test(line)) {
-      inBlock = new RegExp(`^${blockKey}\\s*:`).test(line);
-      if (inBlock) blockLine = i + 1;
-      continue;
-    }
-    if (!inBlock) continue;
-    const t = line.trim();
-    if (t === "" || t.startsWith("#")) continue;
-    const m = t.match(/^([A-Za-z0-9_-]+)\s*:/);
-    if (m && m[1] === subKey) return i + 1;
-  }
-  return blockLine;
+/** A top-level key as YAML reads the file, so also one in quotes: its line, and whether it is
+ *  written without quotes at the start of that line. */
+export function topLevelKey(
+  yamlText: string,
+  name: string,
+): { line: number; plain: boolean } | undefined {
+  const lineCounter = new LineCounter();
+  const { contents } = parseDocument(yamlText.replace(/^\uFEFF/, ""), { lineCounter });
+  const keys: unknown[] = isMap(contents) ? contents.items.map(({ key }) => key) : [];
+  const key = keys.filter((k) => isScalar(k)).find(({ value }) => String(value) === name);
+  if (!key?.range) return undefined;
+  const { line, col } = lineCounter.linePos(key.range[0]);
+  return { line, plain: key.type === "PLAIN" && col === 1 };
+}
+
+/** Whether a top-level block has nothing after its colon: no keys, and no `null` or `~` either. */
+export function isEmptyBlock(yamlText: string, blockKey: string): boolean {
+  const value = parseDocument(yamlText).get(blockKey, true);
+  return isScalar(value) && value.value === null && value.source === "";
+}
+
+// 1-based line of a direct sub-key of a top-level block, as YAML reads the file:
+// falling back to the block's own line.
+export function lineOfKey(yamlText: string, blockKey: string, subKey: string): number {
+  const lineCounter = new LineCounter();
+  const { contents } = parseDocument(yamlText, { lineCounter });
+  const pairIn = (map: unknown, name: string) =>
+    isMap(map)
+      ? map.items.find(({ key }) => isScalar(key) && String(key.value) === name)
+      : undefined;
+  const block = pairIn(contents, blockKey);
+  const key = (pairIn(block?.value, subKey) ?? block)?.key as Node | undefined;
+  return key?.range ? lineCounter.linePos(key.range[0]).line : 1;
 }
 
 // A shape `readBlock` deliberately does not support. Thrown rather than guessed

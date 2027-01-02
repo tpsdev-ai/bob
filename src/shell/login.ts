@@ -30,6 +30,7 @@ import { AGENT_NAME } from "./agent-name.js";
 import { PROVIDER_LOGIN_STORE } from "./confined-read.js";
 import { parsePiConfigValueReference } from "./pi-config-value.js";
 import { agentDirFor } from "./position-runtime.js";
+import type { ProviderRegistry } from "./provider-registry.js";
 import { resolveRunConfig } from "./run.js";
 import { sessionFolder } from "./session-folder.js";
 
@@ -77,6 +78,8 @@ const PASSED_ENV = [
 export interface LoginDeps {
   agentsRoot?: string;
   homeDir?: string;
+  // The operator's provider registry, as the agent's start reads it. Default: the built-in rows.
+  registry?: ProviderRegistry;
   // The pi executable. Defaults to the package-path one (resolvePiBin).
   piBin?: string;
   // Test seams for the terminal check. Default: process.stdin / process.stdout.
@@ -375,6 +378,7 @@ function resolveAgent(
   name: string,
   agentsRoot: string,
   verb: string,
+  registry: ProviderRegistry | undefined,
 ): { agentDir: string; piAgentDir: string; provider: string } {
   if (!AGENT_NAME.test(name)) {
     throw new Error(`bob ${verb}: invalid agent name ${JSON.stringify(name)}`);
@@ -384,7 +388,11 @@ function resolveAgent(
       `bob ${verb}: no agent "${name}" under ${agentsRoot} — run 'bob onboard ${name}' first.`,
     );
   }
-  const { agentDir, provider, config } = resolveRunConfig({ name, agentsRoot });
+  const { agentDir, provider, config } = resolveRunConfig({
+    name,
+    agentsRoot,
+    ...(registry !== undefined ? { registry } : {}),
+  });
   return { agentDir, piAgentDir: config.piAgentDir, provider };
 }
 
@@ -448,7 +456,7 @@ export async function runLogin(
     agentDir,
     piAgentDir,
     provider: yamlProvider,
-  } = resolveAgent(opts.name, agentsRoot, "login");
+  } = resolveAgent(opts.name, agentsRoot, "login", opts.registry);
   requireInteractive("login", opts);
 
   // The credential this run targets: the named provider, or bob.yaml's own.
@@ -528,7 +536,7 @@ export async function runLogout(opts: { name: string } & LoginDeps): Promise<num
   const agentsRoot = opts.agentsRoot ?? join(opts.homeDir ?? homedir(), "agents");
   const out = opts.out ?? ((line: string) => console.log(line));
   const err = opts.err ?? ((line: string) => console.error(line));
-  const { agentDir, piAgentDir } = resolveAgent(opts.name, agentsRoot, "logout");
+  const { agentDir, piAgentDir } = resolveAgent(opts.name, agentsRoot, "logout", opts.registry);
   requireInteractive("logout", opts);
 
   const before = storedCredentialProviders(piAgentDir);

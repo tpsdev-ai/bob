@@ -28,6 +28,7 @@ import {
   DEFAULT_TOOL_LOOP_LIMIT,
   LOOP_ABORT_GRACE_MS,
   loopBreakMessage,
+  shownToolName,
   ToolLoopDetector,
   ToolLoopError,
 } from "./tool-loop.js";
@@ -165,7 +166,8 @@ export function createTurnAdmission(
     // call, not the resident one. The runtime that supplies it decides what
     // that session carries (persistent.ts: no Flair bootstrap, no prior-round
     // memory, reachy_say as its one tool). Absent: a voice turn is refused (fail closed) —
-    // no voice prompt can fall back to the resident session.
+    // no voice prompt can fall back to the resident session. bob#356: a session that does
+    // not carry the private tag of a voice transcript is closed and not prompted.
     voiceSession?: () => Promise<RunSession>;
     // bob#234: create a NEW session on the listed provider `index` (0: the primary), one
     // per call: for the conversation of a Discord turn, or for one run of a scheduled job.
@@ -270,14 +272,17 @@ export function createTurnAdmission(
         const { toolName, args } = event as unknown as { toolName: string; args: unknown };
         // bob#579 slice 4: a turn that already started a tool must not run its
         // text again on another provider, so the names are kept per turn.
-        if (!turn.toolsStarted.includes(toolName)) turn.toolsStarted.push(toolName);
+        const shown = shownToolName(toolName, source);
+        if (!turn.toolsStarted.includes(shown)) turn.toolsStarted.push(shown);
         const observation = turn.detector.observe(toolName, args);
         if (observation.fire && turn.abort) {
           const abort = turn.abort;
           turn.abort = undefined;
           turn.loopBroken = true;
-          log(loopBreakMessage(agentName, toolName, args, observation.count));
-          abort(new ToolLoopError(toolName, observation.count));
+          // A voice session is private too: no other one is prompted for a voice turn.
+          const isPrivate = (source.provenance?.reasons.length ?? 0) > 0;
+          log(loopBreakMessage(agentName, shown, args, observation.count, isPrivate));
+          abort(new ToolLoopError(shown, observation.count));
           // Ask the session to stop. The binding does not depend on the
           // answer: admitTurn releases it when the prompt settles.
           requestStop(turn.target, log);
@@ -400,6 +405,12 @@ export function createTurnAdmission(
             );
           const fresh = await opts.voiceSession();
           voiceTarget = fresh;
+          if (fresh.provenance?.reasons.includes("voice-transcript") !== true) {
+            discardVoice();
+            throw new Error(
+              "bob: the voice session is not tagged private for voice-transcript; refusing to prompt it",
+            );
+          }
           unsubscribeVoice = beforePrompt(() => fresh.subscribe((event) => observe(event, fresh)));
         } else {
           if (opts.ownSession === undefined)
@@ -602,8 +613,8 @@ export function createTurnAdmission(
             cls === "limit" || cls === "payment" || cls === "down";
           // bob#579 slice 4: a voice turn runs once, on its own fresh session
           // (README and the issue: voice never switches). It asks neither
-          // `choose()` nor a session tree, and its refusal or answer is
-          // reported as provider 0.
+          // `choose()` nor a session tree. bob#356: that session has a provider of its
+          // own, so its refusal or answer says nothing about the listed ones.
           if (service === undefined || isVoice) {
             const only = voiceTarget ?? (await openSession(0));
             if (approved.kind === "discord") await posts.tell(only, approved.channelId);
@@ -611,13 +622,12 @@ export function createTurnAdmission(
             if (closed) throw stopped();
             const outcome = await runAttempt(only);
             if (outcome.kind === "answer") {
-              answered(0);
+              if (!isVoice) answered(0);
               return turn.messages;
             }
             if (outcome.kind === "refused") {
               log(providerRefusalLogLine(outcome.refusal));
-              if (service !== undefined) call(() => service.turnRefused(0, outcome.refusal));
-              else call(() => opts.onProviderRefused?.(outcome.refusal));
+              if (!isVoice) call(() => opts.onProviderRefused?.(outcome.refusal));
               throw outcome.refusal;
             }
             return turn.messages;

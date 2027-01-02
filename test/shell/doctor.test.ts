@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -10,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readPrivateAnswers } from "../../src/shell/bob-yaml.js";
 import { formatReport, runDoctor } from "../../src/shell/doctor.js";
 import { Secret } from "../../src/shell/google-broker/keychain.js";
@@ -1607,6 +1609,45 @@ describe("runDoctor — provider refusal (#579 slice 4)", () => {
     expect(out).not.toContain("secret");
     expect(out).not.toContain("\u0001");
   });
+
+  // In a child process with a limit: a read by path would wait for a writer.
+  it.each(["folder", "named pipe"])(
+    "warns on a provider-refusal.json that is a %s, and ends",
+    (what) => {
+      const { agentDir } = makeHealthyAgent({ home, name: "testbot" });
+      const path = join(agentDir, "provider-refusal.json");
+      if (what === "folder") mkdirSync(path);
+      else expect(spawnSync("mkfifo", [path], { timeout: 10_000 }).status).toBe(0);
+      const opts = {
+        name: "testbot",
+        agentsRoot: join(home, "agents"),
+        flairKeysDir: join(home, ".flair", "keys"),
+        homeDir: home,
+      };
+      const probe = join(home, "doctor-probe-refusal.ts");
+      const doctor = fileURLToPath(new URL("../../src/shell/doctor.ts", import.meta.url));
+      writeFileSync(
+        probe,
+        `import { runDoctor } from ${JSON.stringify(doctor)};
+const { checks } = runDoctor(${JSON.stringify(opts)});
+console.log(JSON.stringify(checks.find((c) => c.name === "provider refusal")));
+`,
+      );
+      const run = spawnSync(process.execPath, [probe], {
+        encoding: "utf8",
+        timeout: 10_000,
+        killSignal: "SIGKILL",
+      });
+      expect([run.status, run.signal, run.stderr]).toEqual([0, null, ""]);
+      expect(JSON.parse(run.stdout)).toEqual({
+        name: "provider refusal",
+        status: "warn",
+        detail: `${path} is unreadable`,
+        fix: `remove ${path}`,
+      });
+    },
+    20_000,
+  );
 });
 
 // bob#478: one row for each state of the answers of `bob talk`. `start` is
