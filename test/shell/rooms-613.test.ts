@@ -27,6 +27,7 @@ interface Row {
   readonly room: keyof typeof PATHS | "unknown";
   readonly path: MemoryPath | undefined;
   readonly via: "channel" | "dm" | "mail" | "job" | "run" | "voice" | undefined;
+  readonly author: "self" | "unknown";
   readonly label: "office" | "private";
   readonly share: string | undefined;
   readonly privateAnswers: boolean;
@@ -37,6 +38,7 @@ const ROWS: readonly Row[] = [
     room: "channel",
     path: PATHS.channel,
     via: "channel",
+    author: "unknown",
     label: "office",
     share: undefined,
     privateAnswers: false,
@@ -45,6 +47,7 @@ const ROWS: readonly Row[] = [
     room: "dm",
     path: PATHS.dm,
     via: "dm",
+    author: "unknown",
     label: "office",
     share: "this turn came from a Discord message outside a server (a direct message)",
     privateAnswers: false,
@@ -53,6 +56,7 @@ const ROWS: readonly Row[] = [
     room: "mail",
     path: PATHS.mail,
     via: "mail",
+    author: "unknown",
     label: "office",
     share: "this turn came from a mail",
     privateAnswers: false,
@@ -61,6 +65,7 @@ const ROWS: readonly Row[] = [
     room: "job",
     path: PATHS.job,
     via: "job",
+    author: "self",
     label: "office",
     share: undefined,
     privateAnswers: false,
@@ -69,6 +74,7 @@ const ROWS: readonly Row[] = [
     room: "run",
     path: PATHS.run,
     via: "run",
+    author: "self",
     label: "office",
     share: undefined,
     privateAnswers: false,
@@ -77,6 +83,7 @@ const ROWS: readonly Row[] = [
     room: "launch",
     path: PATHS.launch,
     via: "run",
+    author: "self",
     label: "office",
     share: CANNOT_TELL,
     privateAnswers: false,
@@ -85,6 +92,7 @@ const ROWS: readonly Row[] = [
     room: "voice",
     path: PATHS.voice,
     via: "voice",
+    author: "unknown",
     label: "private",
     share: "this turn came from the microphone",
     privateAnswers: false,
@@ -93,6 +101,7 @@ const ROWS: readonly Row[] = [
     room: "talk",
     path: PATHS.talk,
     via: undefined,
+    author: "unknown",
     label: "private",
     share: CANNOT_TELL,
     privateAnswers: true,
@@ -101,6 +110,7 @@ const ROWS: readonly Row[] = [
     room: "unknown",
     path: undefined,
     via: undefined,
+    author: "unknown",
     label: "private",
     share: CANNOT_TELL,
     privateAnswers: false,
@@ -116,24 +126,16 @@ describe("one table of rooms (#613)", () => {
 });
 
 describe("the four places read the table (#613)", () => {
-  it("memorySource writes the note of the room, label and via alike", () => {
+  it("memorySource writes the whole note as before", () => {
     for (const row of ROWS) {
-      const { via, label } = memorySource(row.path);
-      expect([row.room, via, label]).toEqual([row.room, row.via, row.label]);
+      const note = { v: 1, ...(row.via ? { via: row.via } : {}), author: row.author };
+      expect([row.room, memorySource(row.path)]).toEqual([row.room, { ...note, label: row.label }]);
     }
   });
 
-  it("the author of a memory depends on the message, not on the room", () => {
-    expect(memorySource(PATHS.channel).author).toBe("unknown");
-    expect(
-      memorySource({ kind: "discord", channelId: "100", guildId: "900", owner: true }).author,
-    ).toBe("owner");
-    expect(memorySource({ kind: "discord", channelId: "100", owner: true }).author).toBe("owner");
-    expect(memorySource(PATHS.job).author).toBe("self");
-    expect(memorySource(PATHS.run).author).toBe("self");
-    expect(memorySource(PATHS.launch).author).toBe("self");
-    expect(memorySource(PATHS.mail).author).toBe("unknown");
-    expect(memorySource(PATHS.voice).author).toBe("unknown");
+  it("names the owner as the author in a channel and in a direct message alike", () => {
+    expect(memorySource({ ...PATHS.channel, owner: true }).author).toBe("owner");
+    expect(memorySource({ ...PATHS.dm, owner: true }).author).toBe("owner");
   });
 
   it("flair_write refuses share: true in the rooms it refused before, in the same words", () => {
@@ -142,7 +144,7 @@ describe("the four places read the table (#613)", () => {
     }
   });
 
-  it("the broker answers privately only in talk, as before", () => {
+  it("the broker takes a question only from talk, as before", () => {
     for (const row of ROWS) {
       expect([row.room, isPrivate(row.path as TurnOrigin | undefined)]).toEqual([
         row.room,
@@ -151,7 +153,7 @@ describe("the four places read the table (#613)", () => {
     }
   });
 
-  it("the tool admission gate lets every room reach every tool but voice", () => {
+  it("the tool admission gate limits voice alone", () => {
     for (const row of ROWS) {
       const origin = row.path as TurnOrigin | undefined;
       expect([row.room, admitToolCall("read", origin).allow]).toEqual([
@@ -180,6 +182,7 @@ describe("a kind this build does not know (#613)", () => {
 
   it("and no path at all is unknown too", () => {
     expect(roomOf(undefined)).toBe("unknown");
+    expect(roomOf(null as unknown as undefined)).toBe("unknown");
     expect(admitToolCall("read", undefined)).toEqual({ allow: true });
   });
 });

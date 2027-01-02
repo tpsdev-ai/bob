@@ -45,8 +45,8 @@ export function memorySource(path: MemoryPath | undefined): MemorySource {
 }
 
 /** Who wrote the memory, as far as bob knows: `self` for a job and a run (and the record of a
- *  launch), the owner when `discord.ownerUserId` says so, `unknown` otherwise. The room does
- *  not decide this; the message does. */
+ *  launch), the owner when `discord.ownerUserId` says so, `unknown` otherwise. The table
+ *  of rooms does not decide this: a server channel can have the owner's message or another's. */
 function memoryAuthor(path: MemoryPath | undefined): MemoryAuthor {
   switch (path?.kind) {
     case "run":

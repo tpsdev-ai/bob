@@ -76,7 +76,7 @@ import type { TurnOrigin } from "./turn-origin.js";
 
 // bob#613: tells the agent in which room this session is, in the first line of its standing
 // contract: the contract's cap cuts from the end. It returns a new config, so no other session
-// gets the sentence.
+// gets the line.
 function toldConfig(own: RunSessionConfig, room: Room): RunSessionConfig {
   const told = ROOMS[room].told;
   if (told === undefined || own.standingContract === undefined) return own;

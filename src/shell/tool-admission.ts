@@ -68,7 +68,7 @@ export function admitToolCall(
   toolName: string,
   origin: TurnOrigin | undefined,
 ): ToolAdmissionDecision {
-  // bob#613: the room says which tools it may reach; no origin at all reaches every tool.
+  // bob#613: the room says which tools pass here; without an origin all pass.
   const row = ROOMS[roomOf(origin)];
   if (row.tools === undefined) return { allow: true };
   if (row.tools.includes(toolName)) return { allow: true };

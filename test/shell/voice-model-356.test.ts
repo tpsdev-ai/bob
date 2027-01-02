@@ -312,7 +312,7 @@ describe("a voice turn and its model (#356)", () => {
     }
   }, 60_000);
 
-  it("the voice session's contract starts with the room's sentence, and no other session has it (#613)", async () => {
+  it("the voice session's contract starts with the room's line, and no other session has it (#613)", async () => {
     const own = ownProvider();
     const voice = await voiceServer();
     writeAgent(entry("room", voice.baseUrl));
@@ -324,7 +324,7 @@ describe("a voice turn and its model (#356)", () => {
       const body = (config: RunSessionConfig): string =>
         (contractBlockFor(config) ?? "").split("\n\n")[1] ?? "";
       const [session] = world.voice();
-      expect(body(session?.config as RunSessionConfig).startsWith(VOICE_TOLD)).toBe(true);
+      expect(body(session?.config as RunSessionConfig).startsWith(`${VOICE_TOLD}\n`)).toBe(true);
       for (const other of world.built.filter((b) => b.config.voiceSpeech === undefined)) {
         expect(body(other.config).includes(VOICE_TOLD)).toBe(false);
       }

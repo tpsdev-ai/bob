@@ -1,7 +1,7 @@
 // bob#613: the rooms a turn can come from, in one table. The memory note (`memory-source.ts`),
 // Flair's share refusal (`flair/capability.ts`), the Google broker's check for private answers
-// (`google-broker/core.ts`) and the tool admission gate (`tool-admission.ts`) read it. A kind
-// added to `TurnOrigin` without a room does not compile.
+// (`google-broker/core.ts`), the tool admission gate (`tool-admission.ts`) and the session of a
+// turn (`persistent.ts`) read it. A kind added to `TurnOrigin` without a room does not compile.
 //
 // Types only are imported here: `memory-source.ts` and `tool-admission.ts` read
 // this module, so a value import back would be a cycle.
@@ -22,23 +22,24 @@ export type Room =
 
 /** What each place answers for a room. */
 export interface RoomRow {
-  /** The note bob writes beside a memory of this room (`memorySource`); undefined when it
-   *  writes none. The author depends on the message too and stays in `memorySource`. */
+  /** Two fields of the note beside a memory (`memorySource`, which decides the author itself).
+   *  Without a `via` the note has none. */
   readonly via: MemoryVia | undefined;
   readonly label: MemoryLabel;
   /** What Flair's `share: true` is refused with, or undefined when sharing is allowed. */
   readonly shareRefusal: string | undefined;
-  /** The broker reads a grant only for a room whose answers are private (`bob talk`'s). */
+  /** Whether the Google broker takes a question from this room at all (`isPrivate`). */
   readonly privateAnswers: boolean;
-  /** The tools a turn of this room may reach, or undefined for every tool. */
+  /** The only tools that the tool admission gate lets through, or undefined when it lets all
+   *  through. Other limits, such as the agent's `tools.allow`, are not in this table. */
   readonly tools: readonly string[] | undefined;
-  /** The sentence that tells the model where it is, or undefined when it is not told. */
+  /** The line that tells the model where it is, or undefined when it is not told. */
   readonly told: string | undefined;
 }
 
 /** The room of a turn's origin, or of a memory's path. */
 export function roomOf(path: MemoryPath | undefined): Room {
-  if (path === undefined) return "unknown";
+  if (!path) return "unknown";
   switch (path.kind) {
     case "discord":
       // Without a server id the message is a direct one (turn-origin.ts).

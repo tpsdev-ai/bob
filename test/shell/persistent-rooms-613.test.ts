@@ -1,4 +1,4 @@
-// bob#613 slice 4: the session of a room the agent must be told about gets the sentence as the
+// bob#613 slice 4: the session of a room the agent must be told about gets one line about it as the
 // FIRST line of its standing contract, and no other session gets it.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -95,7 +95,7 @@ function keepBodies(): { bodies: string[]; factory: (c: RunSessionConfig) => Pro
 }
 
 describe("the agent is told in which room it is (#613)", () => {
-  it("a server channel and a direct message are told, a job is not, and neither sentence reaches another session", async () => {
+  it("a server channel and a direct message are told, a job is not, and neither line reaches another session", async () => {
     scaffoldAgent("agent-a");
     const { bodies, factory } = keepBodies();
     const handle = await startPersistent({
@@ -118,7 +118,7 @@ describe("the agent is told in which room it is (#613)", () => {
     expect(direct?.startsWith(`${DM_TOLD}\n`)).toBe(true);
     expect(job?.includes(CHANNEL_TOLD)).toBe(false);
     expect(job?.includes(DM_TOLD)).toBe(false);
-    // A room with no sentence has the same contract as today: the resident session's.
+    // A room without such a line has the same contract as today: the resident session's.
     expect(job).toBe(resident);
     for (const [what, body] of [
       ["the resident session", resident],
@@ -130,8 +130,8 @@ describe("the agent is told in which room it is (#613)", () => {
   });
 });
 
-describe("the sentence and the contract's cap (#613)", () => {
-  it("a name of 5,500 characters leaves the sentence first, because the cap cuts from the end", async () => {
+describe("the line and the contract's cap (#613)", () => {
+  it("a name of 5,500 characters leaves the line first, because the cap cuts from the end", async () => {
     scaffoldAgent("a".repeat(5_500));
     const { bodies, factory } = keepBodies();
     const handle = await startPersistent({
