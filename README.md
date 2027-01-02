@@ -24,14 +24,15 @@ The `jarvis` role is the office's resident agent: memory with receipts, awarenes
 from available presence and event information, small help routed to the right
 owner, and Discord conversation. Hire one with
 `bob onboard <name> --role jarvis --provider <provider> --model <model> --context-window <tokens>`; the
-interview gives the class seed an individual persona. The role's seven
-implemented tools are `flair_search`, `flair_list`, `flair_write`, `flair_get`,
-`discord_reply`, `discord_fetch` and `discord_react`, with
+interview gives the class seed an individual persona. The role
+allows `flair_search`, `flair_list`, `flair_write`, `flair_get`,
+`discord_reply`, `discord_fetch`, `discord_react` and `reachy_say`, with
 `allowResidentShell: false`; it does not allow `read`
-(bob#230). It also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
-but neither tool exists yet, and bob refuses a session that holds web together
+(bob#230). `reachy_say` speaks a line in the room: an agent with the `reachy`
+capability can list it in its `bob.yaml`'s `tools.allow`. The role also allows `web_fetch`, and `web_search`, which does not
+exist yet, with `allowResidentWeb: true`; but bob refuses a session that holds web together
 with Flair or Discord (see [Data classes](#data-classes-and-what-a-web-session-may-hold)),
-so a jarvis agent has no web access. Onboarding stamps only
+so a jarvis agent that uses either has no web access. Onboarding stamps only
 the Flair capability: configure `discord` with its token file and channel
 allowlist, then add the Discord tools to `bob.yaml`'s `tools.allow` to enable
 conversation there. The body and automatic decision loop come later. An admitted Discord turn binds the outbound Discord tools to that turn's channel; a cron turn and a one-shot `bob run` are bound to no channel. Each channel, thread and direct message that bob answers has a [conversation of its own](#one-conversation-for-each-discord-channel), and so has each run of a [scheduled job](#scheduled-jobs).
