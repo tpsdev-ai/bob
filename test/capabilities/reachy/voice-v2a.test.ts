@@ -306,7 +306,8 @@ async function connectBob(
     results,
     settle,
     transcript,
-    /** The sidecar reports the start and the end of the last say, and its tail passes. */
+    /** Report started and ended for the last say, then advance the clock by
+     *  PLAYBACK_TAIL_MS. The estimate can still keep the guard active. */
     played: async () => {
       const said = store.all.findLast((e) => e.kind === "reachy.say");
       const playbackId = said?.targetIds?.find((t) => t.startsWith("play_"));
