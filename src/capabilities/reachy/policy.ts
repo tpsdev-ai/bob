@@ -254,6 +254,13 @@ export function afterName(text: string, wakeName: string): string | undefined {
     .trimEnd();
 }
 
+/** Whether what `afterName` gives holds a letter or a number (Unicode): without
+ *  one a voice turn is not admitted; the older `reachy` profile does not use
+ *  this. */
+export function saysSomething(rest: string | undefined): boolean {
+  return rest !== undefined && /[\p{L}\p{N}]/u.test(rest);
+}
+
 /** `addressed` = `afterName` finds the wake name, or a window of words within
  *  its edit allowance, in the transcript; recomputed in bob and never taken
  *  from the sidecar's `wakeHeard` flag. */
