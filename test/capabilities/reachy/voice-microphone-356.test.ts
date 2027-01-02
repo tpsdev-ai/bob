@@ -264,6 +264,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
     expect(await withStatus("put(permission=1)")).toEqual([ASKED, 0]);
     expect(await withStatus("put(permission=2)")).toEqual([ASKED, 0]);
     expect(await withStatus("put(permission=0)")).toEqual([ASKED, 1]);
+    // The consent alone does not change the code: sound or another opening does.
+    await sc.run("put(permission=3)");
+    await b.send("state");
+    expect(await b.take(1)).toEqual([ASKED]);
     expect(await withStatus("put(permission=3)")).toEqual([SILENT, 1]);
     expect(await withStatus("put(permission=2, has_class=0)")).toEqual([SILENT, 1]);
     const library = "microphone_py.LIBRARIES";
@@ -968,11 +972,14 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       expect(await reasons(sc)).toEqual(Array(at + 1).fill("no-listener"));
       // Plugged in again it stays closed when nobody could be told of it; a configure opens it.
       if (selector === "dev#") {
+        await calls(sc);
         await sc.run("put(refuses_listener=0) or audio.unplug(7) or plug()");
         await settled(sc);
         expect(next.seen).toEqual([]);
+        expect(await calls(sc)).toEqual([]);
         await next.configure(2);
         expect(await next.take(1)).toEqual([SILENT]);
+        expect(await calls(sc)).toEqual(OPENED);
       }
       next.conn.destroy();
       await until(() => sc.log().split("disconnected").length === at + 3, "the end");
