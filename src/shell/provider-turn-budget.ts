@@ -68,30 +68,31 @@ export function boundedOutputCap(
 }
 
 /**
- * A request body as plain JSON data: an object is copied
- * (`JSON.parse(JSON.stringify(body))`), so the copy has no `toJSON` or getter
- * left to change what the request serializes. Any other value is returned as it is.
+ * A request body as a plain JSON object: a copy (`JSON.parse(JSON.stringify(body))`),
+ * which has no `toJSON` or getter left to change what the request serializes. A body
+ * that is not an object, or whose copy is not one, is refused.
  */
-export function plainBody(payload: unknown): unknown {
-  return typeof payload === "object" && payload !== null
-    ? JSON.parse(JSON.stringify(payload))
-    : payload;
+export function plainBody(payload: unknown): Record<string, unknown> {
+  const plain: unknown =
+    typeof payload === "object" && payload !== null
+      ? JSON.parse(JSON.stringify(payload) ?? "null")
+      : null;
+  if (typeof plain !== "object" || plain === null || Array.isArray(plain)) {
+    throw new Error(
+      "bob: refusing a keyless provider request whose body is not an object. Remedy: a payload hook (before_provider_request or onPayload) must return the payload object or undefined.",
+    );
+  }
+  return plain as Record<string, unknown>;
 }
 
 /**
  * bob#306: the final request body for a row with a budget, from its plain copy
- * (`plainBody`). A copy that is not an object is refused. Its `max_tokens`, and its
+ * (`plainBody`). Its `max_tokens`, and its
  * `max_completion_tokens` when present, become at most `cap`: a lower positive
  * number is kept, and any other value becomes `cap`.
  */
 export function boundPayloadCap(payload: unknown, cap: number): Record<string, unknown> {
-  const plain = plainBody(payload);
-  if (typeof plain !== "object" || plain === null || Array.isArray(plain)) {
-    throw new Error(
-      "bob: refusing a keyless provider request whose body is not an object, so the row's output cap cannot be applied. Remedy: a payload hook (before_provider_request or onPayload) must return the payload object or undefined.",
-    );
-  }
-  const body = plain as Record<string, unknown>;
+  const body = plainBody(payload);
   body.max_tokens = Math.min(positiveCap(body.max_tokens) ?? cap, cap);
   if ("max_completion_tokens" in body) {
     body.max_completion_tokens = Math.min(positiveCap(body.max_completion_tokens) ?? cap, cap);

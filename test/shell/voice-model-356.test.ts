@@ -3,8 +3,8 @@
 // Real: bob.yaml on disk, bob's readers, `bob models`, startPersistent with its own session
 // factory, pi, and the built reachy extension. Not real: the two models. A stubbed fetch
 // answers the agent's own provider, which has an HTTPS address and a key, and an HTTP server on
-// 127.0.0.1 is the voice provider. No shipped role allows reachy_say, so the factory seam adds
-// it to the resident session's tools; the seam also registers the speech bridge, because the
+// 127.0.0.1 is the voice provider. The agent's tools do not list reachy_say, so the factory seam
+// adds it to the resident session's tools; the seam also registers the speech bridge, because the
 // built extension and the runtime under test have a copy each of the module that holds it.
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { spawn } from "node:child_process";
@@ -33,8 +33,9 @@ const AGENT = "listener";
 const OWN = "https://own.example/v1";
 const OWN_KEY = deriveOperatorVariable("own");
 const LOOPBACK_KEY = deriveOperatorVariable("keyed-loopback");
-// The agent's own provider, a keyed row at a loopback address, and two keyless rows whose names
-// are not pi's; pi repeats a request to the second once.
+// The agent's own provider, a keyed row at a loopback address, and keyless rows: `room`,
+// `repeating` (pi repeats a request to it once), `known-to-pi` (pi has models of its own for its
+// runtime), `fixed` (it allows no base_url) and `undeclared` (it declares no API).
 const REGISTRY_YAML = `version: 1
 providers:
   - id: own
@@ -71,6 +72,12 @@ providers:
     endpoint: http://127.0.0.1:11434/v1
     api: openai-completions
     override: {}
+  - id: fixed
+    aliases: []
+    runtime: fixed-runtime
+    auth: bob/none
+    endpoint: http://127.0.0.1:11434/v1
+    api: openai-completions
   - id: undeclared
     aliases: []
     runtime: undeclared-runtime
@@ -580,7 +587,7 @@ describe("a voice turn and the host's Google policy (#356)", () => {
     const world = await start();
     try {
       await world.handle.admitTurn(VOICE, SPOKEN);
-      // Ollama serves a model that is asked for with `:local` itself, or refuses.
+      // Both requests ask for the model with `:local`.
       expect(asked.map(({ model }) => model)).toEqual(["voice-model:local", "voice-model:local"]);
       const next = world.handle.admitTurn({ ...VOICE, utteranceId: "utt_2" }, SPOKEN);
       await expect(next).rejects.toThrow("is not loopback or a host-ratified address");
@@ -721,8 +728,9 @@ describe("voice.provider at the start (#356)", () => {
   it("starts with ollama at 127.0.0.1 once `bob models` has written its model", async () => {
     const voice = entry("ollama", "http://127.0.0.1:11434/v1");
     const before = await startOf(voice);
-    expect(before.said).toContain("bob: voice.provider: a keyless entry needs");
-    expect(before.said).toContain(`run bob models ${AGENT}.`);
+    expect(before.said).toContain(
+      `bob: voice.provider: pi finds no model "voice-model:local" of provider "ollama" with the API openai-completions at http://127.0.0.1:11434/v1. Remedy: check the model id and run bob models ${AGENT}.`,
+    );
     expect(before.sessions).toBe(0);
     applyModelScaffold(AGENT, root, registry());
     expect(await startOf(voice)).toEqual({ said: "started", sessions: 1 });
@@ -736,10 +744,31 @@ describe("voice.provider at the start (#356)", () => {
       return startOf(voice);
     };
     expect((await startAt("http://127.0.0.1:11435/v1")).said).toContain(
-      "a keyless entry needs an openai-completions model at http://127.0.0.1:11434/v1",
+      `of provider "groq" with the API openai-completions at http://127.0.0.1:11434/v1. Remedy: give voice.provider a base_url and run bob models ${AGENT}.`,
     );
     expect((await startAt("http://127.0.0.1:11434/v1")).said).toBe("started");
   });
+
+  it.each(["undeclared", "fixed"])(
+    "names models.json, and not `bob models`, for a provider that `bob models` does not write: %s; and starts once it is there with the right API",
+    async (name) => {
+      const voice = entry(name);
+      const missing = expect.stringContaining(
+        `bob: voice.provider: pi finds no model "voice-model" of provider "${name}-runtime" with the API openai-completions at http://127.0.0.1:11434/v1. Remedy: add it to .pi-agent/models.json in the agent's folder; bob models does not write a model for this provider.`,
+      );
+      expect((await startOf(voice)).said).toEqual(missing);
+      const models = [{ id: "voice-model" }];
+      const baseUrl = "http://127.0.0.1:11434/v1";
+      const startWith = (api: string) => {
+        const file = join(writeAgent(voice), ".pi-agent", "models.json");
+        const provider = { baseUrl, api, apiKey: "none", models };
+        writeFileSync(file, JSON.stringify({ providers: { [`${name}-runtime`]: provider } }));
+        return startOf(voice);
+      };
+      expect((await startWith("openai-responses")).said).toEqual(missing);
+      expect((await startWith("openai-completions")).said).toBe("started");
+    },
+  );
 
   it("starts with an address in the private network that the host's Google policy lists", async () => {
     const voice = entry("ollama", "http://192.168.1.20:11434/v1");
@@ -934,11 +963,23 @@ describe("bob models writes the voice provider's model (#356)", () => {
     await handle.shutdown();
   }, 30_000);
 
-  it("refuses a voice entry whose provider declares no API, and writes nothing", () => {
-    const file = join(writeAgent(entry("undeclared", LOCAL)), ".pi-agent", "models.json");
+  it("refuses a voice entry with a base_url whose provider declares no API, and writes nothing; without a base_url it writes the agent's own model", () => {
+    const own = [...OLLAMA, `  base_url: ${LOCAL}`];
+    const file = join(writeAgent(entry("undeclared", LOCAL), own), ".pi-agent", "models.json");
     writeFileSync(file, "{}");
-    expect(() => scaffold()).toThrow("declares no supported API");
+    expect(scaffold).toThrow("declares no supported API");
     expect(readFileSync(file, "utf8")).toBe("{}");
+    writeAgent(entry("undeclared"), own);
+    expect(Object.keys(scaffold())).toEqual(["ollama"]);
+  });
+
+  it("refuses a model that provider.models names at another address, also when its id is `__proto__`", () => {
+    const own = ["  name: room", ...OLLAMA.slice(1), "  base_url: http://127.0.0.2/v1"];
+    const other = ["  models:", "    - id: __proto__", "      context_window: 65536"];
+    writeAgent(entry("room", LOCAL, "__proto__"), [...own, ...other]);
+    expect(scaffold).toThrow(
+      "bob models: voice.provider names a model that the provider block names too",
+    );
   });
 
   it.each([

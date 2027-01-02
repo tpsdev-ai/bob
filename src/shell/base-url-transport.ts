@@ -96,6 +96,8 @@ export function installBaseUrlTransport(
     if (model.baseUrl !== baseUrl || model.api !== "openai-completions") {
       throw new Error("bob: run bob models <agent> to apply provider.base_url");
     }
+    // The caller keeps the model object and can change it while the request is prepared.
+    const asked = model.id;
     // pi's API implementations take a TranscriptContext; pi's own runtime
     // verbs build it from the caller's Context with normalizeContext.
     const transcript = normalizeContext(context);
@@ -222,7 +224,7 @@ export function installBaseUrlTransport(
         const sent = maxTokens === undefined ? plainBody(body) : boundPayloadCap(body, maxTokens);
         // bob#356: `samplingParams` in models.json or a payload hook can put another model into
         // the request.
-        if ((sent as { model?: unknown } | null)?.model !== model.id) {
+        if (sent.model !== asked) {
           throw new Error("bob: refusing a request for another model than the session's");
         }
         return sent;

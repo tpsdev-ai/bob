@@ -250,8 +250,9 @@ export function readVoiceWakeName(yamlText: string): string {
 
 /** bob#356: `voice.provider`, the provider of voice turns, in the form of one
  *  `provider.fallbacks` entry. Throws on an entry that is not right and on a model with an
- *  Ollama cloud tag, and gives an Ollama model `:local`. It does not check where the provider
- *  is: the start does (`assertVoiceProvider`). Undefined when bob.yaml sets none. */
+ *  Ollama cloud tag, and gives an Ollama model `:local`. It checks `base_url` as for a fallback
+ *  (the URL, and what the provider's row allows); whether a private session may ask the provider
+ *  is checked at the start (`assertVoiceProvider`). Undefined when bob.yaml sets none. */
 export function readVoiceProvider(
   yamlText: string,
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
@@ -265,7 +266,8 @@ export function readVoiceProvider(
   const words = { entry: "", provider: "the provider of voice turns" };
   const entry = readProviderEntry(value, registry, refuse, words);
   // Ollama passes some models on to ollama.com: one that its name says, and one that only the
-  // server knows. Asked for with `:local`, it serves the model itself or refuses (bob#613).
+  // server knows. Asked for with `:local`, Ollama 0.18.0 or later serves the model itself or
+  // refuses (bob#613).
   if (!isOwnServerModel(entry.model)) {
     return refuse('"model" must not be an Ollama cloud model such as "name:cloud".');
   }

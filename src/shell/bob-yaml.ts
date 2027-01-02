@@ -492,7 +492,8 @@ export function readProviderLimits(
   registry: ProviderRegistry = DEFAULT_PROVIDER_REGISTRY,
 ): ProviderLimitsBlock {
   const raw = parseBobYamlBlock(yamlText, "provider") as Record<string, unknown> | undefined;
-  const out: ProviderLimitsBlock = { models: {} };
+  // No prototype, so that each id is a key of its own, `__proto__` too.
+  const out: ProviderLimitsBlock = { models: Object.create(null) };
   if (raw === undefined || raw === null) return out;
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new BobYamlError(

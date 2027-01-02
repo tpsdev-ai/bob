@@ -20,6 +20,7 @@ import {
   DEFAULT_PROVIDER_REGISTRY,
   type ProviderRecord,
   type ProviderRegistry,
+  providerApiForRuntime,
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
 import type { RunSessionConfig } from "./run.js";
@@ -180,7 +181,19 @@ export async function assertVoiceProvider(
     authPath: join(input.agentDir, "auth.json"),
     modelsPath: join(input.agentDir, "models.json"),
   });
-  assertKeylessModel(where, input.agent, entry, row, modelRuntime.getModel(provider, entry.model));
+  const model = modelRuntime.getModel(provider, entry.model);
+  const address = binding.rows[0]?.endpoint;
+  if (model?.baseUrl === address && model?.api === "openai-completions") return;
+  const scaffolds =
+    row?.override !== undefined && providerApiForRuntime(provider, input.registry) !== undefined;
+  const scaffold =
+    entry.baseUrl === undefined
+      ? `give voice.provider a base_url and run bob models ${input.agent}`
+      : `check the model id and run bob models ${input.agent}`;
+  throw refusal(
+    where,
+    `pi finds no model "${entry.model}" of provider "${provider}" with the API openai-completions at ${address}. Remedy: ${scaffolds ? scaffold : "add it to .pi-agent/models.json in the agent's folder; bob models does not write a model for this provider"}.`,
+  );
 }
 
 /**
