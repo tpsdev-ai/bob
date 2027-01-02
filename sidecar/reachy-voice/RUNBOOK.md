@@ -605,8 +605,8 @@ reachy:
 in the room: `run` (an operator's one-shot `bob run`), `cron:<job>`,
 `discord:<channelId>`. Mail speech is V2; V1 mail has no bound origin.
 Empty means bob speaks for nothing. A call bound to no admitted turn (a persistent prompt outside admission, a mail
-turn) never speaks. No shipped role allows `reachy_say` yet; a role that does
-is a separate, reviewed change — and the socket's group (above) can still make
+turn) never speaks. Of the shipped roles only
+`jarvis` allows `reachy_say`, and its agent's `bob.yaml` has to list it under `tools.allow` too — and the socket's group (above) can still make
 the sidecar speak directly, without bob.
 
 ## 7. TCC: the microphone grant and its launcher

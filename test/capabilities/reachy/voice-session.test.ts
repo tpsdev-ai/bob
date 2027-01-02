@@ -6,7 +6,7 @@
 // model that calls `reachy_say`; stand-in Piper and sounddevice; an HTTP
 // Flair double (flair-double.ts) that verifies the request signature and
 // enforces Flair's Memory owner guard; and the session factory's tool policy —
-// no shipped role allows a reachy tool yet, so the factory is handed the reachy
+// this agent's role (`custom`) allows no reachy tool, so the factory is handed the reachy
 // tools (as the anchored-edit integration test does).
 //
 //   * direct runAgent call with the CLI's declared `run` origin: a `run` grant speaks; the
