@@ -496,8 +496,9 @@ describe("bob#356 V1 — the real voice sidecar", () => {
 
   it("names no audio library's call for input", () => {
     // A static guard beside the fs audits: the sidecar names no library's call for an
-    // input device, and its sounddevice streams are output streams. The microphone
-    // that main() takes opens one itself.
+    // input device, and its sounddevice streams are output streams. The microphone that
+    // main() takes is an object; opening a device is its own work, and no test's
+    // microphone opens one.
     expect(SIDECAR_SOURCE.match(/\w*Stream\(/g)).toEqual(["RawOutputStream(", "RawOutputStream("]);
     for (const api of [
       "pyaudio",
