@@ -72,6 +72,19 @@ describe("doctor: the check `launch config` (bob#605)", () => {
   };
   const adopt = () => adoptAgent({ name, positionName: "builder", ...roots });
 
+  it("fails `launch config` when soul.md is a folder, and names the path", () => {
+    const soulPath = join(roots.agentsRoot, name, "soul.md");
+    rmSync(soulPath, { force: true });
+    mkdirSync(soulPath);
+
+    const launch = check();
+
+    expect(launch?.status).toBe("fail");
+    expect(launch?.detail).toContain(soulPath);
+    // Today's `soul.md` check only stats the path, so a folder reads as ok.
+    expect(report().checks.find((c) => c.name === "soul.md")?.status).toBe("ok");
+  });
+
   it("is ok for an agent and for the same agent in a position", () => {
     expect(check()?.status).toBe("ok");
     adopt();

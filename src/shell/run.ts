@@ -3260,9 +3260,23 @@ export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegis
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session
-// falls back to pi's default system prompt.
+// falls back to pi's default system prompt. Anything else than a regular file
+// (a folder, a named pipe, a device) is refused BEFORE it is opened: opening a
+// pipe waits for a writer that never comes, and a folder fails with a bare
+// EISDIR. statSync follows a link and does not open the path.
 function readSoul(agentDir: string): string {
   const soulPath = join(agentDir, "soul.md");
-  if (!existsSync(soulPath)) return "";
+  let isFile: boolean;
+  try {
+    isFile = statSync(soulPath).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw err;
+  }
+  if (!isFile) {
+    throw new Error(
+      `bob: ${soulPath} is not a regular file. Put the agent's soul there as a text file, then run the command again.`,
+    );
+  }
   return readFileSync(soulPath, "utf8");
 }
