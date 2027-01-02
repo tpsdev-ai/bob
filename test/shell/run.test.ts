@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -1262,6 +1263,27 @@ describe("soul.md that is no regular file (#674)", () => {
     const res = resolveRunConfig({ name: "agent-a", agentsRoot });
 
     expect(res.config.appendSystemPrompt).toBe("Linked persona.");
+  });
+
+  it("reads the file that it checked, not the one that has its name by then", () => {
+    writeAgent();
+    const soulPath = join(agentDir, "soul.md");
+    writeFileSync(soulPath, "The checked one.");
+    const checked = fs.fstatSync;
+    const check = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
+      const stats = checked(fd);
+      rmSync(soulPath);
+      writeFileSync(soulPath, "Another one.");
+      return stats;
+    }) as typeof fs.fstatSync);
+    try {
+      const res = resolveRunConfig({ name: "agent-a", agentsRoot });
+      expect(res.config.appendSystemPrompt).toBe("The checked one.");
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(readFileSync(soulPath, "utf8")).toBe("Another one.");
+    } finally {
+      check.mockRestore();
+    }
   });
 
   it("gives an empty prompt without soul.md, and with a link that leads nowhere", () => {
