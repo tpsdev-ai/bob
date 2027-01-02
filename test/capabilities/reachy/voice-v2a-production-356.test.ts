@@ -24,9 +24,9 @@
 //
 // The resident session first serves a channel turn: its request carries the Flair
 // bootstrap, the prior-round memory and the turn itself (the control). Then the
-// sidecar sends one addressed transcript. `voice.capture` can only be off in this
-// release, so the transcript opens no turn: no voice session is built, no say is
-// sent, and no request carries the transcript.
+// sidecar sends one addressed transcript. `voice.capture` is off, so the transcript
+// opens no turn: no voice session is built, no say is sent, and no request carries
+// the transcript.
 //
 // Then the same words come as a voice turn through the runtime's own admission.
 // Its model requests must not carry the markers, must offer `reachy_say` alone and

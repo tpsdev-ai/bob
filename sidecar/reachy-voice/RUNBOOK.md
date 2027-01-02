@@ -1,9 +1,9 @@
-# reachy-voice sidecar — operator runbook (bob#356 V1, "mouth")
+# reachy-voice sidecar — operator runbook (bob#356)
 
 The voice sidecar speaks for a jarvis-class agent; its intended output is a USB
-speakerphone, which is unverified until the step 7 playback check passes. For
-bob it only **speaks**: bob asks for no capture yet, and for a client that asks
-for none the sidecar opens no microphone, loads no wake model, uses no
+speakerphone, which is unverified until the step 7 playback check passes. It
+listens for an agent with `voice.capture: true` (step 10). For a client that asks
+for no capture the sidecar opens no microphone, loads no wake model, uses no
 speech-to-text, and reports wake mode `off`. It is untrusted (bob#180 §3.2):
 it runs as its own unprivileged macOS user, under the deny-default seatbelt
 profile `reachy-voice.sb`, and listens on one UNIX socket. For every `say` bob
@@ -565,7 +565,7 @@ where its wheel bundles it (startup compares the path; install and the release
 check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
 playback id, never the id itself. It queues `playback` lines only
-while a connection has capture on, and bob asks for none yet.
+while a connection has capture on.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -577,7 +577,7 @@ capabilities:
   - reachy
 
 voice:
-  wakeName: jarvis          # bob-owned; pushed to the sidecar (no capture yet)
+  wakeName: jarvis          # bob-owned; pushed to the sidecar
 
 reachy:
   socket: /usr/local/var/bob/reachy-voice/run/voice.sock
@@ -589,14 +589,14 @@ reachy:
 `roomSpeechOrigins` names the authenticated turns whose `reachy_say` may speak
 in the room: `run` (an operator's one-shot `bob run`), `cron:<job>`,
 `discord:<channelId>`. Mail speech is V2; V1 mail has no bound origin.
-Empty means bob speaks for nothing. A call bound to no admitted turn (a persistent prompt outside admission, a mail
+Empty means that only a voice turn speaks (step 10). A call bound to no admitted turn (a persistent prompt outside admission, a mail
 turn) never speaks. Of the shipped roles only
 `jarvis` allows `reachy_say`, and its agent's `bob.yaml` has to list it under `tools.allow` too — and the socket's group (above) can still make
 the sidecar speak directly, without bob.
 
 ## 7. TCC: the microphone grant and its launcher
 
-V1 only plays audio, which needs no privacy (TCC) grant; V2's ears need one.
+Playing audio needs no privacy (TCC) grant; the microphone needs one.
 macOS refuses to prompt for a platform binary (`/usr/bin/sandbox-exec` is one),
 and a grant to an interpreter covers every script it runs. Never grant sshd, a
 shell, `sandbox-exec` or an interpreter. The intended grant holder is
@@ -665,8 +665,8 @@ appears and that it names the launcher (not `sandbox-exec` or Python) before
 anyone clicks **Allow**; if it names anything else, deny it and stop. A missed or denied dialog is
 fixed there in **System Settings > Privacy & Security > Microphone** (switch
 `voice-launcher` on); that list has no "+" button, and an MDM profile cannot
-grant Microphone. In this release bob asks for no capture: while no other client
-does, the one request is the grant probe's.
+grant Microphone. While no client asks for capture, the one request is the grant probe's.
+The first client that asks is step 9's listening test.
 
 With capture on the sidecar reads the account's decision before each opening of the
 input. Refused, it opens nothing. Not decided, it tries to open, and macOS can ask. When
@@ -865,7 +865,7 @@ missing fails the check.**
 
 ## 9. The listening test on the real device
 
-Before bob may accept `voice.capture: true`, one person checks the listening
+Before `voice.capture: true` goes into `bob.yaml` (step 10), one person checks the listening
 sidecar on the real speakerphone once: the ears start listening, the wake name
 is heard with the question, also after a pause, a minute of talk without the
 name gives no transcript that holds it, the device's own speech does not come
@@ -919,7 +919,42 @@ Once the ears are `listening`, any `ears: error` outside `cable` fails the
 exercise it came in. After the last Enter the command prints `the exercises were
 run; compare with the table in the RUNBOOK` and exits 0; exit 0 says only that
 the exercises were run. Step 5's table says what to do for each code of an
-`ears: error`. bob still accepts only `voice.capture: false`.
+`ears: error`. When every exercise has passed, go on with step 10.
+
+## 10. Switch listening on, and off
+
+In this order. Until the last step the agent has no `capture`, or `capture: false`:
+
+1. The sidecar is installed and started (steps 3 to 5), its account has the microphone's
+   grant (step 7), and the checks of steps 5 and 8 pass.
+2. `reachy.sidecarVersion` in the agent's `bob.yaml` is `0.2.0`, which this sidecar
+   reports (step 6).
+3. The listening test has passed (step 9).
+4. `bob.yaml` has `voice.provider`, the model that answers (README, "The model of a voice
+   turn"), and the two pins under `reachy`: `wakeModelSha256` is step 9's `WAKE_SHA256`
+   and `sttModelSha256` its `STT_SHA256`. `voice.wakeName` is `jarvis`, and
+   `tools.allow` has `reachy_say`. Then run `bob models <agent>`.
+5. Set `capture: true` under `voice:` and run `bob restart <agent>`. A start that is
+   refused says in the agent's log what is missing (README, "Listening").
+
+**Does it work?** The agent's log is `service.err.log` in its folder.
+
+- `reachy: sidecar link ready` says that the sidecar has answered bob. When
+  `reachy: refused the sidecar's ears` comes too, bob takes no transcript: the line names
+  the field that does not fit.
+- bob drops what the sidecar sends in the first 41 seconds of a connection. Then say "Hey
+  Jarvis, say hello". The answer comes from the speakerphone. bob takes one question a
+  minute.
+- `bob audit <agent>` has a line `turn voice: ok` with the tool `reachy_say`.
+- No answer: a line `reachy: dropped a transcript` or `reachy: voice turn not admitted`
+  has the reason. Without one bob got no transcript: run step 9's test, which shows the
+  state of the ears.
+
+**Off again:** set `capture: false`, or take the line out, and run `bob restart <agent>`.
+bob then asks for no capture, and the sidecar opens no microphone. `bob down <agent>`
+ends the connection, and with it the listening. Do that, or switch it off, before step 9;
+switch it off before step 8, whose [P9] does not know the two pins and fails with
+`capture: true`.
 
 ## The speech-to-text program
 

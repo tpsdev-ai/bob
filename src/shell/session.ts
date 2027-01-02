@@ -2355,9 +2355,7 @@ export async function runInteractiveSession(input: InteractiveRunInput): Promise
       policy,
       deps,
       ...(input.registry !== undefined ? { registry: input.registry } : {}),
-      ...(config.googleSetPoint !== undefined
-        ? { privateSetPoints: { google: config.googleSetPoint } }
-        : {}),
+      privateSetPoints: { google: config.googleSetPoint, voiceCapture: config.voiceCapture },
     }),
     {
       cwd: config.cwd,

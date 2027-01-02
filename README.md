@@ -1321,10 +1321,10 @@ naming its test (`test/capabilities/reachy/`):
   the user or its `sudo -n` path is missing, and fails instead under the
   release-host check. `isolation.test.ts`.
 
-#### Voice V1 — the mouth (bob#356)
+#### Voice (bob#356)
 
 One capability, two bob-owned **profiles**: `voice` (the default: a speakerphone,
-of which V1 drives only the speaker; tools `reachy_say` and `reachy_state`) and
+of which bob uses the microphone only with `voice.capture: true`; tools `reachy_say` and `reachy_state`) and
 `reachy` (adds the body tools `reachy_look` and `reachy_frame`). An unknown
 profile is refused whenever bob loads the `reachy` capability (a capability the
 position's override layer disables is not loaded, and not validated), and an
@@ -1339,7 +1339,7 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
 - **The `reachy-voice/2` handshake.** On every connection bob makes, it first sends one
   control command, `configure` (protocol, profile, the wake name from
   `voice.wakeName` — default `jarvis`, the only source of the name — a fresh
-  generation, and `voice.capture`, which accepts only `false` in this release).
+  generation, and `voice.capture`).
   The first line that arrives before that write SUCCEEDED is held
   and judged only after it; a second such line refuses the link at once, and so
   does a failed write. The sidecar's
@@ -1368,9 +1368,9 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
   `reachy.roomSpeechOrigins` grants that exact origin (`run`, `cron:<job>`,
   `discord:<channelId>`; empty by default). A call bound to
   nothing (a persistent prompt outside every admission, a mail turn) is
-  refused, never treated as `run`; so are a voice-origin call, an ungranted
-  turn. A valid sidecar speech proposal on a ready, unmuted link is refused;
-  a room transcript authorizes nothing. Mail speech is V2; V1 mail has no bound origin.
+  refused, never treated as `run`; so is an ungranted turn. A voice turn needs no
+  grant: it may answer the transcript that opened it, in lines of at most 160 characters.
+  A valid sidecar speech proposal on a ready, unmuted link is refused. Mail speech is V2; V1 mail has no bound origin.
   All speech bob sends needs a ready, unmuted link (bob mute OR the sidecar-reported mute
   OR no link = muted), one line of at most 500 characters, no memory
   reference, and a successful audit BEFORE the send; a reconnect or ANY mute
@@ -1381,13 +1381,10 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
   `jarvis-voice`): a process with access to it — bob's own OS user, or another
   member of that group — can make the sidecar speak without bob's policy or
   audit. That boundary is the socket's permissions, not bob.
-- **The mute is what the sidecar REPORTS.** V1's sidecar does not read the
-  speakerphone's hardware switch: it reports what its operator configured
-  (`--device-mute absent` for a mouth-only host; otherwise `unknown`, reported
-  as muted). Reading the hardware mute is V2.
-- **The `voice` turn origin** exists in the origin union, its validation,
-  projection and label, and is NOT admitted yet (its tool admission and
-  disposable session are V2).
+- **The mute is what the sidecar REPORTS.** With `voice.capture: true` and its microphone
+  there, that is the mute macOS has for the microphone. Otherwise it reports what its
+  operator configured: `--device-mute absent`, as in its launch job, or `unknown`, reported
+  as muted.
 - **The sidecar** (`sidecar/reachy-voice/`) speaks with local Piper from
   memory, under a deny-default seatbelt profile, as its own `jarvis-sidecar`
   user: Piper's 16-bit PCM comes back over a pipe and plays through the
@@ -1443,9 +1440,26 @@ model at that address, or when the agent's own provider takes its key from `auth
 key refers to an environment variable. What the voice provider answers or refuses in a voice turn changes
 nothing in `provider-refusal.json`. (`test/shell/voice-model-356.test.ts`.)
 
+**Listening.** With `capture: true` in the `voice:` block bob asks the sidecar for capture, and a
+transcript with the wake name becomes a voice turn, which is refused when the agent's tools do not
+allow `reachy_say`. Absent is `false`. bob refuses a start with it on, and says what to set, unless
+
+- `voice.provider` is set;
+- the `reachy` capability runs with the `voice` profile and has both model pins, `wakeModelSha256` and
+  `sttModelSha256`;
+- `voice.wakeName` is `jarvis` or absent;
+- `flair.url`, when the agent has the `flair` capability, is at this machine's literal loopback address
+  (`http://127.0.0.1:<port>`, not `localhost`) or at a private-network address that the host's Google
+  policy lists: `reachy` writes its records there;
+- no other agent under the same agents root has it on, and bob can read the `bob.yaml` of each.
+
+A channel turn still runs on the agent's own provider. Its session has the provenance guard, which
+refuses it a hosted model once it is private. Step 10 of `sidecar/reachy-voice/RUNBOOK.md` switches
+listening on and off. (`test/shell/voice-capture-356.test.ts`; `voice-capture-on-356.test.ts`;
+`voice-v2a-production-356.test.ts`.)
+
 What S3 does NOT do: any turn injection into the pi session (S1, behind bob#147),
-any body/head motion on real hardware, or memory-backed speech. Voice V1 adds no
-microphone capture, no wake detection and no speech-to-text. **Trust model:** a
+any body/head motion on real hardware, or memory-backed speech. **Trust model:** a
 sidecar `speakerId` is an UNTRUSTED assertion; bob verifies the id → enrolled-member
 mapping (defaults to empty), and a forged id is bounded by the sidecar's isolation — not
 by bob's gate (bob#180 §4).

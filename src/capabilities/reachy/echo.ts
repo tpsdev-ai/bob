@@ -1,8 +1,7 @@
 // reachy/echo.ts — the ECHO GUARD (bob#356 V2a, gate 5 / design §9).
 //
 // A sidecar that transcribes the room could transcribe what its speaker plays.
-// The shipped sidecar sends no transcripts (V2b adds that producer); V2a's
-// transcripts come from tests. bob keeps a text heuristic as a backstop:
+// bob keeps a text heuristic as a backstop:
 //
 //   * PLAYBACK INTERLOCK: under the `voice` profile a transcript that arrives
 //     while a recorded line counts as playing is dropped. It counts from just

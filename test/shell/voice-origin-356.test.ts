@@ -1,6 +1,6 @@
 // bob#356 V1 — the shell side of the voice slice:
 //   * the `voice` turn origin lands in the union, validation, projection and
-//     label together — and is NOT admitted yet (D1/D2 are V2);
+//     label together;
 //   * `voice.wakeName` is the sole, bob-owned source of the wake name, projected
 //     into the reachy config; a `reachy:` block cannot set its own;
 //   * an allowlist naming a tool the configured profile does not register is

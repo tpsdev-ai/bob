@@ -75,6 +75,7 @@ import {
   assertConditionalTools,
   capabilityConfigEnv,
   type ResolvedCapability,
+  readVoiceCapture,
   readVoiceProvider,
   resolveCapabilities,
 } from "./capability-loader.js";
@@ -184,6 +185,7 @@ import {
   rejectUnrecoveredEmptyResponse,
   UnrecoveredEmptyResponseError,
 } from "./unrecovered-empty-response.js";
+import { assertVoiceCapture } from "./voice-capture.js";
 
 // --- Run-log sizing + retention (see issue #146) --------------------------------
 //
@@ -731,6 +733,8 @@ export interface RunSessionConfig {
   // agent's directory name, set by resolveRunConfig. The session factory reads
   // the policy there; with no policy file the session is unchanged.
   googleSetPoint?: PrivateSetPoints["google"];
+  // bob#356 — bob.yaml `voice.capture`. True: the agent's sessions get the provenance guard.
+  voiceCapture?: boolean;
   // bob#230 — the agent's credential files, from bob's own PARSED config
   // (collectCredentialPaths: identity.key_file, the flair block's keyFile, each
   // capability's validated tokenFile/keyFile/officeKeyFile), plus pi's provider
@@ -2938,6 +2942,17 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
   // session's registry audit would refuse it only as "not active".
   assertConditionalTools(toolPolicy, capabilities);
 
+  const voiceCapture = readVoiceCapture(yamlText);
+  if (voiceCapture) {
+    assertVoiceCapture({
+      name: opts.name,
+      agentsRoot: opts.agentsRoot,
+      hostRoot: opts.hostRoot ?? defaultHostRoot(),
+      capabilities,
+      voiceProvider,
+    });
+  }
+
   // bob#579 slice 2: provider.notice_channel names a channel the owner wants
   // notices in. Refused by name unless this agent has the discord capability
   // and its allow-list already lists the channel.
@@ -3039,6 +3054,7 @@ export function resolveRunConfig(opts: ResolveRunConfigOptions): ResolvedRunConf
     allowResidentShell: toolPolicy.allowResidentShell,
     allowResidentWeb: toolPolicy.allowResidentWeb === true,
     googleSetPoint: { hostRoot: opts.hostRoot ?? defaultHostRoot(), agent: opts.name },
+    voiceCapture,
     ...(credentials.ok
       ? { credentialPaths: credentials.paths }
       : { credentialPathsUnavailable: credentials.reason }),
@@ -3132,9 +3148,7 @@ export async function createPiRunSession(
     policy,
     ...(registry !== undefined ? { registry } : {}),
     ...(custodyKeys !== undefined ? { custodyKeys } : {}),
-    ...(config.googleSetPoint !== undefined
-      ? { privateSetPoints: { google: config.googleSetPoint } }
-      : {}),
+    privateSetPoints: { google: config.googleSetPoint, voiceCapture: config.voiceCapture },
     ...(config.privateSession !== undefined ? { privateSession: config.privateSession } : {}),
   });
   const { session } = await factory({

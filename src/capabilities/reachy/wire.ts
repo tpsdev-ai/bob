@@ -48,8 +48,8 @@ export const VOICE_PROTOCOL = "reachy-voice/2";
 /** The sidecar's wake-detection mode, as it ASSERTS it (bob#356 NEW-9: the mode
  *  gates no authority; bob's own name compare stays the gate). Each mode fixes
  *  what the trained-artifact fields may say (`checkEarsHealth`):
- *   - `off`: no ears at all — no capture, no wake model, no speech-to-text
- *     (V1). No trained artifact is reported: both fields null.
+ *   - `off`: no ears at all — no capture, no wake model, no speech-to-text.
+ *     No trained artifact is reported: both fields null.
  *   - `gate-only`: the name gate on transcripts while a model TRAINS (V2). It
  *     carries no matching trained artifact: one for this name means training
  *     is done, and an always-transcribing gate must not outlive it.
@@ -168,8 +168,8 @@ export const HEALTH_LINE = Type.Object(
     // The configuration generation bob pushed on THIS connection.
     generation: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
     wakeName: Type.String({ minLength: 1, maxLength: 32 }),
-    // The mute the sidecar REPORTS. The mouth-only sidecar does not read the
-    // hardware switch: it reports its operator's `--device-mute` setting.
+    // The mute the sidecar REPORTS. With capture on and its microphone there it is the mute that
+    // macOS has for it, else its operator's `--device-mute` setting (unknown reports muted).
     muted: Type.Boolean(),
     ok: Type.Boolean(),
     replayEnd: Type.Optional(Type.Boolean()),

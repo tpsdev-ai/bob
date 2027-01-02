@@ -88,7 +88,7 @@ providers:
 const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
 const SPOKEN = "what time is it";
 const VOICE_TOLD =
-  "Somebody in the room spoke to you, and you do not know who. Only what you say with reachy_say is heard, and everybody who is near can hear it.";
+  "Somebody in the room spoke to you, and you do not know who. Answer with one call of reachy_say, also when you refuse or do not know: text outside that call is heard by nobody. It is your only tool here, and you can store nothing. Everybody who is near can hear what you say.";
 const VOICE = {
   kind: "voice",
   speakerVerified: false,
