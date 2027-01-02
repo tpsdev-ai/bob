@@ -40,7 +40,7 @@ const run = {
   "bob models": async () => (await import(src + "/models.ts")).applyModelScaffold(name, root),
 };
 run["a start with fallbacks"] = run["a start"];
-run["a voice model beside a stored key"] = run["a voice model"];
+run["a voice model beside a primary with its key in auth.json"] = run["a voice model"];
 const said = [];
 const login = {
   name,
@@ -84,7 +84,12 @@ describe("models.json or auth.json is no regular file", () => {
     ["a start with fallbacks", "auth.json", "a named pipe", notRegular],
     ["a voice model", "models.json", "a named pipe", notRegular],
     ["a voice model", "auth.json", "a named pipe", notRegular],
-    ["a voice model beside a stored key", "auth.json", "a named pipe", notRegular],
+    [
+      "a voice model beside a primary with its key in auth.json",
+      "auth.json",
+      "a named pipe",
+      notRegular,
+    ],
     ["bob login", "models.json", "a named pipe", notRegular],
     ["bob login", "auth.json", "a named pipe", notRead("bob login")],
     ["bob logout", "models.json", "a named pipe", notRegular],
@@ -105,6 +110,12 @@ describe("models.json or auth.json is no regular file", () => {
     ["bob logout", "auth.json", "a link to /dev/null", notRead("bob logout")],
     ["a start", "auth.json", "a link to itself", noLook],
     ["bob login", "models.json", "a link to itself", noLook],
+    [
+      "bob login",
+      "auth.json",
+      "a link to itself",
+      (p) => `bob login agent-a: cannot read ${p} (ELOOP)`,
+    ],
   ];
   // In a child process with a limit: a read by path would wait for a pipe's writer.
   it.each(cases)(
@@ -114,7 +125,7 @@ describe("models.json or auth.json is no regular file", () => {
       const piDir = join(agent, ".pi-agent");
       mkdirSync(join(agent, "work"), { recursive: true });
       mkdirSync(piDir);
-      const storedKey = what === "a voice model beside a stored key";
+      const keyInAuth = what === "a voice model beside a primary with its key in auth.json";
       writeFileSync(
         join(agent, "bob.yaml"),
         [
@@ -122,10 +133,10 @@ describe("models.json or auth.json is no regular file", () => {
           "  id: agent-a",
           "  role: coder",
           "provider:",
-          `  name: ${storedKey ? "openai" : "ollama"}`,
+          `  name: ${keyInAuth ? "openai" : "ollama"}`,
           "  model: m1",
           "  context_window: 65536",
-          ...(storedKey ? [] : ["  base_url: http://127.0.0.1:9/v1"]),
+          ...(keyInAuth ? [] : ["  base_url: http://127.0.0.1:9/v1"]),
           ...(what === "a start with fallbacks"
             ? [
                 "  fallbacks:",
