@@ -1,29 +1,24 @@
-// The ONE text of the `bob position adopt` remedy a refusal names (#674).
-//
-// A refusal that tells the operator to re-adopt the agent is only useful when
-// the command it prints looks at the agent that was refused. `bob position`
-// resolves agents under `$HOME/agents` unless it is given `--agents-root`, so
-// the printed command carries that flag whenever the agent lives elsewhere.
+// The `bob position adopt` command that a refusal names (#674). It must look at the
+// agent that was refused, so it carries `--agents-root` when that agent's folder is
+// not in the default one, and it must work when it is pasted into a shell.
 
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 
-// The default agents root `bob position` uses; `src/cli.ts` builds its two
-// `position` commands from this same function.
+// The agents root of `bob position` without `--agents-root` (`src/cli.ts`).
 export function defaultPositionAgentsRoot(): string {
   return `${process.env.HOME}/agents`;
 }
 
-// A POSIX-shell single-quoted word: everything literal, a single quote written
-// as '\''.
-function shellQuote(path: string): string {
-  return `'${path.replace(/'/g, "'\\''")}'`;
-}
+const quoted = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
 
-// `bob position adopt <agent> --as <position>`, plus `--agents-root '<root>'`
-// when the agent's folder is not under the default root.
-export function positionAdoptCommand(name: string, positionName: string, agentDir: string): string {
-  const base = `bob position adopt ${name} --as ${positionName}`;
-  const agentsRoot = dirname(agentDir);
-  if (agentsRoot === defaultPositionAgentsRoot()) return base;
-  return `${base} --agents-root ${shellQuote(agentsRoot)}`;
+// `positionName` undefined: the refusal does not know it. The operator puts the name in.
+export function positionAdoptCommand(
+  name: string,
+  positionName: string | undefined,
+  agentDir: string,
+): string {
+  const base = `bob position adopt ${name} --as ${positionName ?? quoted("<position>")}`;
+  const agentsRoot = resolve(dirname(agentDir));
+  if (agentsRoot === resolve(defaultPositionAgentsRoot())) return base;
+  return `${base} --agents-root ${quoted(agentsRoot)}`;
 }
