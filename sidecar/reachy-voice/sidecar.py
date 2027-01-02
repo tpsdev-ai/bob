@@ -52,9 +52,9 @@ Listening (capture on):
     is a block that the loop took, with a sample that is not 0; sound from an earlier
     opening can count;
   - the device and its mute are read before each opening, and in the loop's next round
-    when CoreAudio tells of a change. A change of this device (its rate, input streams,
-    life or mute) drops what was heard and closes the input. A change of the list of
-    devices does so when this device is another one or gone;
+    when CoreAudio tells of a change. What was heard is dropped and the input closed
+    when this device's mute or life changed, also when it is back by then, and when the
+    reading finds another device, none, or one with a wrong rate or no input stream;
   - until that reading a change waits. The loop looks for one under the lock under
     which CoreAudio's threads note it before a transcript's first byte and before
     sound for the speech-to-text program: neither goes out while one waits. Without
@@ -74,9 +74,9 @@ Listening (capture on):
     another one is open is dropped and counted. The program ends each answer with
     a NUL byte; an answer without it was cut off and gives no text. --stt-model is
     hashed at startup, for the health line;
-  - an accepted `say`, a valid `configure`, the end of the connection, a change of this
-    device and a buffer that CoreAudio did not take back drop what was heard before,
-    once the loop handles them. Right before a transcript's first byte the loop also
+  - an accepted `say`, a valid `configure`, the end of the connection, such a change of
+    the device and a buffer that CoreAudio did not take back drop what was heard
+    before, once the loop handles them. Right before a transcript's first byte the loop also
     looks whether a command waits to be read; if so, the transcript waits. A command
     that arrives after that look can cross it. A transcript that has begun can finish
     across a command or a change.

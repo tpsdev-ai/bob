@@ -356,8 +356,6 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
   it.concurrent.each([
     ["the mute goes on and off", again.mute],
     ["the device dies and is alive", again.life],
-    ["its rate goes to 44100 and back", again.rate],
-    ["its input streams go and come back", again.streams],
   ])(
     "when %s before the loop looks, what was heard is gone and the input is another one",
     async (_, cycle) => {
@@ -421,17 +419,44 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
   const REOPENED = [...CLOSED, ...OPENED];
   const LOST: [string, string, string[], string[]][] = [
     ["the mute goes on and off", again.mute, [], REOPENED],
-    ["its rate goes to 44100 and back", again.rate, [], REOPENED],
-    ["its input streams go and come back", again.streams, [], REOPENED],
     ["the device goes", "audio.unplug(7)", [MISSING], CLOSED],
     ["its rate changes", "audio.set_rate(7, 44100)", [MISSING], CLOSED],
     ["its input streams go", "audio.set_streams(7, 0)", [MISSING], CLOSED],
   ];
   const HARMLESS = ["another device comes", "plug(9, 'another')"] as const;
+  const BACK = [
+    HARMLESS,
+    ["its rate goes to 44100 and back", again.rate],
+    ["its input streams go and come back", again.streams],
+  ] as const;
+
+  it.concurrent("a device that tells of its rate and streams at each start of its input: one start, and it listens", async () => {
+    const sc = await room("plug()");
+    const b = await client(sc);
+    await b.take(1);
+    await calls(sc);
+    await waiting(
+      sc,
+      SYSTEM,
+      "AudioQueueStart",
+      `[works(*args), ${again.rate}, ${again.streams}][0]`,
+    );
+    await b.configure(2);
+    expect(await b.take(1)).toEqual([SILENT]);
+    await settled(sc);
+    expect(await calls(sc)).toEqual([...CLOSED, ...OPENED]);
+    await sc.run("say_aloud()");
+    expect(await b.take(2)).toEqual(["listening", TEXT]);
+  });
 
   it.concurrent.each([
     ...LOST,
-    [...HARMLESS, ["text: from before"], []] as [string, string, string[], string[]],
+    ...BACK.map(([what, notice]): (typeof LOST)[number] => [
+      what,
+      notice,
+      ["text: from before"],
+      [],
+    ]),
   ])("when %s (%s) while a text is being decoded: bob's lines, and the input", async (...given) => {
     const [, notice, lines, input] = given;
     const sc = await room("plug()", { manner: { answer: "from before" } });
@@ -456,7 +481,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       ["program", "it._hearing", "step", "waiting()", []] as const,
     ].flatMap(([at, object, method, when, sent]) => [
       ...LOST.map(([what, notice]) => [what, at, notice, object, method, when, sent] as const),
-      [HARMLESS[0], at, HARMLESS[1], object, method, when, [6400]] as const,
+      ...BACK.map(([what, notice]) => [what, at, notice, object, method, when, [6400]] as const),
     ]),
   )(
     "when %s while the loop is at the %s: what the program gets of the sound from before",
@@ -473,7 +498,7 @@ describe.skipIf(!DARWIN)("bob#356 V2b 3c-2 — the microphone, with a stand-in f
       await settled(sc);
       await until(() => sc.stt.got.every((u) => u.whole || u.over), "the end");
       expect(sc.stt.got.map((u) => u.sound.length)).toEqual([...sent]);
-      if (notice === HARMLESS[1]) expect(await b.take(2)).toEqual(["listening", TEXT]);
+      if (sent.at(0)) expect(await b.take(2)).toEqual(["listening", TEXT]);
       expect(await sc.run("dirty()")).toBe(0);
     },
   );

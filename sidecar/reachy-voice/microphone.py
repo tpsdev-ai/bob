@@ -109,6 +109,7 @@ RATE = address("nsrt")
 ALIVE = address("livn")
 INPUT_STREAMS = address("stm#", "inpt")
 INPUT_MUTE = address("mute", "inpt")
+LOSSES = (ALIVE.selector, INPUT_MUTE.selector)  # a change of these: what was heard goes
 ACCEPTED_TRANSPORTS = (four("usb "), four("bltn"))
 CURRENT_DEVICE = four("aqcd")
 UTF8 = 0x08000100
@@ -358,9 +359,10 @@ class Microphone:
             )
             self._watched.remove((device, which))
 
-    def _change(self, changed, *rest):
-        # With a change of this device, not with one of the list, what was heard goes.
-        self._changed(changed != HARDWARE)
+    def _change(self, _, count, addresses, *rest):
+        # The others count by what the reading finds: a device that tells of its rate or
+        # streams when its input starts would else be opened again and again.
+        self._changed(any(addresses[at].selector in LOSSES for at in range(count)))
         return 0
 
     def open(self, take, waits):
