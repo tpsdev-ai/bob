@@ -1203,16 +1203,17 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
   // resident policy on top — i.e. the same call every launch path makes. So
   // doctor fails on exactly what a session would refuse: an allowlist that
   // widens past the role, a role bob cannot read, a name pi cannot enable.
+  const refused = (err: unknown): DoctorCheck => ({
+    name,
+    status: "fail",
+    detail: err instanceof Error ? err.message : String(err),
+    fix: "correct what the message names, then run bob doctor again",
+  });
   let policy: ToolPolicy;
   try {
     policy = resolveAgentToolPolicy(yamlText);
   } catch (err) {
-    return {
-      name,
-      status: "fail",
-      detail: err instanceof Error ? err.message : String(err),
-      fix: "correct what the message names, then run bob doctor again",
-    };
+    return refused(err);
   }
   // A name can be real in bob's catalog and still not exist for THIS agent: pi
   // enables only the tools the loaded capabilities register, and the session
@@ -1289,12 +1290,7 @@ function toolAllowlistCheck(yamlPath: string): DoctorCheck {
     try {
       servicePolicy = resolveAgentToolPolicy(yamlText, { persistent: true });
     } catch (err) {
-      return {
-        name,
-        status: "fail",
-        detail: err instanceof Error ? err.message : String(err),
-        fix: "correct what the message names, then run bob doctor again",
-      };
+      return refused(err);
     }
   }
   const residency = persistentService
