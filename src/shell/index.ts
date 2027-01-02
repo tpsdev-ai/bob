@@ -239,6 +239,7 @@ export {
   runPersistent,
   startPersistent,
 } from "./persistent.js";
+export { defaultPositionAgentsRoot, positionAdoptCommand } from "./position-remedy.js";
 export {
   type AdoptOptions,
   type AdoptResult,
