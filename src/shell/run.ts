@@ -29,7 +29,9 @@ import { randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  constants,
   existsSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -3260,9 +3262,25 @@ export function mapBobProviderToPi(bobProvider: string, registry?: ProviderRegis
 }
 
 // Read soul.md (the appended persona). Returns "" when absent so the session
-// falls back to pi's default system prompt.
+// falls back to pi's default system prompt. What is there, or what a link leads
+// to, must be a regular file. O_NONBLOCK: a named pipe's open waits for a writer.
 function readSoul(agentDir: string): string {
   const soulPath = join(agentDir, "soul.md");
-  if (!existsSync(soulPath)) return "";
-  return readFileSync(soulPath, "utf8");
+  let fd: number;
+  try {
+    fd = openSync(soulPath, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw err;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error(
+        `bob: ${soulPath} is not a regular file. Put the agent's soul there as a text file, then run the command again.`,
+      );
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }

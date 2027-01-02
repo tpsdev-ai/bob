@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
 import {
   existsSync,
   mkdirSync,
@@ -6,10 +8,12 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildIdentityLine, readBuildInfo } from "../../src/shell/build-info.js";
 import type { RunSession, RunSessionConfig, RunSessionFactory } from "../../src/shell/run.js";
 import { assertCapabilitiesLoaded, resolveRunConfig, runAgent } from "../../src/shell/run.js";
@@ -1118,5 +1122,205 @@ describe("provider.notice_channel start checks (#579 slice 2)", () => {
     expect(lastConfig()?.providerNotice).toBeUndefined();
     expect(lastConfig()?.turnAdmission).toBeUndefined();
     expect(existsSync(join(agentsRoot, "testbot", "provider-refusal.json"))).toBe(false);
+  });
+});
+
+// bob#674 (points 8 and 9): soul.md is read only for a session that holds no
+// web, and only when it is a regular file. Before, the read of a named pipe there
+// waited for a writer, and the read of a folder failed with a bare EISDIR.
+const CHILD_TIMEOUT_MS = 10_000;
+const SOUL_RUN_MODULE = fileURLToPath(new URL("../../src/shell/run.ts", import.meta.url));
+
+describe("soul.md that is no regular file (#674)", () => {
+  let root: string;
+  let agentsRoot: string;
+  let agentDir: string;
+
+  function writeAgent(
+    opts: { role?: string; allow?: string[]; allowResidentWeb?: boolean } = {},
+  ): void {
+    agentDir = join(agentsRoot, "agent-a");
+    mkdirSync(join(agentDir, "work"), { recursive: true });
+    mkdirSync(join(agentDir, ".pi-agent"), { recursive: true });
+    const lines = [
+      "agent:",
+      "  id: agent-a",
+      "  name: Agent A",
+      `  role: ${opts.role ?? "reviewer"}`,
+      "",
+      "provider:",
+      "  name: anthropic",
+      "  model: claude-sonnet-4-6",
+      "",
+      "tools:",
+      "  allow:",
+      ...(opts.allow ?? ["read"]).map((tool) => `    - ${tool}`),
+    ];
+    if (opts.allowResidentWeb !== undefined) {
+      lines.push(`  allowResidentWeb: ${opts.allowResidentWeb}`);
+    }
+    writeFileSync(join(agentDir, "bob.yaml"), `${lines.join("\n")}\n`);
+  }
+
+  // resolveRunConfig in a child process: with the old code the pipe case blocks
+  // in its read for good, so the 10 s limit turns that into a failed case
+  // instead of a stuck suite.
+  function resolveInChild(): {
+    code: number | null;
+    signal: string | null;
+    stdout: string;
+    stderr: string;
+  } {
+    const probe = join(root, "soul-probe.ts");
+    writeFileSync(
+      probe,
+      [
+        `import { resolveRunConfig } from ${JSON.stringify(SOUL_RUN_MODULE)};`,
+        "const agentsRoot = process.argv[2] as string;",
+        "try {",
+        '  const cfg = resolveRunConfig({ name: "agent-a", agentsRoot });',
+        '  console.log("NO-THROW:" + cfg.config.appendSystemPrompt);',
+        "} catch (err) {",
+        '  console.log("THREW:" + (err as Error).message);',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const run = spawnSync(process.execPath, [probe, agentsRoot], {
+      encoding: "utf8",
+      timeout: CHILD_TIMEOUT_MS,
+      // SIGKILL when the child takes longer than that.
+      killSignal: "SIGKILL",
+    });
+    return {
+      code: run.status,
+      signal: run.signal,
+      stdout: run.stdout ?? "",
+      stderr: run.stderr ?? "",
+    };
+  }
+
+  function refusal(soulPath: string): string {
+    return `bob: ${soulPath} is not a regular file. Put the agent's soul there as a text file, then run the command again.`;
+  }
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "bob-soul-674-"));
+    agentsRoot = join(root, "agents");
+    mkdirSync(agentsRoot, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["a folder", (soulPath: string) => mkdirSync(soulPath)],
+    [
+      "a named pipe",
+      (soulPath: string) => {
+        const made = spawnSync("mkfifo", [soulPath], {
+          encoding: "utf8",
+          timeout: CHILD_TIMEOUT_MS,
+        });
+        expect(made.status).toBe(0);
+      },
+    ],
+    [
+      "a link to a folder",
+      (soulPath: string) => {
+        const target = join(root, "soul-target-dir");
+        mkdirSync(target);
+        symlinkSync(target, soulPath);
+      },
+    ],
+    ["a link to a device", (soulPath: string) => symlinkSync("/dev/null", soulPath)],
+  ])(
+    "refuses %s in place of soul.md, naming the path",
+    (_what, build) => {
+      writeAgent();
+      const soulPath = join(agentDir, "soul.md");
+      build(soulPath);
+      expect(resolveInChild()).toEqual({
+        code: 0,
+        signal: null,
+        stdout: `THREW:${refusal(soulPath)}\n`,
+        stderr: "",
+      });
+    },
+    // Above the child's own 10 s limit, so a hanging read fails THIS case on
+    // its assertion rather than on the runner's default timeout.
+    20_000,
+  );
+
+  it("reads a soul.md that is a link to a regular file", () => {
+    writeAgent();
+    const target = join(root, "soul-copy.md");
+    writeFileSync(target, "Linked persona.");
+    symlinkSync(target, join(agentDir, "soul.md"));
+
+    const res = resolveRunConfig({ name: "agent-a", agentsRoot });
+
+    expect(res.config.appendSystemPrompt).toBe("Linked persona.");
+  });
+
+  it("reads the file that it checked, not the one that has its name by then", () => {
+    writeAgent();
+    const soulPath = join(agentDir, "soul.md");
+    writeFileSync(soulPath, "The checked one.");
+    const checked = fs.fstatSync;
+    const check = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
+      const stats = checked(fd);
+      rmSync(soulPath);
+      writeFileSync(soulPath, "Another one.");
+      return stats;
+    }) as typeof fs.fstatSync);
+    try {
+      const res = resolveRunConfig({ name: "agent-a", agentsRoot });
+      expect(res.config.appendSystemPrompt).toBe("The checked one.");
+      expect(check).toHaveBeenCalledTimes(1);
+      expect(readFileSync(soulPath, "utf8")).toBe("Another one.");
+    } finally {
+      check.mockRestore();
+    }
+  });
+
+  it("reports an error of the open as it comes: a link that leads to itself", () => {
+    writeAgent();
+    const soulPath = join(agentDir, "soul.md");
+    symlinkSync(soulPath, soulPath);
+    let refusal: unknown;
+    try {
+      resolveRunConfig({ name: "agent-a", agentsRoot });
+    } catch (err) {
+      refusal = err;
+    }
+    expect(refusal).toMatchObject({ code: "ELOOP", path: soulPath, syscall: "open" });
+  });
+
+  it("gives an empty prompt without soul.md, and with a link that leads nowhere", () => {
+    writeAgent();
+    expect(resolveRunConfig({ name: "agent-a", agentsRoot }).config.appendSystemPrompt).toBe("");
+
+    symlinkSync(join(root, "missing-soul.md"), join(agentDir, "soul.md"));
+    expect(resolveRunConfig({ name: "agent-a", agentsRoot }).config.appendSystemPrompt).toBe("");
+  });
+
+  it("reads the soul for a resident agent, not for a web session (#674 point 9)", () => {
+    // A web tool in the allowlist with the role's resident-web opt-in narrowed
+    // off: only the resident policy leaves web_search out.
+    writeAgent({ role: "ea", allow: ["web_search"], allowResidentWeb: false });
+    const soulPath = join(agentDir, "soul.md");
+    const soul = (persistent: boolean) =>
+      resolveRunConfig({ name: "agent-a", agentsRoot, persistent }).config.appendSystemPrompt;
+
+    writeFileSync(soulPath, "Resident persona.");
+    expect(soul(true)).toBe("Resident persona.");
+    expect(soul(false)).toBe("");
+
+    rmSync(soulPath);
+    mkdirSync(soulPath);
+    expect(() => soul(true)).toThrow(refusal(soulPath));
+    expect(soul(false)).toBe("");
   });
 });
