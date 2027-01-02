@@ -303,25 +303,49 @@ loads nothing that is loaded, and checks both jobs.
 **Fail-closed default.** This installation has no automatic bootstrap. `--check`
 verifies the loaded domain, plist path and command, not who loaded it. Step 1
 creates the account hidden, without a password, login shell or writable home,
-so as created it has no session; how it gets one, and whether anything may
-replace the operator's `start` across reboots, is the OQ1 host measurement
-(step 7).
+so as created it has no session. Whether anything may replace the operator's
+`start` across reboots is the OQ1 host measurement (step 7).
 
-**The login itself is not measured yet.** As step 1 makes the account, a login should
-fail: it has no password, and on macOS 27.2 the PAM service `authorization` asks
-`pam_opendirectory`, which refuses an account whose shell is `/usr/bin/false`
-([Apple's source](https://github.com/apple-oss-distributions/pam_modules/blob/pam_modules-217.100.6/common/Common.c#L489)).
-That the login at the screen uses this service is an assumption. So the smallest change
-to try is a password, which `passwd` asks for, and a shell. `voice-host.sh` does neither:
+**The account's login.** As step 1 makes the account, macOS refuses its login at the screen
+("Your account has been disabled"). These commands let it in there, and keep it out of
+Remote Login. `voice-host.sh` runs none of them:
 
 ```sh
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /Users/$SIDECAR_USER
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/true
+echo "DenyUsers $SIDECAR_USER" | sudo tee /etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
+sudo defaults write /Library/Preferences/com.apple.loginwindow SHOWFULLNAME -bool true
+sudo defaults write /Library/Preferences/.GlobalPreferences MultipleSessionEnabled -bool true
 sudo passwd $SIDECAR_USER
-sudo dscl . -create /Users/$SIDECAR_USER UserShell /bin/zsh
 ```
 
-With them the account can also log in through Remote Login, where that is open to all
-users. Whether the home `/var/empty`, which the account cannot write, holds a session
-and the microphone's grant is open, too.
+- **Home:** macOS makes the folder at the first login. With `/var/empty` that login stopped
+  at the wallpaper.
+- **Shell:** `/usr/bin/true` is enough for the login window, and gives no shell.
+- **Remote Login:** where it is open to all users, it takes the password of an account with
+  that shell. That gives no shell and no command, but a tunnel. `DenyUsers` refuses the account.
+- **Login window:** the account is hidden, so the window has to ask for a name
+  (`SHOWFULLNAME`). With the second setting another account can be logged in at the same time.
+  From that account's screen the way there is the user icon in the menu bar, then
+  **Login Window…**.
+
+**Leave `$SIDECAR_USER` on the screen.** It can be locked, and the display can sleep. While
+another account is on the screen the sidecar speaks, but macOS gives it silence in place of
+the microphone. After a log out or a restart, log it in and type `start` again. The
+microphone's grant stays.
+
+All this was measured in a virtual Mac with macOS 27.2, on 2027-01-02, with a made sound
+device. To take it back, after `back`:
+
+```sh
+sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty
+sudo rm /etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
+sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
+sudo defaults delete /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
+```
+
+The password and the folder `/Users/$SIDECAR_USER` stay.
 
 ### The launcher
 

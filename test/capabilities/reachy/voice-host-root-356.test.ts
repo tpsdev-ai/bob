@@ -2,7 +2,8 @@
 // (GitHub's). It makes the account and the group of the RUNBOOK's step 1 and a version from before, so it runs
 // with BOB_VOICE_HOST_PROOFS=1 only. Stand-ins in the folder: the wheel, the speech-to-text program, the voice,
 // the models and the list of the microphones. The sidecar's account does not log in at the screen, so `start` ends
-// there. Its lines that would then ask whether the job runs, and read the log, are tried here on their own.
+// there. Its lines that would then load the jobs, ask whether the job runs, and read the log, are tried here on
+// their own.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -109,8 +110,15 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
           code: 1,
           err: expect.stringContaining("another install, start or back is still at work"),
         });
-        // The script's own lines, on a log in the folder of the sidecar's account (0700), and on a job that runs.
+        // The script's own lines: on a job file of root's next to the real ones, on a log in the folder of the
+        // sidecar's account (0700), and on a job that runs.
         const own = readFileSync(join(ROOT, "scripts/voice-host.sh"), "utf8");
+        const load = /^ *launchctl bootstrap "gui\/\$uid" ("[^"]*") \|\|$/m.exec(own)?.[1];
+        const trial = `${BOB}/reachy-voice/bob.trial.plist`;
+        done(`sed 's/${VOICE}/bob.trial/' ${at}/old.plist >${trial}`);
+        done(`BOB=${BOB} label=bob.trial; launchctl bootstrap system ${load}`);
+        expect(done("launchctl print system/bob.trial")).toContain(`\tpath = ${trial}\n`);
+        done(`launchctl bootout system/bob.trial && rm ${trial}`);
         const runs = /^runs\(\) .*$/m.exec(own)?.[0] ?? "exit 99";
         const log = /^ *last=.*$/m.exec(own)?.[0] ?? "exit 99";
         done(`sudo -u jarvis-sidecar sh -c 'printf "first\\nlast\\n" >${STATE}/log/sidecar.log'`);
@@ -127,7 +135,7 @@ describe.skipIf(process.platform !== "darwin" || process.env.BOB_VOICE_HOST_PROO
     );
 
     afterAll(() => {
-      root(`launchctl bootout system/${VOICE}`);
+      root(`launchctl bootout system/${VOICE}; launchctl bootout system/bob.trial`);
       rmSync(at, { recursive: true, force: true });
     });
   },
