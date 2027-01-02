@@ -101,7 +101,7 @@ export function applyModelScaffold(
       )
     ) {
       throw new Error(
-        "bob models: voice.provider names a model that the provider block names too, not at the same address, and models.json holds one address for a model. Give both the same base_url.",
+        "bob models: voice.provider names a model that the provider block names too, and bob.yaml and the provider registry do not give both the same address; models.json holds one address for a model. Give both the same base_url.",
       );
     }
     targets.push({ ...voice, beside: true });

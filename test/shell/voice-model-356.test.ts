@@ -150,7 +150,15 @@ interface Asked {
 const sse = (delta: object, finish: string) =>
   `data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`;
 
-/** The voice provider: it calls reachy_say, and ends the turn after the tool's result. */
+/** The voice model's answer: it calls reachy_say, and ends the turn after the tool's result. */
+function voiceAnswer(body: Asked): string {
+  const call = { name: "reachy_say", arguments: '{"text":"It is noon."}' };
+  return body.messages.at(-1)?.role === "tool"
+    ? sse({ content: "done" }, "stop")
+    : sse({ tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] }, "tool_calls");
+}
+
+/** The voice provider. */
 async function voiceServer(status = 200): Promise<{ baseUrl: string; asked: Asked[] }> {
   const asked: Asked[] = [];
   const server = createServer(async (req, res) => {
@@ -159,15 +167,7 @@ async function voiceServer(status = 200): Promise<{ baseUrl: string; asked: Aske
     const body = JSON.parse(text) as Asked;
     asked.push(body);
     res.writeHead(status, { "content-type": "text/event-stream" });
-    const call = { name: "reachy_say", arguments: '{"text":"It is noon."}' };
-    res.end(
-      body.messages.at(-1)?.role === "tool"
-        ? sse({ content: "done" }, "stop")
-        : sse(
-            { tool_calls: [{ index: 0, id: "c1", type: "function", function: call }] },
-            "tool_calls",
-          ),
-    );
+    res.end(voiceAnswer(body));
   });
   servers.push(server);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -363,6 +363,38 @@ describe("a voice turn and its model (#356)", () => {
   }, 60_000);
 });
 
+describe("a voice turn and the host's Google policy (#356)", () => {
+  it("asks an address that the policy listed when the session was built until the turn ends, and the next voice turn asks nothing", async () => {
+    const own = ownProvider();
+    const address = "http://192.168.1.20:11434/v1";
+    const policy = (lanModelPins: string[]) =>
+      writeGooglePolicy(join(root, "host"), basePolicy({ agent: AGENT, lanModelPins }));
+    const asked: Asked[] = [];
+    const others = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== `${address}/chat/completions`) return others(input, init);
+      asked.push(JSON.parse(String(init?.body)));
+      policy([]); // the address leaves the list during the turn
+      return new Response(voiceAnswer(asked.at(-1) as Asked), {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as typeof globalThis.fetch;
+    writeAgent(entry("ollama", address));
+    applyModelScaffold(AGENT, root, registry());
+    policy(["192.168.1.20"]);
+    const world = await start();
+    try {
+      await world.handle.admitTurn(VOICE, SPOKEN);
+      expect(asked).toHaveLength(2);
+      const next = world.handle.admitTurn({ ...VOICE, utteranceId: "utt_2" }, SPOKEN);
+      await expect(next).rejects.toThrow("is not loopback or a host-ratified address");
+      expect([asked.length, own.length]).toEqual([2, 0]);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+});
+
 describe("voice.provider at the start (#356)", () => {
   /** What the start says, and how many sessions it built. */
   async function startOf(voice: string[], own?: string[]) {
@@ -417,13 +449,16 @@ describe("voice.provider at the start (#356)", () => {
       "voice.provider: must be a mapping with name, model and context_window.",
     ],
   ])("refuses %s, with the line of the key", async (_title, voice, said) => {
-    const start = await startOf(voice);
-    expect(start.said).toMatch(/^bob\.yaml "voice:" block, line \d+: /);
-    const line = Number(/line (\d+)/.exec(start.said)?.[1]);
-    const yaml = readFileSync(join(root, AGENT, "bob.yaml"), "utf8").split("\n");
-    expect(yaml[line - 1]).toMatch(/^ {2}provider:/);
-    expect(start.said).toContain(said);
-    expect(start.sessions).toBe(0);
+    // The second file has a line more above the block.
+    for (const own of [OWN_PROVIDER, [...OWN_PROVIDER, "  # a comment"]]) {
+      const start = await startOf(voice, own);
+      const yaml = readFileSync(join(root, AGENT, "bob.yaml"), "utf8").split("\n");
+      const line = yaml.findIndex((text) => text.startsWith("  provider:")) + 1;
+      expect(start).toEqual({
+        said: expect.stringContaining(`bob.yaml "voice:" block, line ${line}: ${said}`),
+        sessions: 0,
+      });
+    }
   });
 
   const NOT_LOCAL = "is not loopback or a host-ratified address";
@@ -497,12 +532,16 @@ describe("voice.provider at the start (#356)", () => {
 
   it("refuses a voice block that is not a mapping, and an unknown key in it, with the line", () => {
     const keys = "wakeName, capture, provider.";
-    expect(() => readVoiceProvider("agent:\n  id: a\nvoice: jarvis\n")).toThrow(
-      `bob.yaml "voice:" block, line 3: must be a mapping with the keys ${keys}`,
-    );
-    expect(() => readVoiceProvider("voice:\n  capture: false\n  bogus: 1\n")).toThrow(
-      `bob.yaml "voice:" block, line 3: unknown key "bogus" — supported keys are ${keys}`,
-    );
+    for (const above of [0, 2]) {
+      const read = (voice: string) => () =>
+        readVoiceProvider(`${"# a line\n".repeat(above)}${voice}`);
+      expect(read("voice: jarvis\n")).toThrow(
+        `bob.yaml "voice:" block, line ${above + 1}: must be a mapping with the keys ${keys}`,
+      );
+      expect(read("voice:\n  capture: false\n  bogus: 1\n")).toThrow(
+        `bob.yaml "voice:" block, line ${above + 3}: unknown key "bogus" — supported keys are ${keys}`,
+      );
+    }
   });
 
   it("starts with the README's example", async () => {
@@ -566,6 +605,19 @@ describe("bob models writes the voice provider's model (#356)", () => {
       "bob models: voice.provider names a model that the provider block names too",
     );
     expect(existsSync(join(root, AGENT, ".pi-agent", "models.json"))).toBe(false);
+  });
+
+  it("refuses a model whose address bob.yaml and the registry do not tell, also when models.json has it", () => {
+    writeAgent(entry("omlx", LOCAL, "own-model"), ["  name: omlx", ...OLLAMA.slice(1)]);
+    const path = join(root, AGENT, ".pi-agent", "models.json");
+    const before = JSON.stringify({
+      providers: { omlx: { baseUrl: LOCAL, models: [{ id: "own-model" }] } },
+    });
+    writeFileSync(path, before);
+    expect(scaffold).toThrow(
+      "bob.yaml and the provider registry do not give both the same address; models.json holds one address for a model. Give both the same base_url.",
+    );
+    expect(readFileSync(path, "utf8")).toBe(before);
   });
 
   it("takes a model that the provider block names at the same address, and another model of a fallback", () => {

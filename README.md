@@ -1415,10 +1415,10 @@ handshake, any line but the health reply refuses the link). (`voice-v1.test.ts`;
   step 4; matched by uid in the OS account database).
   (`isolation.test.ts`; `voice-sidecar.test.ts`; `handshake-socket.test.ts`.)
 
-**The model of a voice turn.** A voice turn runs on `voice.provider`, never on the agent's own
-provider. Its session is private from its creation: it may ask only a model without a key, on this
-machine by its literal address or at a private-network address that the host's Google policy lists.
-Without the setting a voice turn is refused. The setting has the form of one `provider.fallbacks`
+**The model of a voice turn.** A voice turn runs on `voice.provider` and never falls back to the
+agent's own provider. Its session is private from its creation: it may ask only a model without a
+key, on this machine by its literal address or at a private-network address that the host's Google
+policy lists when the session is built. Without the setting a voice turn is refused. The setting has the form of one `provider.fallbacks`
 entry. For a local Ollama:
 
 ```yaml
@@ -1434,8 +1434,8 @@ voice:
 Then run `bob models <agent>`, which writes the model to `models.json`. With `voice.provider` set, a
 running agent does not start when a private session may not ask that provider, when its model is not in
 `models.json` at that address, or when the agent's own provider takes its key from `auth.json` and that
-key refers to an environment variable. What the voice provider answers or refuses changes nothing in
-`provider-refusal.json`. (`test/shell/voice-model-356.test.ts`.)
+key refers to an environment variable. What the voice provider answers or refuses in a voice turn changes
+nothing in `provider-refusal.json`. (`test/shell/voice-model-356.test.ts`.)
 
 What S3 does NOT do: any turn injection into the pi session (S1, behind bob#147),
 any body/head motion on real hardware, or memory-backed speech. Voice V1 adds no
