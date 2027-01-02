@@ -896,11 +896,10 @@ The values come from what the earlier steps install, except `STT_SHA256`:
   sidecar does not take one yet.
 
 `--only mute,cable` runs the named exercises; one Enter ends the exercise that
-runs, and an exercise whose Enter never comes ends the run with exit 1. It
-prints each transcript and each playback report, and a health line when it says
-something else than the one before, with the seconds since the command started;
-other lines are not shown. Press Enter when the text says to, and judge each exercise
-by this table:
+runs, and the end of stdin before the last Enter ends the run with exit 1. It
+prints each transcript and each playback report, and the state of the ears when
+what it shows of it changes, with the seconds since the command started. Press
+Enter when the text says to, and judge each exercise by this table:
 
 | Exercise | Passes when |
 | --- | --- |

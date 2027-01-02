@@ -262,13 +262,14 @@ describe("what each line shows", () => {
       () => run.output().includes("Press Enter after five questions"),
       "the phrase prompt",
     );
-    // The batch: three transcripts, and several health lines of which one
-    // repeats the one before.
+    // The batch: four transcripts, and three health lines of which only the last
+    // says something new.
     send(conn, [
       health(generation),
       transcript(said),
       transcript("hello there"),
       transcript("hey jarvis"),
+      transcript("hey jarvis \u{1F9E1}"),
       play(OTHER, "started"),
       health(generation),
       health(generation, { muted: true }),
@@ -287,11 +288,12 @@ describe("what each line shows", () => {
       "heard: (26 UTF-16 units, shown only on a terminal), after the name: (15 UTF-16 units, shown only on a terminal)",
       "heard: (11 UTF-16 units, shown only on a terminal), no name in it",
       "heard: (10 UTF-16 units, shown only on a terminal), after the name: no letter or number",
+      "heard: (13 UTF-16 units, shown only on a terminal), after the name: no letter or number",
       "another playback: started",
       "ears: listening, muted",
     ]);
     expect(output).toContain(
-      "phrase: 3 transcripts, 1 with a letter or number after the name, 1 changes of the ears",
+      "phrase: 4 transcripts, 1 with a letter or number after the name, 1 changes of the ears",
     );
   }, 20_000);
 
@@ -342,6 +344,43 @@ describe("what each line shows", () => {
       expect(run.output()).not.toContain("toString");
     }
   }, 20_000);
+
+  it("prints no ears code bob does not know", async () => {
+    for (const code of ["bogus, muted", { toString: null }]) {
+      const side = await standIn((command, sock) => {
+        if (command.command === "configure") {
+          send(sock, [
+            health(command.args.generation as number, {
+              ears: { state: "error", code, sttModelHash: SHA_B },
+            }),
+          ]);
+        }
+      });
+      const run = launch([...baseArgs(side.socket), "--only", "phrase"], "\n");
+      expect(await run.done).toBe(0);
+      expect(run.output()).toContain("ears: error unknown code");
+      expect(run.output()).not.toContain("bogus");
+      expect(run.output()).not.toContain("toString");
+    }
+  }, 20_000);
+
+  it.each([
+    ["no", undefined],
+    ["a wrong", "yes"],
+  ])(
+    "does not call %s capture value off",
+    async (_what, capture) => {
+      const side = await standIn((command, sock) => {
+        if (command.command === "configure")
+          send(sock, [health(command.args.generation as number, { capture })]);
+      });
+      const run = launch([...baseArgs(side.socket), "--only", "phrase"], "\n");
+      expect(await run.done).toBe(0);
+      expect(run.output()).toContain("capture (missing or malformed)");
+      expect(run.output()).not.toContain("the sidecar reports it off");
+    },
+    20_000,
+  );
 
   it("shows a transcript's words only on a terminal", async () => {
     const side = await standIn((command, sock) => {
@@ -729,7 +768,13 @@ describe("what ends the run early", () => {
     const side = await standIn((command, sock) => {
       if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
     });
-    const run = launch([...baseArgs(side.socket), "--only", "phrase,playback"], "abc");
+    const run = launch([...baseArgs(side.socket), "--only", "phrase,playback"]);
+    await until(
+      () => run.output().includes("Press Enter after five questions"),
+      "the phrase prompt",
+    );
+    run.send("abc");
+    run.closeInput();
     expect(await run.done).toBe(1);
     expect(run.output()).toContain("the end of stdin");
     expect(run.output()).not.toContain("phrase: 0 transcripts");

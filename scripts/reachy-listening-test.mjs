@@ -140,7 +140,7 @@ function healthText(health, expect) {
   else text = `ears: ${state}`;
   if (health.muted) text += ", muted";
   const refused = checkEarsHealth(health, expect).map((failure) =>
-    failure.field === "capture"
+    failure.field === "capture" && health.capture === false
       ? `${failure.field} (the sidecar reports it off)`
       : earsFailureLabel(failure),
   );
@@ -295,10 +295,6 @@ export async function runListeningTest({
       current.playbackId = `play_${randomUUID()}`;
       out(`${name}: the command asks the sidecar to speak one line.`);
       out('Press Enter ten seconds after "playback ended".');
-      if (lines.ended?.()) {
-        endRun("the end of stdin");
-        break;
-      }
       try {
         await client.send("say", { text, playbackId: current.playbackId });
       } catch {
