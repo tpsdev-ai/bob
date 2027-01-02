@@ -326,6 +326,26 @@ describe("readProviderLimits — provider.fallbacks (#579)", () => {
     });
   }
 
+  it.each([
+    [
+      ["    - model: m", "      context_window: 65536"],
+      'needs a "name" (the provider to fall back to).',
+    ],
+    [["    - ollama-newton"], "each entry must be a mapping with name, model and context_window."],
+  ])("says %j and nothing else about it", (entries, said) => {
+    const head = ["provider:", "  name: ollama", "  model: own", "  context_window: 65536"];
+    // The line is that of the key, in quotes too.
+    for (const key of ["fallbacks", "'fallbacks'"]) {
+      let message = "";
+      try {
+        readProviderLimits([...head, `  ${key}:`, ...entries, ""].join("\n"));
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(`bob.yaml "provider:" block, line 5: provider.fallbacks[0]: ${said}`);
+    }
+  });
+
   it("refuses a provider's second name, naming the entry that repeats it", () => {
     const read = (...names: string[]) =>
       readProviderLimits(

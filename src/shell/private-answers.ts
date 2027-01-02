@@ -531,9 +531,18 @@ async function openPrivateModel(
   });
   const tag = new ProvenanceTag();
   tag.write("private", "google-read");
-  const binding = { rows: [{ runtime: row.runtime, auth: row.auth, endpoint }], ratified: [] };
+  const rows = [{ runtime: row.runtime, auth: row.auth, endpoint }];
+  const binding = { rows, model: id, ratified: [] };
   const budget = { maxOutputTokens: OUTPUT_TOKENS, reasoning: "off" } as const;
-  installBaseUrlTransport(runtime, PROVIDER, endpoint, row.request, budget, started?.key);
+  installBaseUrlTransport(
+    runtime,
+    PROVIDER,
+    endpoint,
+    row.request,
+    budget,
+    started?.key,
+    (requested) => assertPrivateModel(binding, requested),
+  );
   recordModelCalls(runtime, trail);
   installProvenanceGuard(runtime, { tag, binding });
   const model = runtime.getModel(PROVIDER, id);
@@ -732,8 +741,6 @@ export function createPrivateAnswers(options: PrivateAnswersOptions): AnswerQues
         onPayload: (body: unknown) => ({ ...(body as object), reasoning_effort: "none" }),
       };
       while (modelCalls < MODEL_CALLS) {
-        // A turn refuses while the model client's debug logging is on.
-        if (process.env.OPENAI_LOG?.trim() === "debug") throw new NoAnswer("OPENAI_LOG is debug");
         modelCalls += 1;
         const often = (name: string) => repeats.filter((tool) => tool === name).length > 1;
         const offered = reads.tools.filter(({ name }) => !paused.has(name) && !often(name));

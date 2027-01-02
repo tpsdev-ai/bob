@@ -153,6 +153,7 @@ const row = (
 });
 const binding = (r: ProvenanceRow, env: Record<string, string> = {}): ProvenanceBinding => ({
   rows: [r],
+  model: "m",
   ratified: [PIN],
   env: () => env,
 });
@@ -318,10 +319,28 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
     });
   });
 
+  it("another model than the session's configured one refuses at the same provider and address", async () => {
+    const local = row({ kind: "none" }, LOOPBACK);
+    for (const id of ["m2", "M", "", undefined]) {
+      const other = { ...model(local), id };
+      expect(await verbsOn(binding(local), other), String(id)).toEqual({
+        outcome: "refused",
+        transport: 0,
+      });
+      expect(await verbsOn(binding(local), other, { private: false }), String(id)).toEqual({
+        outcome: "sent",
+        transport: VERB_COUNT,
+      });
+    }
+    expect(privateModelRefusal(binding(local), { ...model(local), id: "m2" })).toBe(
+      "the request's model is not the one bob bound for this session",
+    );
+  });
+
   it("a hostname in a direct binding's ratified set permits nothing", async () => {
     const r = row({ kind: "none" }, "http://localhost:11434/v1");
     expect(
-      await verbsOn({ rows: [r], ratified: ["localhost"], env: () => ({}) }, model(r)),
+      await verbsOn({ rows: [r], model: "m", ratified: ["localhost"], env: () => ({}) }, model(r)),
     ).toEqual({
       outcome: "refused",
       transport: 0,
@@ -348,7 +367,10 @@ describe("bob#478 provenance — the strict auth×location matrix", () => {
       const saved = process.env[name];
       process.env[name] = "http://127.0.0.1:3128";
       try {
-        expect(await verbsOn({ rows: [local], ratified: [] }, model(local)), name).toEqual({
+        expect(
+          await verbsOn({ rows: [local], model: "m", ratified: [] }, model(local)),
+          name,
+        ).toEqual({
           outcome: "refused",
           transport: 0,
         });
@@ -412,7 +434,7 @@ describe("bob#478 provenance — the verb inventory", () => {
     expect(() =>
       installProvenanceGuard(extra as never, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/sendRaw is not in the verb inventory/);
     const accessor = new FakeRuntime();
@@ -495,7 +517,7 @@ describe("bob#478 provenance — the verb inventory", () => {
         expect(() =>
           installProvenanceGuard(runtime as never, {
             tag: new ProvenanceTag(),
-            binding: { rows: [], ratified: [] },
+            binding: { rows: [], model: "m", ratified: [] },
           }),
         ).toThrow(new RegExp(`${name} is not a function`));
         for (const verb of verbs) {
@@ -518,7 +540,7 @@ describe("bob#478 provenance — the verb inventory", () => {
     );
     installProvenanceGuard(runtime as never, {
       tag: new ProvenanceTag(),
-      binding: { rows: [], ratified: [] },
+      binding: { rows: [], model: "m", ratified: [] },
     });
     const after = runtime as unknown as Record<string, unknown>;
     for (const name of [...MODEL_RUNTIME_VERBS.wrapped, ...MODEL_RUNTIME_VERBS.refused]) {
@@ -554,7 +576,7 @@ describe("bob#478 provenance — the verb inventory", () => {
     expect(() =>
       installProvenanceGuard(runtime as never, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/already carries a provenance guard/);
   });
@@ -563,7 +585,7 @@ describe("bob#478 provenance — the verb inventory", () => {
     const runtime = new FakeRuntime();
     installProvenanceGuard(runtime as never, {
       tag: new ProvenanceTag(),
-      binding: { rows: [], ratified: [] },
+      binding: { rows: [], model: "m", ratified: [] },
     });
     const pinned = [
       ...MODEL_RUNTIME_VERBS.wrapped,
@@ -595,7 +617,10 @@ describe("bob#478 provenance — the verb inventory", () => {
       const runtime = new FakeRuntime();
       const tag = new ProvenanceTag();
       if (isPrivate) tag.write("private", "google-read");
-      installProvenanceGuard(runtime as never, { tag, binding: { rows: [], ratified: [] } });
+      installProvenanceGuard(runtime as never, {
+        tag,
+        binding: { rows: [], model: "m", ratified: [] },
+      });
       const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
       for (const name of MODEL_RUNTIME_VERBS.refused) {
         expect(() => r[name]?.({ provider: "p", id: "m" }, [], {}), name).toThrow(
@@ -692,7 +717,7 @@ describe("bob#478 provenance — the verb inventory", () => {
     const runtime = await ModelRuntime.create({ modelsPath: null });
     const tag = new ProvenanceTag();
     tag.write("private", "interpreter-input");
-    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
+    installProvenanceGuard(runtime, { tag, binding: { rows: [], model: "m", ratified: [] } });
     const message = await runtime.complete(
       {
         provider: "anthropic",
@@ -1123,6 +1148,7 @@ async function providerRuntime(
       tag,
       binding: {
         rows: LOCAL_ROWS.map((id) => ({ runtime: id, auth: { kind: "none" }, endpoint: LOOPBACK })),
+        model: "m",
         ratified: [],
         env: () => ({}),
       },
@@ -1331,8 +1357,8 @@ describe("provider operations follow the session's model policy", () => {
     expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
   });
 
-  it("the same routes send an allowed local request once each; runtime.streamSimple and stream reach the provider once, with one credential resolution", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+  it("the same routes send an untagged session's local request once each, with the credential resolved at most once", async () => {
+    const { runtime, modelOf } = await providerRuntime();
     const table = await routes(runtime, modelOf, "local");
     // models.* and the runtime's verbs resolve the credential themselves.
     const resolving = new Set([
@@ -1347,7 +1373,7 @@ describe("provider operations follow the session's model policy", () => {
       "models.completeSimple",
     ]);
     const sent = (route: string) => ({
-      result: "sent",
+      result: "sent" as const,
       provider: 1,
       getAuth: resolving.has(route) ? 1 : 0,
     });
@@ -1359,6 +1385,28 @@ describe("provider operations follow the session's model policy", () => {
         provider: 1,
         getAuth: 1,
       });
+    }
+  });
+
+  it("the same routes refuse a private session's request for its own local model, and say why", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const table = await routes(runtime, modelOf, "local");
+    // The runtime's own verbs take the model and resolve the credential; without bob's
+    // transport they end at a provider object.
+    const resolving = new Set(["runtime fetchDeferred", "runtime cancelDeferred"]);
+    const refused = (route: string) => ({
+      result: "refused" as const,
+      provider: 0,
+      getAuth: resolving.has(route) ? 1 : 0,
+    });
+    expect(await unexpectedOutcomes(table, refused)).toEqual([]);
+    const local = modelOf("local-a");
+    for (const target of [runtime.getProvider("local-a"), runtime.models]) {
+      const stream = (target as unknown as Provider).streamSimple(local, CONTEXT);
+      const ending = await (stream as { result(): Promise<Ending> }).result();
+      expect(ending?.errorMessage).toBe(
+        "bob: PRIVATE_MODEL_UNAVAILABLE: a private session sends its requests only through the runtime",
+      );
     }
   });
 
@@ -1400,20 +1448,6 @@ describe("provider operations follow the session's model policy", () => {
     }
   });
 
-  it("once the tag is promoted, a provider object refuses a model that names another provider, even a bound local one", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
-    const hosted = runtime.getProvider("hosted-n") as unknown as Provider;
-    const local = modelOf("local-a");
-    const found = await outcomeOf(() => hosted.streamSimple(local, CONTEXT));
-    expect(found).toEqual({ result: "refused", provider: 0, getAuth: 0 });
-    const message = await (
-      hosted.streamSimple(local, CONTEXT) as { result(): Promise<{ errorMessage?: string }> }
-    ).result();
-    expect(message.errorMessage).toContain(
-      `the request's provider id is not the provider "hosted-n" it was sent through`,
-    );
-  });
-
   it("a guarded provider and a guarded config are frozen", async () => {
     const { runtime } = await providerRuntime();
     const config = runtime.getRegisteredProviderConfig("local-x") as unknown as {
@@ -1434,7 +1468,7 @@ describe("provider operations follow the session's model policy", () => {
   });
 
   it("a request is sent on one frozen copy of its model: a baseUrl that changes after its first read reaches the provider as the first value", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const { runtime, modelOf } = await providerRuntime();
     // LOOPBACK on the first read, HOSTED on every later one.
     const shifting = (provider: string) => {
       const model: Record<string, unknown> = { ...(modelOf(provider) as object) };
@@ -1561,7 +1595,7 @@ describe("the provider-operation inventory", () => {
     expect(() =>
       installProvenanceGuard(stored.runtime, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/sendRaw is not in the provider-operation inventory/);
     // Refused before anything was replaced.
@@ -1573,7 +1607,7 @@ describe("the provider-operation inventory", () => {
     expect(() =>
       installProvenanceGuard(collection.runtime, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/models\.sendRaw is not in the provider-operation inventory/);
 
@@ -1598,7 +1632,7 @@ describe("the provider-operation inventory", () => {
       const found = original.call(runtime, id);
       return found === undefined ? undefined : { ...found };
     };
-    installProvenanceGuard(runtime, { tag, binding: { rows: [], ratified: [] } });
+    installProvenanceGuard(runtime, { tag, binding: { rows: [], model: "m", ratified: [] } });
     runtime.rebuildProviders();
     const clone = runtime.getProvider("hosted-a") as unknown as Provider;
     expect(clone).not.toBe(runtime.models.getProvider("hosted-a"));
@@ -1801,6 +1835,7 @@ describe("the provider-operation inventory", () => {
       tag: new ProvenanceTag(),
       binding: {
         rows: [{ runtime: "auth-proto", auth: { kind: "none" }, endpoint: LOOPBACK }],
+        model: "m",
         ratified: [],
         env: () => ({}),
       },
@@ -2079,7 +2114,7 @@ describe("the provider-operation inventory", () => {
     expect(() =>
       installProvenanceGuard(odd.runtime, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/models\.Symbol\(sendRaw\) is not in the provider-operation inventory/);
     expect(isProvenanceGuardVerb(odd.runtime.streamSimple)).toBe(false);
@@ -2087,7 +2122,7 @@ describe("the provider-operation inventory", () => {
     (state.runtime.models as unknown as Record<symbol, unknown>)[Symbol("state")] = 1;
     installProvenanceGuard(state.runtime, {
       tag: new ProvenanceTag(),
-      binding: { rows: [], ratified: [] },
+      binding: { rows: [], model: "m", ratified: [] },
     });
     expect(isProvenanceGuardVerb(state.runtime.streamSimple)).toBe(true);
   });
@@ -2102,7 +2137,7 @@ describe("the provider-operation inventory", () => {
       expect(() =>
         installProvenanceGuard(runtime, {
           tag: new ProvenanceTag(),
-          binding: { rows: [], ratified: [] },
+          binding: { rows: [], model: "m", ratified: [] },
         }),
       ).toThrow(`models.${String(key)} is not in the provider-operation inventory`);
       expect(isProvenanceGuardVerb(runtime.streamSimple)).toBe(false);
@@ -2336,7 +2371,7 @@ describe("the provider-operation inventory", () => {
     expect(() =>
       installProvenanceGuard(runtime, {
         tag: new ProvenanceTag(),
-        binding: { rows: [], ratified: [] },
+        binding: { rows: [], model: "m", ratified: [] },
       }),
     ).toThrow(/sendRaw is not in the provider-operation inventory/);
     for (const [name, store] of Object.entries(stores)) {
@@ -2389,7 +2424,7 @@ describe("the provider-operation inventory", () => {
     }
     installProvenanceGuard(runtime as never, {
       tag: new ProvenanceTag(),
-      binding: { rows: [], ratified: [] },
+      binding: { rows: [], model: "m", ratified: [] },
     });
     const r = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
     r.composeProvider("hosted-a", "extraA", "extraB");
@@ -2440,7 +2475,7 @@ describe("the provider-operation inventory", () => {
         () =>
           installProvenanceGuard(runtime as never, {
             tag: new ProvenanceTag(),
-            binding: { rows: [], ratified: [] },
+            binding: { rows: [], model: "m", ratified: [] },
           }),
         name,
       ).toThrow(new RegExp(`models\\.${name} is not a function`));
