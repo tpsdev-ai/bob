@@ -64,6 +64,19 @@ providers:
     api: openai-completions
     override: {}
     request: { idleTimeoutMs: 10000, totalTimeoutMs: 0, maxRetries: 1 }
+  - id: known-to-pi
+    aliases: []
+    runtime: groq
+    auth: bob/none
+    endpoint: http://127.0.0.1:11434/v1
+    api: openai-completions
+    override: {}
+  - id: undeclared
+    aliases: []
+    runtime: undeclared-runtime
+    auth: bob/none
+    endpoint: http://127.0.0.1:11434/v1
+    override: {}
 `;
 const OWN_PROVIDER = ["  name: own", "  model: own-model", "  context_window: 200000"];
 const SPOKEN = "what time is it";
@@ -715,6 +728,19 @@ describe("voice.provider at the start (#356)", () => {
     expect(await startOf(voice)).toEqual({ said: "started", sessions: 1 });
   });
 
+  it("starts with a model that pi knows itself, when models.json gives its provider the address", async () => {
+    const voice = entry("known-to-pi", undefined, "openai/gpt-oss-120b");
+    const startAt = (baseUrl: string) => {
+      const file = join(writeAgent(voice), ".pi-agent", "models.json");
+      writeFileSync(file, JSON.stringify({ providers: { groq: { baseUrl } } }));
+      return startOf(voice);
+    };
+    expect((await startAt("http://127.0.0.1:11435/v1")).said).toContain(
+      "a keyless entry needs an openai-completions model at http://127.0.0.1:11434/v1",
+    );
+    expect((await startAt("http://127.0.0.1:11434/v1")).said).toBe("started");
+  });
+
   it("starts with an address in the private network that the host's Google policy lists", async () => {
     const voice = entry("ollama", "http://192.168.1.20:11434/v1");
     writeAgent(voice);
@@ -907,6 +933,13 @@ describe("bob models writes the voice provider's model (#356)", () => {
     const { handle } = await start();
     await handle.shutdown();
   }, 30_000);
+
+  it("refuses a voice entry whose provider declares no API, and writes nothing", () => {
+    const file = join(writeAgent(entry("undeclared", LOCAL)), ".pi-agent", "models.json");
+    writeFileSync(file, "{}");
+    expect(() => scaffold()).toThrow("declares no supported API");
+    expect(readFileSync(file, "utf8")).toBe("{}");
+  });
 
   it.each([
     ["the agent's own", "own-model:local", OLLAMA],
