@@ -24,12 +24,12 @@ The `jarvis` role is the office's resident agent: memory with receipts, awarenes
 from available presence and event information, small help routed to the right
 owner, and Discord conversation. Hire one with
 `bob onboard <name> --role jarvis --provider <provider> --model <model> --context-window <tokens>`; the
-interview gives the class seed an individual persona. The role's seven
+interview gives the class seed an individual persona. The role's eight
 implemented tools are `flair_search`, `flair_list`, `flair_write`, `flair_get`,
-`discord_reply`, `discord_fetch` and `discord_react`, with
+`discord_reply`, `discord_fetch`, `discord_react` and `reachy_say`, with
 `allowResidentShell: false`; it does not allow `read`
-(bob#230). It also allows `reachy_say`, which speaks a line in the room: an agent with the `reachy`
-capability has it once its `bob.yaml` lists it under `tools.allow`. It also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
+(bob#230). `reachy_say` speaks a line in the room: an agent with the `reachy`
+capability has it once its `bob.yaml` lists it under `tools.allow`. The role also lists `web_fetch` and `web_search` with `allowResidentWeb: true`,
 but neither tool exists yet, and bob refuses a session that holds web together
 with Flair or Discord (see [Data classes](#data-classes-and-what-a-web-session-may-hold)),
 so a jarvis agent has no web access. Onboarding stamps only

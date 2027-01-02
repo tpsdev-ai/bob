@@ -402,8 +402,11 @@ describe("shipped roles", () => {
   });
 
   it("no other shipped role allows reachy_say, and hiring does not put it into bob.yaml", () => {
-    const roles = ["ea", "writer", "reviewer", "coder", "qa", "builder-local", "custom"] as const;
-    for (const role of roles) expect(loadRole(role).tools.allow, role).not.toContain("reachy_say");
+    const roles = readdirSync(join(import.meta.dirname, "..", "..", "roles"));
+    const allowing = roles.filter((role) =>
+      loadRole(role as BobRole).tools.allow.includes("reachy_say"),
+    );
+    expect(allowing).toEqual(["jarvis"]);
     expect(stampedToolAllowlist(loadRole("jarvis").tools.allow)).not.toContain("reachy_say");
   });
 
