@@ -2458,7 +2458,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
     try {
       const name = "agent-a";
       const defaultRoot = join(home, "agents");
-      const otherRoot = join(home, "agents other");
+      const otherRoot = join(home, "the agents' other folder");
       candidate(posName, {
         version: "1.0.0",
         role: "coder",
@@ -2487,7 +2487,7 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
         positionsRoot: s.positionsRoot,
       });
       const agentDir = join(otherRoot, name);
-      rmSync(grantPath(hostRoot, name), { force: true });
+      writeFileSync(join(s.positionsRoot, posName, "soul.md"), "a changed soul\n");
 
       let err: unknown;
       try {
@@ -2496,15 +2496,13 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
         err = e;
       }
       const message = String((err as Error)?.message);
-      expect(message).toContain(`--agents-root '${otherRoot}'`);
+      expect(message).toContain(" --agents-root '");
 
       const start = message.indexOf("run: ") + "run: ".length;
       const command = message.slice(start, message.indexOf(" with the operator:", start));
-      const tokens = commandTokens(command);
-      expect(tokens[0]).toBe("bob");
       const before = [...treeOf(defaultRoot), ...treeOf(otherRoot)];
-      const done = spawnSync(process.execPath, [CLI, ...tokens.slice(1)], {
-        env: { ...process.env, HOME: home },
+      const done = spawnSync("sh", ["-c", `bob() { "$BUN" "$CLI" "$@"; }; ${command}`], {
+        env: { ...process.env, HOME: home, BUN: process.execPath, CLI },
         encoding: "utf8",
         timeout: 30_000,
       });
@@ -2517,27 +2515,6 @@ describe("bob#674 — a changed position or a missing grant names a step that wo
       rmSync(home, { recursive: true, force: true });
     }
   });
-
-  // The words of a printed command, honouring the single quotes around a path.
-  function commandTokens(command: string): string[] {
-    const tokens: string[] = [];
-    let current = "";
-    let quoted = false;
-    for (const ch of command) {
-      if (ch === "'") {
-        quoted = !quoted;
-        continue;
-      }
-      if (!quoted && /\s/.test(ch)) {
-        if (current !== "") tokens.push(current);
-        current = "";
-        continue;
-      }
-      current += ch;
-    }
-    if (current !== "") tokens.push(current);
-    return tokens;
-  }
 
   // Every file under a folder, with its contents, in a stable order.
   function treeOf(root: string): string[] {
