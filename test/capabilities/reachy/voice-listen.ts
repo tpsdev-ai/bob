@@ -30,7 +30,7 @@ export function cleanUp(): void {
 // The child: sidecar.py with the parts made here, in its main thread, and a second
 // thread that evaluates what the test sends on stdin, one expression a line.
 const CHILD = `
-import array, importlib.util, json, os, random, socket, sys, threading, time, wave
+import array, ctypes, importlib.util, json, os, random, socket, sys, threading, time, wave
 import select as real_select
 sys.dont_write_bytecode = True
 options = json.loads(sys.argv[2])
@@ -50,9 +50,12 @@ class Pause:
     """A place where a thread of the sidecar waits for the test."""
     def __init__(self):
         self.reached, self.over = threading.Event(), threading.Event()
+        self.waits = False
     def here(self):
+        self.waits = True
         self.reached.set()
         self.over.wait(10)
+        self.waits = False
 pause, noted = Pause(), []
 
 # With the stand-in ears: every bytearray that sidecar.py and ears.py call for (with
@@ -170,11 +173,17 @@ class Output:
 class Microphone:
     def __init__(self):
         self.log, self.fails, self.takes = [], set(), []
+        self.mute, self.changed = None if "unknown" in sys.argv else False, lambda lost: None
+    def look(self, changed):
+        self.changed = changed
+        return "the device", self.mute
+    def leave(self):
+        self.changed = lambda lost: None
     def did(self, what):
         self.log.append([what, time.time()])
         if what in self.fails:
             raise RuntimeError("the test's")
-    def open(self, take):
+    def open(self, take, waits):
         self.did("open")
         self.takes.append(take)
     def close(self):
@@ -185,6 +194,33 @@ class Microphone:
             while not hurry and waiting() > 50:
                 time.sleep(0.001)
             self.takes[take](data[at : at + 1920])
+
+class Wired:
+    """For the real microphone.py: the sound goes through the stand-in library."""
+    def hear(self, data):
+        for at in range(0, len(data), 1920):
+            while waiting() > 50:
+                time.sleep(0.001)
+            part = data[at : at + 1920]
+            audio.deliver(part, len(part))
+
+# What the test does to the stand-in library (stand-in.c).
+def plug(number=7, uid="the uid", name="Speakerphone", transport="usb ", rate=48000, streams=1, mute=0):
+    kind, its = int.from_bytes(transport.encode(), "big"), None if uid is None else uid.encode()
+    audio.plug(number, its, -1 if uid is None else len(its), name.encode(), kind, rate, streams, mute)
+
+def put(**values):
+    for name, value in values.items():
+        kind = ctypes.c_char * 64 if isinstance(value, str) else ctypes.c_int
+        kind.in_dll(audio, name).value = value.encode() if isinstance(value, str) else value
+
+def notes():
+    """What the library noted since the last time: calls of AudioQueue functions,
+    without those for a buffer, and what was wrong."""
+    held = (ctypes.c_char * 65536).in_dll(audio, "notes")
+    lines = held.value.decode().split("\\n")[:-1]
+    held.value = b""
+    return lines
 
 def waiting():
     now = it._hearing._input
@@ -251,6 +287,12 @@ class Watched(sidecar.Sidecar):
         with self.turned:
             self.turns += 1
             self.turned.notify_all()
+    def set_mute(self, mute):
+        """The device's mute is this now, and the loop has seen it unless it is held."""
+        microphone.mute = mute
+        microphone.changed(True)
+        if gate.passes.is_set() and not pause.waits:
+            settle()
 
 def settle():
     """Returns when the loop has finished a round that began after the call: the
@@ -295,6 +337,28 @@ def control():
 
 gate, output = Gate(), Output()
 microphone = Microphone() if options.get("microphone", True) else None
+if "standIn" in options:
+    audio, microphone = ctypes.CDLL(options["standIn"]), Wired()
+    number, text = ctypes.c_uint, ctypes.c_char_p
+    for name, takes in {
+        "plug": (number, text, ctypes.c_int, text, number, ctypes.c_double, number, ctypes.c_int),
+        "unplug": (number,), "set_mute": (number, ctypes.c_int), "set_alive": (number, number),
+        "set_rate": (number, ctypes.c_double), "set_streams": (number, number),
+    }.items():
+        getattr(audio, name).argtypes, getattr(audio, name).restype = takes, None
+    audio.deliver.argtypes = audio.deliver_late.argtypes = (text, number)
+    audio.listening.argtypes = (number,)
+if "record" in options:
+    def beside(name, load_beside=sidecar.load_beside):
+        """microphone.py takes this account for root, and the stand-in for the libraries."""
+        global microphone_py
+        module = load_beside(name)
+        if name == "microphone":
+            microphone_py, module.RECORD_OWNER = module, os.getuid()
+            for library in ("CoreAudio", "AudioToolbox", "AVFoundation", "objc"):
+                module.LIBRARIES[library] = options.get("standIn", module.LIBRARIES[library])
+        return module
+    sidecar.load_beside = beside
 sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watched
 if options.get("ears") != "real":
     sidecar.bytearray = Recorded
@@ -303,7 +367,7 @@ loads, loading = [], sidecar.load_ears  # one entry for each call of load_ears()
 sidecar.load_ears = lambda install: loads.append(install) or loading(install)
 threading.Thread(target=control, daemon=True).start()
 threading.Timer(120, os._exit, (1,)).start()  # whatever hangs, this ends
-sidecar.main(sys.argv[3:], microphone)
+sidecar.main(sys.argv[3:], None if "standIn" in options else microphone)
 `;
 
 // Piper's entry: 10 ms of sound. It notes when it started. "hold" waits for a
@@ -430,6 +494,10 @@ export interface Options {
    *  not the recorded ones; `real`: ears.py with its packages. */
   ears?: "mismatch" | "real";
   microphone?: boolean;
+  /** The library in place of CoreAudio: the real microphone.py runs against it. */
+  standIn?: string;
+  /** What --microphone names; without it the command has no such argument. */
+  record?: string;
   /** The file in the test's folder that --stt-socket names, if not the server's socket. */
   socket?: string;
   noModel?: boolean;
@@ -459,6 +527,10 @@ export async function start(options: Options = {}) {
     ...["--stt-socket", at(options.socket ?? "stt.sock")],
     ...["--stt-model", options.stt?.model ?? at(options.noModel ? "none.bin" : "stt.bin")],
   ];
+  if (options.record !== undefined) {
+    writeFileSync(at("microphone.record"), options.record);
+    args.push("--microphone", at("microphone.record"));
+  }
   const given = JSON.stringify({ ...options, fixtures: FIXTURES });
   const proc = spawn(PYTHON, ["-I", "-c", CHILD, SIDECAR, given, ...args], {
     cwd: base,

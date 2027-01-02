@@ -244,19 +244,19 @@ describe("bob#356 [P7] — the release host's trusted paths, on fixture trees", 
     expect(problems).toContain(`${f}/base/Resources/Python is not root-owned (uid ${ME})`);
   });
 
-  it("an installed file with other bytes than the checkout's is refused: the ears, the speech-to-text profile", () => {
+  it("an installed file with other bytes than the checkout's is refused: the ears, the microphone, the speech-to-text profile", () => {
     const install = join(fixture().f, "install");
     const source = join(import.meta.dirname, "../../../sidecar/reachy-voice");
     for (const file of INSTALLED_FILES) copyFileSync(join(source, file), join(install, file));
     expect(changedInstalledFiles(install)).toEqual([]);
-    for (const file of ["ears.py", "reachy-stt.sb"]) {
+    for (const file of ["ears.py", "microphone.py", "reachy-stt.sb"]) {
       appendFileSync(join(install, file), "\n");
       expect(changedInstalledFiles(install)).toEqual([file]);
       copyFileSync(join(source, file), join(install, file));
     }
   });
 
-  it("a launch file of either job is refused when its group can write it or its folder, when it has another owner, and when it is a folder", () => {
+  it("a launch file of either job, or the microphone's record when there is one, is refused when its group can write it or its folder, when it has another owner or an ACL that lets others write, and when it is a folder or a link to nothing", () => {
     const f = realpathSync(mkdtempSync(join(tmpdir(), "rv-launch-")));
     scratch.push(f);
     for (const folder of [".", "reachy-voice", "stt"]) {
@@ -283,6 +283,24 @@ describe("bob#356 [P7] — the release host's trusted paths, on fixture trees", 
     }
     for (const file of files)
       expect(problems(ME + 1)).toContain(`${f}/${file} is not root-owned (uid ${ME})`);
+    // The microphone's record is looked at when it is there.
+    const record = join(f, "reachy-voice/microphone.record");
+    writeFileSync(record, "x", { mode: 0o644 });
+    expect(problems()).toEqual([]);
+    chmodSync(record, 0o664);
+    expect(problems()).toEqual([`${record} is writable by group or other`]);
+    chmodSync(record, 0o644);
+    expect(problems(ME + 1)).toContain(`${record} is not root-owned (uid ${ME})`);
+    if (DARWIN) {
+      addAcl(record, "group:everyone allow write");
+      const [found, ...more] = problems();
+      expect(found).toStartWith(`${record}: a write-granting ACL entry (`);
+      expect(more).toEqual([]);
+    }
+    rmSync(record);
+    symlinkSync("nothing", record);
+    expect(problems()).toContain(`${record} is a dangling symlink`);
+    rmSync(record);
     rmSync(join(f, "stt/reachy-stt"));
     mkdirSync(join(f, "stt/reachy-stt"), { mode: 0o755 });
     expect(problems()).toEqual([`${f}/stt/reachy-stt is not a regular file`]);

@@ -55,7 +55,8 @@ export function installVoiceFakes(tts: string): { sha: string } {
 
 /** What the stand-in sounddevice reported in a sidecar log, in order. */
 export type OutputEvent = {
-  event: "open" | "write" | "stop" | "close";
+  event: "open" | "write" | "stop" | "close" | "microphone"; // the last: isolation.test.ts's
+  denied?: number;
   samplerate?: number;
   channels?: number;
   dtype?: string;
