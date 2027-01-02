@@ -1,10 +1,10 @@
 // bob#356 V2b part 3c-1: the real sidecar.py under /usr/bin/python3 -I, in a child
-// that replaces its edges: the microphone object, the audio output, Piper's entry,
-// and, unless a test asks for the real ones, the three parts of ears.py that need
-// packages. The speech-to-text server on a UNIX socket is here, and so is bob's end
-// of the connection. Nothing opens a sound device, plays sound or starts a launchd
-// job. Node built-ins only: the macOS job runs voice-listen-real-356.test.ts
-// without an install.
+// that replaces its edges: the microphone object, the audio output, Piper's entry
+// (a test that names a lane has the entry there) and, unless a test asks for the
+// real ones, the three parts of ears.py that need packages. The speech-to-text
+// server on a UNIX socket is here, and so is bob's end of the connection. Nothing
+// opens a sound device, plays sound or starts a launchd job. Node built-ins only:
+// the macOS job runs voice-listen-real-356.test.ts without an install.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -55,8 +55,9 @@ class Pause:
         self.over.wait(10)
 pause, noted = Pause(), []
 
-# With the stand-in ears: every bytearray that sidecar.py and ears.py make from now
-# on. The thread "slow" pauses when it has made one; \`copies\` has those.
+# With the stand-in ears: every bytearray that sidecar.py and ears.py call for (with
+# the real ones, none). The thread "slow" pauses when it has made one; \`copies\` has
+# those.
 buffers, copies = [], []
 class Recorded(bytearray):
     def __init__(self, *args):
@@ -73,7 +74,7 @@ def dirty():
     return sum(any(b) for b in buffers)
 
 def dirty_copies():
-    """How many of those that the thread "slow" made do, now."""
+    """The same for the buffers of the thread "slow", now."""
     return sum(any(b) for b in copies)
 
 class Watch:

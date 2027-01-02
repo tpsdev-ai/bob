@@ -99,7 +99,7 @@ async function bob(
     if (next !== (unanswered.at(-1) ?? expected.generation)) unanswered.push(next);
     return link.configure(next);
   };
-  /** Waits until so many lines came, and takes them; every configure has its answer then. */
+  /** Waits until so many lines came, and takes them. No configure is in `unanswered` then. */
   const take = async (count: number) => {
     await until(() => seen.length >= count || problems.length > 0, `${count} lines: ${seen}`);
     expect({ problems, unanswered }).toEqual({ problems: [], unanswered: [] });
@@ -143,7 +143,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     }
   });
 
-  it.concurrent("an utterance without a text has a counter of its own for each reason, no line goes out, and the next one has its text", async () => {
+  it.concurrent("an answer that is empty, too long, not UTF-8 or broken off, and an utterance over 15 s, are counted each under its name; no line goes out, and the next one has its text", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -218,7 +218,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(await sc.run("dirty()")).toBe(0);
   });
 
-  it.concurrent("5 s after the end of an utterance the connection is closed, counted and not tried again, whether the program reads or not", async () => {
+  it.concurrent("5 s after a connection to the program was begun it is closed, counted and not tried again, whether the program reads or not", async () => {
     await Promise.all(
       (["wait", "deaf"] as const).map(async (manner) => {
         const sc = await start({ manner });
@@ -545,7 +545,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(b.problems).toEqual([]);
     });
 
-    /** In one write, so that one read can take them all. */
+    /** Writes them together; the sidecar can still need more than one read for them. */
     const together = (b: Bob, ...asks: (() => unknown)[]) => {
       b.conn.cork();
       for (const ask of asks) ask();
@@ -579,7 +579,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         const sc = await start({ manner: { answer: "from before" } });
         const b = await bob(sc, { reads: false });
         await until(() => sc.run("it._hearing.is_open()"), "the open input");
-        // Few lines, so that one send could take them all and the text after them.
+        // Few lines, so that the connection could take them and the text after them.
         while ((await sc.run("it._link.unsent()")) < 5) await b.send("state");
         await sc.run("say_aloud()");
         await until(() => sc.run("any(entry[2] for entry in it._link._out)"), "the waiting text");
@@ -601,7 +601,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     );
   });
 
-  it.concurrent("a bob for whom more than 256 KB wait is disconnected, and a text that waited for him is overwritten", async () => {
+  it.concurrent("a bob who does not read is disconnected over 256 KiB still to send, and a text that waited for him is overwritten", async () => {
     const sc = await start();
     const b = await bob(sc, { reads: false });
     await until(() => sc.run("it._hearing.is_open()"), "the open input");
@@ -660,7 +660,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(tail).toBeLessThan(0.9);
   });
 
-  it.concurrent("commands that come in one read have an answer each, in their order", async () => {
+  it.concurrent("commands that are written together have an answer each, in their order", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -773,7 +773,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(log).toEqual(["open", "close", "open", "close", "open"]);
   });
 
-  it.concurrent("a mute, a configure and a disconnect while a line plays: it plays on, its end is reported on the connection that it came on if that still stands, and the input stays closed until 500 ms after it", async () => {
+  it.concurrent("a mute, a configure and a disconnect while a line plays: it plays on, its end is reported on its own connection if that stands with capture on, and the input stays closed until 500 ms after it", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -839,7 +839,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(await b.take(2)).toEqual(["failed", "error VOICE_PLAYBACK_UNCERTAIN muted"]);
   });
 
-  it.concurrent("lines wait their turn, each with its own end: a failed one, one that raises, and the sixth, which is refused", async () => {
+  it.concurrent("lines wait their turn, each with its reports under its own id: a failed one, one that raises, and the sixth, which is refused", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -862,7 +862,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(sc.log()).toMatch(/say\.error error=ZeroDivisionError playback=[0-9a-f]{16}/);
   });
 
-  it.concurrent("the text of an utterance is in no log and in no file", async () => {
+  it.concurrent("the text of an utterance is not in the sidecar's log, nor in a file that is in the test's folder afterwards", async () => {
     const known = `marker-${randomUUID()}`;
     const sc = await start({ manner: { answer: `Hey Jarvis, ${known}` } });
     const b = await bob(sc);
