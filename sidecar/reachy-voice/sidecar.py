@@ -427,7 +427,7 @@ class Speaker:
                 phase, end = self._mouth.speak(
                     text, playback_id, lambda: self._started(link, playback_id)
                 )
-            except Exception as err:  # text that is no UTF-8, for one
+            except Exception as err:  # whatever it is, the next line gets its turn
                 log("say.error", playback=digest(playback_id), error=type(err).__name__)
                 phase, end = "failed", CERTAIN
             self._spoken(link, playback_id, phase, end, time.monotonic())

@@ -740,11 +740,11 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
     "a %s() that reports an error after the write sends started then failed; the stream is closed, and the log has no say.spoken",
     async (call) => {
       const inst = install();
-      const sc = start(inst, CAPTURE_ON);
+      const sc = start(inst);
       await waitFor(() => sc.log().includes("listening"), "listening");
       const marker = join(inst.lib, `${call}-fails`);
       writeFileSync(marker, "");
-      const { conn, lines } = await configuredLines(inst.sock);
+      const { conn, lines } = await configuredLines(inst.sock, true);
       try {
         say(conn, "hello", "play_end");
         await waitFor(() => playback(lines).length > 1, "the two lines");
@@ -821,9 +821,9 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
 
   it("a text with half of a surrogate pair is refused with one failed; the next say, with a whole pair, plays", async () => {
     const inst = install();
-    const sc = start(inst, CAPTURE_ON);
+    const sc = start(inst);
     await waitFor(() => sc.log().includes("listening"), "listening");
-    const { conn, lines } = await configuredLines(inst.sock);
+    const { conn, lines } = await configuredLines(inst.sock, true);
     // The first and the last of the high halves, and of the low ones.
     const halves = ["\ud800", "\udbff after", "before \udc00", "\udfff"];
     try {
