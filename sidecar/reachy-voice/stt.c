@@ -4,8 +4,9 @@
  *   reachy-stt <model file>
  *
  * It reads 16 kHz, 16-bit, mono, little-endian sound on stdin until its end,
- * writes the text to stdout and ends. build-stt.sh builds it, and it is meant
- * to run under reachy-stt.sb.
+ * writes the text and one NUL byte to stdout and ends. Whoever reads the answer
+ * knows by the NUL that it is whole. build-stt.sh builds the program, and it is
+ * meant to run under reachy-stt.sb.
  */
 #define _DARWIN_C_SOURCE /* sigaction and the rest of POSIX beside -std=c11 */
 #include <errno.h>
@@ -20,7 +21,7 @@
 
 /* The exit codes. */
 enum {
-    STT_OK = 0,         /* the text was written; none when whisper.cpp found none */
+    STT_OK = 0,         /* the text and the NUL were written; only the NUL when whisper.cpp found none */
     STT_USAGE = 10,     /* not exactly one argument */
     STT_SETUP = 11,     /* stderr, the core limit, the signals or the core count failed */
     STT_READ = 12,      /* reading stdin failed */
@@ -30,19 +31,19 @@ enum {
     STT_MODEL = 16,     /* whisper.cpp could not load the model */
     STT_WHISPER = 17,   /* whisper.cpp failed on the sound, or aborted (also on a damaged model) */
     STT_TEXT_LONG = 18, /* more than MAX_TEXT bytes of text */
-    STT_WRITE = 19,     /* stdout did not take the whole text */
+    STT_WRITE = 19,     /* stdout did not take the whole text and the NUL */
     STT_DEADLINE = 20,  /* DEADLINE_SECONDS were over */
 };
 
 #define MAX_SOUND 544000 /* bytes: 17 s */
-#define MAX_TEXT 4096    /* bytes */
+#define MAX_TEXT 4096    /* bytes, without the NUL */
 #define MAX_THREADS 8
 #define DEADLINE_SECONDS 5
 
 /* One byte more than is allowed, to notice sound that is too long. */
 static unsigned char sound[MAX_SOUND + 1];
 static float samples[MAX_SOUND / 2];
-static char text[MAX_TEXT];
+static char text[MAX_TEXT + 1];
 
 /* A plain loop, because a signal handler runs it: memset_s is not among the
  * functions that macOS allows there. volatile keeps the writes. */
@@ -132,7 +133,7 @@ static size_t transcribe(const char *model, size_t count) {
     for (int i = 0; i < whisper_full_n_segments(whisper); i++) {
         const char *part = whisper_full_get_segment_text(whisper, i);
         size_t size = strlen(part);
-        if (size > sizeof(text) - length) leave(STT_TEXT_LONG);
+        if (size > MAX_TEXT - length) leave(STT_TEXT_LONG);
         memcpy(text + length, part, size);
         length += size;
     }
@@ -157,7 +158,8 @@ int main(int argc, char **argv) {
     }
 
     size_t length = transcribe(argv[1], size / 2);
-    /* One write for the whole text. */
-    if (length > 0 && write(STDOUT_FILENO, text, length) != (ssize_t)length) leave(STT_WRITE);
+    text[length++] = '\0';
+    /* One write for the text and its end. */
+    if (write(STDOUT_FILENO, text, length) != (ssize_t)length) leave(STT_WRITE);
     leave(STT_OK);
 }
