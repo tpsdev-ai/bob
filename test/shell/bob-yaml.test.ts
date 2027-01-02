@@ -1,8 +1,12 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   BobYamlError,
   readAgentRole,
   readBlock,
+  readBobYamlText,
   readCapabilities,
   readCron,
   readExplorationBudget,
@@ -732,5 +736,44 @@ describe("every bob.yaml reader takes a comment off the line (#619)", () => {
 
   it("readWorkRoot (not line based)", () => {
     expect(readWorkRoot("work_root: /tmp # a note\n")).toBe("/tmp");
+  });
+});
+
+describe("readBobYamlText", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "bob-yaml-file-674-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const message = (path: string) =>
+    `bob: ${path} is not a regular file. Put the agent's bob.yaml there as a text file, then run the command again.`;
+
+  it("refuses a folder in place of bob.yaml, naming the path", () => {
+    const path = join(dir, "bob.yaml");
+    mkdirSync(path);
+    expect(() => readBobYamlText(path)).toThrow(message(path));
+  });
+
+  it("reads a bob.yaml that is a link to a regular file", () => {
+    const target = join(dir, "bob-copy.yaml");
+    writeFileSync(target, "agent:\n  id: agent-a\n");
+    symlinkSync(target, join(dir, "bob.yaml"));
+    expect(readBobYamlText(join(dir, "bob.yaml"))).toBe("agent:\n  id: agent-a\n");
+  });
+
+  it("throws ENOENT for a bob.yaml that is absent", () => {
+    const path = join(dir, "bob.yaml");
+    let code: string | undefined;
+    try {
+      readBobYamlText(path);
+    } catch (err) {
+      code = (err as NodeJS.ErrnoException).code;
+    }
+    expect(code).toBe("ENOENT");
   });
 });
