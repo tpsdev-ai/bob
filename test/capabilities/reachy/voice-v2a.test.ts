@@ -1601,6 +1601,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
   // the epoch says the transcript belongs to a link that is gone.
   async function queuedThenRestored(
     restore: (world: ReturnType<typeof queuedWorld>) => Promise<void>,
+    muted = false,
   ) {
     const world = queuedWorld();
     await readyVoiceLink(world.wired, world.state, world.clock);
@@ -1614,7 +1615,7 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
     await wait(20);
     await restore(world);
     expect(world.wired.link().phase).toBe("ready");
-    expect(world.wired.link().effectiveMuted).toBe(false);
+    expect(world.wired.link().effectiveMuted).toBe(muted);
     world.releaseResident();
     await holding;
     return { world, result: await queued };
@@ -1645,8 +1646,12 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
   });
 
   /** The sidecar reports `state` for its ears; for an error, that the device is gone. */
-  async function earsReport(w: ReturnType<typeof queuedWorld>, state: string): Promise<void> {
-    const line = captureOnHealth(w.wired, w.state) as { ears: object };
+  async function earsReport(
+    w: ReturnType<typeof queuedWorld>,
+    state: string,
+    muted = false,
+  ): Promise<void> {
+    const line = captureOnHealth(w.wired, w.state, { muted }) as { ears: object };
     const failed = { mode: "off", trainedPhrase: null, modelHash: null };
     const code = state === "error" ? "VOICE_DEVICE_UNAVAILABLE" : null;
     await w.wired.handleLine({
@@ -1663,6 +1668,27 @@ describe("bob#356 V2a — mute or disconnect while a voice turn is queued", () =
       const { world, result } = await queuedThenRestored((w) => earsReport(w, state));
       expect(result).toEqual({ kind: "refused", action: "voice", reason: "VOICE_LINK_STALE" });
       expect(world.voicePrompts).toEqual([]);
+    },
+  );
+
+  it.each(["error", "off"])(
+    "mute, and the limit on the wait, come before ears that report %s",
+    async (state) => {
+      const late = await queuedThenRestored(async (w) => {
+        await earsReport(w, state);
+        w.clock.advance(5_001);
+      });
+      expect(late.result).toEqual({
+        kind: "refused",
+        action: "voice",
+        reason: "VOICE_PENDING_EXPIRED",
+      });
+      const muted = await queuedThenRestored((w) => earsReport(w, state, true), true);
+      expect(muted.result.kind).toBe("drop");
+      for (const { world } of [late, muted]) {
+        expect(world.voicePrompts).toEqual([]);
+        expect(world.disposed()).toBe(1);
+      }
     },
   );
 
