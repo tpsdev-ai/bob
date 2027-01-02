@@ -309,7 +309,7 @@ so as created it has no session. Whether anything may replace the operator's
 **The account's login.** As step 1 makes the account, macOS refuses its login at the screen
 ("Your account has been disabled"). These commands let it in there. They first keep it out
 of Remote Login, as sshd itself reads its settings, and stop at the first one that fails.
-`voice-host.sh` runs none of them. They expect that no file with the name of `$RULE` is there:
+`voice-host.sh` runs none of them, and the file `$RULE` is for this line alone:
 
 ```sh
 RULE=/etc/ssh/sshd_config.d/bob-$SIDECAR_USER.conf
@@ -344,14 +344,13 @@ To take the account's login back, log it out at the screen after `back`, and the
 
 ```sh
 sudo dscl . -create /Users/$SIDECAR_USER UserShell /usr/bin/false &&
-sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty &&
-sudo rm $RULE
+sudo dscl . -create /Users/$SIDECAR_USER NFSHomeDirectory /var/empty
 sudo defaults delete /Library/Preferences/com.apple.loginwindow SHOWFULLNAME
 sudo defaults delete /Library/Preferences/.GlobalPreferences MultipleSessionEnabled
 ```
 
 The last two are for a Mac on which neither setting was there before; otherwise write the
-old value. The password and the folder `/Users/$SIDECAR_USER` stay.
+old value. The password, the rule for Remote Login and the folder `/Users/$SIDECAR_USER` stay.
 
 ### The launcher
 
