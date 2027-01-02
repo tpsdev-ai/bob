@@ -1267,17 +1267,15 @@ describe("soul.md that is no regular file (#674)", () => {
   it("reads the file that it checked, not the one that has its name by then", () => {
     writeAgent();
     const soulPath = join(agentDir, "soul.md");
-    writeFileSync(soulPath, "The checked one.");
+    const soul = "The checked one.";
+    writeFileSync(soulPath, soul);
     const checked = fs.fstatSync;
-    // bob.yaml is read before soul.md and is looked at the same way, so the swap
-    // is made at soul.md's own look rather than at the first one.
-    const soulFd = fs.openSync(soulPath, "r");
-    const soulIno = checked(soulFd).ino;
-    fs.closeSync(soulFd);
+    // bob.yaml is looked at the same way before: the swap is made at the look at a
+    // file of the soul's size.
     let swapped = 0;
     const check = spyOn(fs, "fstatSync").mockImplementation(((fd: number) => {
       const stats = checked(fd);
-      if (stats.ino === soulIno) {
+      if (stats.size === soul.length) {
         swapped += 1;
         rmSync(soulPath);
         writeFileSync(soulPath, "Another one.");
@@ -1286,7 +1284,7 @@ describe("soul.md that is no regular file (#674)", () => {
     }) as typeof fs.fstatSync);
     try {
       const res = resolveRunConfig({ name: "agent-a", agentsRoot });
-      expect(res.config.appendSystemPrompt).toBe("The checked one.");
+      expect(res.config.appendSystemPrompt).toBe(soul);
       expect(swapped).toBe(1);
       expect(readFileSync(soulPath, "utf8")).toBe("Another one.");
     } finally {

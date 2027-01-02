@@ -652,13 +652,20 @@ describe("createProviderEpisode (#579 slice 4)", () => {
       const module = fileURLToPath(new URL("../../src/shell/provider-episode.ts", import.meta.url));
       writeFileSync(
         probe,
-        `import { createProviderEpisode } from ${JSON.stringify(module)};
+        `const [module, path, providers, now] = process.argv.slice(2);
+const { createProviderEpisode } = await import(module);
 const logs = [];
-const episode = createProviderEpisode({ path: ${JSON.stringify(path)}, providers: ${JSON.stringify(PROVIDERS)}, log: (m) => logs.push(m), now: () => new Date(${JSON.stringify(NOW.toISOString())}) });
+const episode = createProviderEpisode({
+  path,
+  providers: JSON.parse(providers),
+  log: (m) => logs.push(m),
+  now: () => new Date(now),
+});
 console.log(JSON.stringify({ logs, choose: episode.choose() }));
 `,
       );
-      const run = spawnSync(process.execPath, [probe], {
+      const given = [module, path, JSON.stringify(PROVIDERS), NOW.toISOString()];
+      const run = spawnSync(process.execPath, [probe, ...given], {
         encoding: "utf8",
         timeout: 10_000,
         killSignal: "SIGKILL",
