@@ -67,6 +67,7 @@ const pinLine = (path: string, bytes: string) =>
 const PORTAUDIO_LINE = pinLine(PORTAUDIO, PORTAUDIO_BYTES);
 const LIBRARY_LINE = pinLine(WAKE_LIBRARY, WAKE_BYTES);
 const MODEL_LINE = pinLine(WAKE_MODEL, WAKE_BYTES);
+const DARWIN = process.platform === "darwin";
 const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip's mark
 
 // A `sudo` stand-in. It drops the ownership flags and the root chown. With
@@ -92,6 +93,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || exit 0
 if [ "$1" = chown ]; then exit 0; fi
+if [ "$1 \${2:-}" = "${DARWIN ? "" : "mv -fh"}" ]; then shift 2; set -- mv -fT "$@"; fi  # GNU's
 if [ "$1" = cp ]; then
   if [ "\${SHIM_FAIL_VOICE:-0}" = 1 ]; then exit 1; fi
   exec "$@"
@@ -296,7 +298,7 @@ function run(
 }
 
 describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
-  it("its block writes the UID as one line, for root, mode 0644 also under umask 077; over a record with a second hard link, or behind a link, it puts a new file", () => {
+  it("its block writes the UID as one line, for root, mode 0644 also under umask 077; over a record with a second hard link, or a link to a file or a directory, it puts a new file", () => {
     const text = readFileSync(RUNBOOK, "utf8");
     const block = /^```sh\n(MICROPHONE_UID=[\s\S]*?)^```$/m.exec(text)?.[1] ?? "";
     expect(block).toContain("sudo install -o root -g wheel -m 0644 ");
@@ -306,6 +308,7 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       "",
       `echo old > ${at}; ln ${at} "$INSTALL/other"`,
       `echo old > "$INSTALL/other"; ln -s other ${at}`,
+      `mkdir "$INSTALL/other"; ln -s other ${at}`,
     ]) {
       const filled = `umask 077; mkdir "$INSTALL"; ${before}\n${block.replace("<the uid>", uid)}`;
       const { install, output } = run({}, {}, { block: filled });
@@ -314,7 +317,9 @@ describe("bob#356 V2b — RUNBOOK step 5's record of the microphone", () => {
       expect(readFileSync(record, "utf8")).toBe(`${uid}\n`);
       const now = lstatSync(record);
       expect([now.isFile(), now.mode & 0o777, now.nlink], before).toEqual([true, 0o644, 1]);
-      if (before) expect(readFileSync(join(install, "other"), "utf8")).toBe("old\n");
+      const other = join(install, "other");
+      if (before.startsWith("mkdir")) expect(readdirSync(other)).toEqual([]);
+      else if (before) expect(readFileSync(other, "utf8")).toBe("old\n");
       expect(readdirSync(install).length).toBe(before ? 2 : 1);
     }
   });

@@ -27,14 +27,13 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      sttModelHash} (see Sidecar). With capture off: "off" and null.
   3. after that: `say` {text, playbackId} speaks one line; `state` and `health`
      answer with the current health line; another `configure` re-configures.
-     For a `say` whose playbackId is valid, a capture-on connection gets
-     `playback` lines as long as it stands: `started`, which the loop sends after
-     the speaker told it of the first write to come, so the sound can be first;
-     then one `ended` (the output stopped and closed without an error) or
-     `failed`; a line can fail then without having sounded. A `say` that is
-     refused, muted or fails before `started` gets its `failed` alone. A
-     capture-off connection sends none, and there the next command waits until
-     the line has played. Logs keep a digest of the id.
+     For a `say` whose playbackId is valid, `playback` lines go out while its
+     connection stays capture-on: `started` (the speaker tells the loop right before
+     it tries the first write; the line goes out when the loop gets to it), then one
+     `ended` (the output stopped and closed without an error) or `failed`; a line can
+     fail then without having sounded. A `say` that is refused, muted or fails before
+     `started` gets its `failed` alone. With capture off none go out, and the next
+     command waits until the line has played. Logs keep a digest of the id.
   4. with capture on, a health line goes out when the ears' state, their code or
      the mute differs from the last one's, and a `transcript` line for an
      utterance whose text came in time and was not dropped (below).
@@ -48,18 +47,22 @@ something changed, and wake the loop.
 
 Listening (capture on):
   - at each opening macOS's answer about the microphone counts. Refused: nothing
-    opens, and the ears report VOICE_MIC_PERMISSION_REQUIRED. None yet: the input
-    opens, with that code until sound comes: a block of the input, once it has
-    started, with a sample that is not 0. Else the code until the device's first
-    such block is VOICE_CAPTURE_INCONCLUSIVE, anew after the device was another one or
-    gone, or capture was off. Class Sidecar says what comes before these codes;
-  - the device and its mute are read before each opening, and when CoreAudio tells of
-    a change: of the list of devices, or of this device's rate, input streams, life or
-    mute. From then until the loop has read them no transcript begins to go out, no
-    sound goes to the ears or to the speech-to-text program, and no input starts.
-    What was heard is dropped and the input is closed when the device is another one
-    or gone, and when its mute changed or it died, also if that is over by the time of
-    the reading. Otherwise it goes on as before;
+    opens (VOICE_MIC_PERMISSION_REQUIRED). None yet: the input opens, with that code
+    until sound comes. Else the code until sound comes is VOICE_CAPTURE_INCONCLUSIVE.
+    Sound is a block that the loop took from the input after its start, with a sample
+    that is not 0. It counts for later openings too, until one without an answer,
+    another device or none, or the end of capture;
+  - the device and its mute are read before each opening, and in the loop's next round
+    when CoreAudio tells of a change: of the list of devices, or of this device's rate,
+    input streams, life or mute. What was heard is dropped and the input is closed
+    when the device is another one or gone, and when its mute changed or it died, also
+    if that is over by the time of the reading. Otherwise it goes on;
+  - until that reading a change waits. The loop looks for one under the lock under
+    which CoreAudio's threads note it before a transcript's first byte and before
+    sound for the speech-to-text program: neither goes out while one waits. Without
+    the lock it looks before each block for the ears, right before the start of the
+    input, and before a health line that nobody asked for: a change that comes right
+    after such a look is handled in the next round;
   - an input that can neither be stopped nor disposed of ends the sidecar
     (microphone.py), because the end of the process closes it;
   - ears.py beside this file turns sound into utterances, with its packages and
@@ -76,14 +79,12 @@ Listening (capture on):
   - an accepted `say`, a valid `configure`, the end of the connection and a loss
     (CoreAudio told of a change of the device's mute or life, or did not take a
     buffer back) drop what was heard before, once the loop handles them. Right
-    before a transcript's first byte the loop looks whether a command waits to be
-    read or a change has not been handled; if so, the transcript waits. A command
-    that arrives after that look can cross it. A transcript that has begun can
-    finish across a command or a change. Once the loop reads the end of the link,
-    also when bob closed only its sending direction, it discards what is still to
-    be sent; a transcript that has begun can finish before the loop reads that;
-  - a change is handled at the loop's next round. Until then a `say` can still be
-    accepted;
+    before a transcript's first byte the loop also looks whether a command waits to
+    be read; if so, the transcript waits. A command that arrives after that look can
+    cross it. A transcript that has begun can finish across a command or a change.
+    Once the loop reads the end of the link, also when bob closed only its sending
+    direction, it discards what is still to be sent; a transcript that has begun can
+    finish before the loop reads that;
   - of the sound and the text, buffers that we own are overwritten; the copies
     that Python and the packages make are not.
 
@@ -626,31 +627,22 @@ class Hearing:
     """Sound in, text out: the microphone, ears.py and the speech-to-text program.
     Only the loop calls this.
 
-    The microphone is an object with four calls; each but leave() may raise:
-      look(changed)  its device, as a value that no other device has, and the
-                     device's mute: True, False, or None when it cannot be read.
-                     Raises when there is no device. From then on any thread may
-                     call changed(lost): look again, and with lost what was heard
-                     until now does not count.
-      leave()        the end of that.
-      open(take, waits)  opens the input of that device; then any thread may call
-                     take(block). Returns the code that holds until the first
-                     sound, or None. When waits() says, right before the input
-                     starts, that a changed() waits, it raises with the code None,
-                     which is no fault. After an open that raises no input runs, and
-                     close() is not called.
-      close()        the end of that; it also raises what broke the input.
-    open() and close() end the process when they can neither stop nor dispose of an input.
+    The microphone is an object with these calls; each but leave() may raise:
+      look(changed)      its device, as a value that no other device has, and the
+                         device's mute: True, False, or None when it cannot be read.
+                         Then any thread may call changed(lost): look again, and with
+                         lost what was heard does not count.
+      leave()            the end of that.
+      open(take, waits)  opens the input; then any thread may call take(block). Gives
+                         the code for an input without sound, or None. It raises with
+                         the code None when waits() says, right before the start, that
+                         a change waits. close() is not called after one that raises.
+      close()            the end of that; it also raises what broke the input.
 
-    `fault` stays until a configure, or until look() gives another device than
-    before: there was no device, or no socket file of the program when it was looked
-    for; the microphone did not open or close, or its input broke; ears.py did
-    not load, or failed; no connection to the program could be made for an
-    utterance. A --stt-model that could not be hashed at startup gives it again at
-    each configure with capture on: that needs a restart.
-    What goes wrong on a connection that was made ends with its utterance: an error
-    of the connection, an answer that is cut off, empty, too long or not UTF-8, and
-    the time limit."""
+    `fault` is the code for which it does not listen: the microphone's, ears.py's, or
+    the program's when there is no socket file or no connection. A configure or
+    another device gives another try. What goes wrong on a connection that was made
+    ends with its utterance."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
         self.changes = Changes(waker)
@@ -742,8 +734,7 @@ class Hearing:
         return self._input is not None
 
     def open(self):
-        """Opens the input, with nothing in any buffer; not when a change comes before
-        its start."""
+        """Opens the input, with nothing in any buffer."""
         self._input = Input(self._waker)
         self._dropped = 0
         try:
@@ -780,8 +771,8 @@ class Hearing:
             self._text = None
 
     def feed(self):
-        """Gives ears.py the blocks that wait now, and an utterance to the program.
-        While a change waits, so do the blocks."""
+        """Gives ears.py the blocks that wait now, and an utterance to the program. It
+        looks for a change that waits before each of them."""
         for _ in range(self._input.waiting() if self._input else 0):
             if self.changes.waiting:
                 break
@@ -856,10 +847,8 @@ class Hearing:
 
 
 class Changes:
-    """Whether CoreAudio told of a change for which the loop has not read the device
-    again. Until then no transcript begins to go out and no sound goes to the
-    speech-to-text program (both look at it under `lock`), the ears get none, and no
-    input starts."""
+    """Whether CoreAudio told of a change since the loop last read the device. The head
+    of this file says who looks, and who does so under `lock`."""
 
     def __init__(self, waker):
         self.lock = threading.Lock()
@@ -1000,31 +989,22 @@ class Link:
 
 class Sidecar:
     """bob's connection, the mouth and the ears in one loop; turn() is one round of
-    it. Only the thread that calls turn() touches the ears, the connections and the
-    state, except for what it shares: `_calls`, where the mouth's thread leaves the loop
-    a call; and Hearing's Changes and Input, with the microphone's threads.
+    it. Only the thread that calls turn() touches the state, but for `_calls`, where the
+    mouth's thread leaves a call, and Hearing's Changes and Input, which the
+    microphone's threads use too.
 
-    Each `configure` that is accepted and each `state` has a health line of its own,
-    before the next command is handled. It can go out before the input opens: that can
-    wait for the commands that are there. While a change waits (class Changes), bob gets
-    no other health line, and such an answer waits for his next command or until the
-    device was read once more.
+    Each accepted `configure` and each `state` has a health line of its own, which is
+    queued before the next command is handled. It can come before the input opens.
 
-    The ears' state is the first of these that applies; the loop tells bob of a
-    change with a health line, when it gets to it:
+    The ears' state is the first of these that applies:
       off        with capture off;
-      error      with a code: a fault of Hearing, until a configure or another device
-                 clears it; an output that did not close, for as long as the sidecar
-                 runs; a mute that cannot be read, until a later reading gives one;
-      playing    from the accepted `say` to 500 ms after the line's end. While no
-                 line plays or waits, those 500 ms reflect the line that ended
-                 last: an error when stopping its output raised. A later `say`
-                 replaces that, also one whose synthesis fails;
-      error      with the code that holds until the device gave sound
-                 (Hearing.silent);
+      error      a fault of Hearing; an output that did not close, for as long as the
+                 sidecar runs; a mute that cannot be read;
+      playing    from the accepted `say` to 500 ms after the line's end; in those
+                 500 ms it is an error when stopping that line's output raised;
+      error      the code for an input without sound (Hearing.silent);
       listening.
-    In the last two the input is open or about to open, unless the sidecar reports
-    muted."""
+    The mute is beside the state; while it is on, the input is closed."""
 
     def __init__(self, server, mouth, mute, hearing, waker):
         self._server = server
@@ -1140,15 +1120,17 @@ class Sidecar:
         self._link.forget()
 
     def _settle(self):
-        """Opens the input when it may be open, and tells bob what changed or what he
-        asked for; while a change waits, the next round does both."""
+        """Opens the input when it may be open, and tells bob what changed. While a
+        change waits only an answer that is due goes out, when this round has read the
+        device."""
         if self._link is None or self._link.configured is None:
             return
         if self._may_open() and not self._looked:
             self._look()  # the device can have become another since the last time
         if self._may_open():
             self._hearing.open()
-        if self._hearing.changes.waiting:
+        due = self._link.announced is None
+        if self._hearing.changes.waiting and not (due and self._looked):
             return
         if self._link.announced != (self._ears_state(), self.muted):
             self._send_health()
@@ -1250,13 +1232,10 @@ class Sidecar:
             self._hearing.prepare()
 
     def _look_again(self):
-        """For the changes that wait. When another one has come meanwhile, bob's answer
-        does not wait for that one too."""
+        """For the changes that wait."""
         if self._hearing.changes.take() and self._link is not None:
             self._drop_heard()
         self._look()
-        if self._hearing.changes.waiting:
-            self._answer()
 
     def _leave(self):
         """Without capture the device is not read, nor its mute."""
@@ -1303,6 +1282,8 @@ class Sidecar:
         # reports this sidecar's own hardware, and bob compares.
         self._hearing.fault = None  # another try; a fault of the closing stays
         self._drop_heard()
+        if self._hearing.changes.take():
+            self._hearing.fault = None  # what broke the old input before this, too
         self._link.configured = {"wakeName": wake, "generation": gen}
         self._link.capture = args["capture"]
         self._link.announced = None

@@ -475,18 +475,22 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     ] as [string, (b: Bob) => unknown, string[]][])(
       "%s comes while the loop waits for the lock under which a text goes out: that text is not sent",
       async (_, ask, lines) => {
-        const sc = await start({ manner: { answer: "from before" } });
+        const sc = await start({ manner: "wait" });
         const b = await bob(sc);
         await b.take(1);
         const closed = new Promise((done) => b.conn.once("close", done));
+        await sc.run("say_aloud()");
+        const first = await until(() => sc.stt.got[0], "the utterance");
+        await until(() => first.whole, "its sound");
         await sc.run(
           "[lock := it._hearing.changes.lock, lock.acquire(), setattr(it._hearing.changes, 'lock', Watch(lock))] and None",
         );
-        await sc.run("say_aloud()");
+        await first.reply("from before");
         await until(
           () => sc.run("it._hearing.changes.lock.asked.is_set()"),
           "the loop at the lock",
         );
+        expect(await sc.run("[entry[1:] for entry in it._link._out]")).toEqual([[0, true]]);
         await ask(b);
         const there = "len(real_select.select([it._link.conn], [], [], 0)[0])";
         await until(() => sc.run(there), "the command");

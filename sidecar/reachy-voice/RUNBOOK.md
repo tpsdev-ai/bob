@@ -19,8 +19,8 @@ Files in this directory:
 
 | File | What it is |
 | --- | --- |
-| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it listens with the microphone that step 5's record names, or its health line says `muted: true` or has the code for which it does not. |
-| `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input, and which of them the sidecar takes (step 5). |
+| `sidecar.py` | The sidecar (Python 3.9+; it plays speech with sounddevice from `$PIPER_DIR/lib`). Reports version `0.2.0`. For a client that asks for capture it opens the microphone that step 5's record names. |
+| `microphone.py` | The microphone: the one CoreAudio device with the record's UID. With `--list` it prints the devices with an input (step 5). |
 | `ears.py` | The ears without a microphone: the filter to 16 kHz, the wake word, up to 2.0 s before it, and the silence that ends an utterance: 600 ms, or 3.0 s while less than 420 ms of speech followed the wake word. `sidecar.py` loads it only when it has a microphone and a client asks for capture. |
 | `reachy-voice.sb` | The deny-default seatbelt profile it runs under. |
 | `launch.py` | Fixed derivation of the two GUI-domain jobs, the sidecar's and with `--stt` the speech-to-text one, and their check (`--check`, run as root; step 5). |
@@ -563,18 +563,18 @@ MICROPHONE_UID='<the uid>'
 MICROPHONE_NEW=$(mktemp)
 printf '%s\n' "$MICROPHONE_UID" >"$MICROPHONE_NEW" &&
   sudo install -o root -g wheel -m 0644 "$MICROPHONE_NEW" $INSTALL/microphone.record.new &&
-  sudo mv -f $INSTALL/microphone.record.new $INSTALL/microphone.record
+  sudo mv -fh $INSTALL/microphone.record.new $INSTALL/microphone.record
 ```
 
-The sidecar takes a device (`usable`) only when it is the one device with this UID, its
-`transport` is `usb` or `bltn` (built in) and its `rate` is 48000, and the record can
-hold the UID. The record has to be a regular file of root's with one name, no link,
-whose mode lets no other account write it. The sidecar and `--check` look at the
-record's owner and mode; its ACLs are for step 8's [P7]. Otherwise a client that asks
-for capture gets `VOICE_DEVICE_UNAVAILABLE`, and the log names the reason
-(`input.no_device`). The sidecar reads the record again at each `configure` with
-capture, so a new record needs no new bootstrap. `--check` prints the UID, or `null`
-without a record.
+`usable` says that the device passes these checks at that moment: a UID that fits the
+record and that no other device has, `usb` or `bltn` (built in) as its `transport`,
+alive, a `rate` of 48000 and an input stream. The sidecar can still refuse it
+(`VOICE_DEVICE_UNAVAILABLE`), for example when it cannot watch the device.
+
+`--check` wants the record as the block writes it: root's file, mode 0644, with one
+name and behind no link. It prints the UID, or `null` without a record. The record's
+ACLs are for step 8's [P7]. The sidecar reads the record again at each `configure`
+with capture, so a new record needs no new bootstrap.
 
 Render the two plists from the installed `launch.py`. When a render fails, the
 block installs neither: do not go on.
@@ -698,18 +698,27 @@ same path.
 The mute bob sees is the **sidecar-reported mute**. While a client with capture on
 is connected and the microphone is there, it is the mute that CoreAudio has for
 that device's input. Once the sidecar has read that it is on, or that it cannot be
-read, the input is closed, the health line says `muted: true` and each `say` is
-refused; a `say` that the sidecar handles before that is still spoken. A mute that is
-on is no error: the ears' state can be `listening` beside it. One that cannot be read
-is `VOICE_MUTE_UNREADABLE`, unless another code goes before it. Without the
-microphone, and with capture off, the mute is what `--device-mute` says: with
-`absent`, as in the job's command, `muted: false`; without it `muted: true` (unknown
-is muted), and bob refuses every `say`. Whether the button on the speakerphone moves
+read, the input is closed and a new `say` is refused. Without the microphone, and with
+capture off, the mute is what `--device-mute` says: with `absent`, as in the job's
+command, `muted: false`; without it `muted: true` (unknown is muted). While bob sees
+`muted: true` it refuses every `say`. Whether the button on the speakerphone moves
 CoreAudio's mute is a host measurement.
 
-When the sidecar can neither stop an input nor dispose of it, it ends with status 1
-and the log line `microphone.not_closed`: the end of the process closes the input.
-launchd starts the job again.
+When the sidecar can neither stop an input nor dispose of it, it ends with status 1,
+because the end of the process closes the input. It tries to write
+`microphone.not_closed` to the log. The job is configured to start again (`KeepAlive`).
+
+With capture on the health line can have one of these codes (`ears.code`):
+
+| Code | What to do |
+| --- | --- |
+| `VOICE_DEVICE_UNAVAILABLE` | Plug the microphone in, or write its record again (above). The log's `input.` line has the reason. When it names a call of the audio queue, the client has to send its `configure` again. |
+| `VOICE_MIC_PERMISSION_REQUIRED` | Allow the microphone for `voice-launcher` at the sidecar account's screen (step 7). After a refusal the client has to send its `configure` again. |
+| `VOICE_CAPTURE_INCONCLUSIVE` | The input gave no sound yet: speak. If the code stays, look at the microphone's button and at the consent (step 7). |
+| `VOICE_MUTE_UNREADABLE` | Use a microphone that `--list` prints with `"muteReadable": true`. |
+| `VOICE_MODEL_UNAVAILABLE` | Run `--check`: it looks at the speech-to-text job, its model and its socket. When it is green, start the sidecar's job again, which reads the model only at its start. When the log has `ears.failed`, install the wake word's packages again (step 3). |
+| `VOICE_WAKE_MODEL_MISMATCH` | Install the wake word's packages again (step 3). |
+| `VOICE_PLAYBACK_UNCERTAIN` | Look at the output device. If the code stays, start the sidecar's job again. |
 
 The sidecar plays speech from memory: it reads Piper's PCM into memory and plays
 it with sounddevice on the session's default output device; it writes no speech
@@ -721,8 +730,8 @@ by real path, outside `$PIPER_DIR/lib`, when that library's real path is not
 where its wheel bundles it (startup compares the path; install and the release
 check compare its bytes with `portaudio.sha256`), when no output stream opens at that rate, or while a speech
 file an earlier version left cannot be removed. Its log names a digest of each
-playback id, never the id itself. It sends `playback` lines only on a
-connection whose `configure` asks for capture, and bob's asks for none yet.
+playback id, never the id itself. It sends `playback` lines only
+while a connection has capture on, and bob asks for none yet.
 
 The log is content-free (including event names, playback-id digests, error classes — never the
 spoken text). Core dumps are disabled in the process.
@@ -825,13 +834,7 @@ grant Microphone. In this release bob asks for no capture: while no other client
 does, the one request is the grant probe's.
 
 With capture on the sidecar reads the account's decision before each opening of the
-input. Refused: it opens nothing and its ears report `VOICE_MIC_PERMISSION_REQUIRED`;
-the next `configure` tries again. Not decided: it opens the input, with that code
-until sound comes: a block of the input, once it has started, with a sample that is
-not 0. Otherwise the code until the device's first such block is
-`VOICE_CAPTURE_INCONCLUSIVE`; a later opening of the same device needs no new one, if
-capture stayed on. A playback, a mute that cannot be read and each other error go
-before these two codes.
+input. Refused, it opens nothing. Not decided, it opens the input, and macOS can ask.
 
 **The grant probe.** `voice-launcher --grant-probe` makes one microphone
 request from the installed launcher itself. Run it as `$SIDECAR_USER`, at a

@@ -11,8 +11,8 @@ microphone; no other device is taken instead.
 
   microphone.py --list    one JSON line for each device with an input: name, uid,
                           transport, rate, whether its mute can be read, and
-                          `usable`: whether the sidecar takes the device when the
-                          record has this uid. It opens no stream.
+                          `usable`: whether it passes the checks above now, with a
+                          uid that fits the record. It opens no stream.
 
 Python 3.9+, the standard library, on macOS.
 """
@@ -284,8 +284,8 @@ def must(call, *arguments):
 
 
 def end_process():
-    """This closes an input that neither a stop nor a disposal closed. A log that takes
-    nothing does not hold it up."""
+    """Status 1, after one try at a line in the log. This closes an input that neither
+    a stop nor a disposal closed."""
     try:
         os.set_blocking(2, False)
         os.write(2, b"reachy-voice: microphone.not_closed\n")
@@ -451,7 +451,7 @@ def main(argv):
     system = System()
 
     def usable(device, uid):
-        """Whether the sidecar takes this device with this UID in the record."""
+        """Whether a record can hold this UID, and the device passes the checks."""
         line = uid and RECORD.fullmatch(uid)
         if not line or line.group(1) != uid:
             return False
