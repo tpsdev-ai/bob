@@ -261,7 +261,7 @@ fi
 [ "$PIPER_INSTALL" = ok ]
 ```
 
-Then Silero's model, which tells speech from silence. Only `ears.py` reads it. The
+Then Silero's model, which tells speech from silence; `ears.py` loads it. The
 address names the commit that the tag `v4.0` points to, and the file is installed
 only when its sha256 is the one below:
 

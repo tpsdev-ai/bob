@@ -32,22 +32,26 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      refused, muted or fails before `started` gets its `failed` alone. A
      capture-off connection sends none, and there the next command waits until
      the line has played. Logs keep a digest of the id.
-  4. with capture on, each change of the ears or the mute sends a health line,
-     and each utterance that gave a text sends one `transcript` line.
+  4. with capture on, a health line goes out when the ears' state, their code or
+     the mute differs from the last one's, and a `transcript` line for the text of
+     an utterance, unless it was dropped (below).
 
 Threads: the main one runs the loop (Sidecar.turn): bob's connection, the ears,
 the connection to the speech-to-text program and the timers. Speaker's runs
-Piper and the output. The microphone's only copies a block into a queue.
+Piper and the output. The microphone's copies a block into a queue, or counts it
+when there is no room, and wakes the loop.
 
 Listening (capture on):
   - ears.py beside this file turns sound into utterances, with the packages in
     the Piper install's lib and its models/silero_vad.onnx;
-  - each utterance goes to the socket --stt-socket, and its text comes back
-    (stt.c); --stt-model is hashed at startup for the health line;
-  - what was heard before a `say`, a mute, a `configure` or the end of the
-    connection does not go out after it, except the rest of a line of which a
-    part is out. Of the sound and the text, buffers that we own are overwritten;
-    the copies that Python and the packages make are not.
+  - an utterance goes to the socket --stt-socket, and its text comes back
+    (stt.c). One at a time: one that ends meanwhile is dropped and counted.
+    --stt-model is hashed at startup for the health line;
+  - an accepted `say`, a valid `configure`, the end of the connection and a change
+    of the mute drop what was heard before. No transcript begins to go out while a
+    command waits to be read, or after set_mute() has returned; the rest of one
+    that had begun still goes. Of the sound and the text, buffers that we own are
+    overwritten; the copies that Python and the packages make are not.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters, no half of a
@@ -70,7 +74,8 @@ Speech (local text-to-speech with Piper, played from memory):
     checks that path, not the bytes; install and the release check compare
     the bytes with portaudio.sha256. At startup an output stream is opened and closed at the voice's rate. Any of
     these failing refuses startup, as a model-hash mismatch does.
-  - This file opens no input device: a microphone is an object given to main().
+  - This file calls no audio library for input: a microphone is an object given to
+    main().
   - Speech files an earlier version left in --work-dir (tts-*) are removed at
     startup; a sidecar that cannot remove them refuses to start.
 
@@ -445,19 +450,23 @@ class Input:
     def __init__(self, waker):
         self._waker = waker
         self._blocks = collections.deque()
+        self._copying = threading.Lock()
         self._closed = False
         self.dropped = 0  # blocks for which there was no room, or too long ones
 
     def take(self, block):
         """Copies one block, 48 kHz and 16 bits, and wakes the loop. Never waits."""
-        if self._closed:
-            return
-        if len(self._blocks) < MAX_BLOCKS and len(block) <= MAX_BLOCK_BYTES:
-            self._blocks.append(bytearray(block))
-            if self._closed:  # the loop closed it meanwhile
-                self.close()
-        else:
-            self.dropped += 1
+        if not self._copying.acquire(blocking=False):
+            return  # the loop closes it now
+        try:
+            if self._closed:
+                return
+            if len(self._blocks) < MAX_BLOCKS and len(block) <= MAX_BLOCK_BYTES:
+                self._blocks.append(bytearray(block))
+            else:
+                self.dropped += 1
+        finally:
+            self._copying.release()
         self._waker()
 
     def waiting(self):
@@ -471,13 +480,23 @@ class Input:
             return None
 
     def close(self):
-        """Takes nothing any more, and overwrites what waits."""
-        self._closed = True
+        """Takes nothing any more, and overwrites what waits; a copy that take() is
+        making is finished first."""
+        with self._copying:
+            self._closed = True
         while True:
             block = self.pop()
             if block is None:
                 return
             wipe(block)
+
+
+def hang_up(conn):
+    """Closes a connection. Python has let go of it even when close() raises."""
+    try:
+        conn.close()
+    except OSError as err:
+        log("close.failed", error=type(err).__name__)
 
 
 class NoText(Exception):
@@ -537,10 +556,10 @@ class Transcription:
         return text
 
     def close(self):
-        """Hangs up and overwrites both buffers."""
-        self.conn.close()
+        """Overwrites both buffers and hangs up."""
         wipe(self._sound)
         wipe(self._answer)
+        hang_up(self.conn)
 
 
 class Hearing:
@@ -571,15 +590,16 @@ class Hearing:
         log("ears." + name, count=self._counts[name])
 
     def _ears_failed(self, err):
-        """A model or package did not load, or broke; the next prepare() loads again."""
+        """A model or package did not load, or broke; the next configure loads again."""
         code = getattr(err, "code", None)
         self.fault = WAKE_MODEL_MISMATCH if code == WAKE_MODEL_MISMATCH else MODEL_UNAVAILABLE
         self._ears = self.wake_sha256 = None
         log("ears.failed", error=type(err).__name__, code=self.fault)
 
     def prepare(self):
-        """Loads what listening needs, or sets the fault."""
-        self.fault = None
+        """Loads what listening needs, or sets the fault. One that is set stays."""
+        if self.fault is not None:
+            return
         if self._microphone is None:
             self.fault = DEVICE_UNAVAILABLE
         elif self.stt_sha256 is None or not self._stt_listens():
@@ -615,7 +635,7 @@ class Hearing:
 
     def drop(self):
         """Closes the input, overwrites our buffers and hangs up on the program:
-        nothing that was heard before this comes out after it."""
+        step() gives no text of anything heard before this."""
         self._count_dropped()
         if self._input is not None:
             self._input.close()
@@ -689,25 +709,40 @@ class Hearing:
             return None
         text = None
         try:
-            if time.monotonic() >= self._text.deadline:
-                raise NoText("stt_deadline")
             if self._text.conn in ready:
                 text = self._text.step()
+            if time.monotonic() >= self._text.deadline:
+                raise NoText("stt_deadline")
             if text is None:
                 return None
             log("ears.text", ms=round((time.monotonic() - self._text.began) * 1000))
         except NoText as none:
             self._count(str(none))
+            text = None  # it can have come too late
         self._hang_up()
         return text
+
+
+class Mutes:
+    """The mute changes that the loop has not handled yet. A transcript begins to go
+    out under `lock` and only while there are none."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.waiting = 0
+
+    def add(self, by):
+        with self.lock:
+            self.waiting += by
 
 
 class Link:
     """One bob connection: lines in, lines out. No call waits for bob."""
 
-    def __init__(self, conn):
+    def __init__(self, conn, mutes):
         conn.setblocking(False)
         self.conn = conn
+        self._mutes = mutes
         self.over = False  # bob is gone, or does not read
         self.configured = None  # {wakeName, generation} once bob configured us
         self.capture = False  # as bob's last configure asked
@@ -754,23 +789,53 @@ class Link:
     def unsent(self):
         return len(self._out)
 
+    def _unread(self):
+        """Whether a command, or bob's end, is there that the loop has not read."""
+        if b"\n" in self._in:
+            return True
+        try:
+            self.conn.recv(1, socket.MSG_PEEK)
+        except BlockingIOError:
+            return False
+        except OSError:
+            pass  # receive() finds it too
+        return True
+
     def flush(self):
-        """Sends what the connection takes now, and overwrites each line that is out."""
+        """Sends what the connection takes now, and overwrites what is out. A
+        transcript, and what is behind it, waits while there is a command to read or
+        a mute to handle: either can drop it."""
         while self._out and not self.over:
-            line, sent, _ = self._out[0]
-            try:
-                with memoryview(line) as view:
-                    sent += self.conn.send(view[sent:])
-            except BlockingIOError:
+            line, sent, transcript = self._out[0]
+            if not transcript or sent:
+                more = self._send_from(line, sent)
+            elif self._unread():
                 return
+            else:
+                with self._mutes.lock:
+                    if self._mutes.waiting:
+                        return
+                    more = self._send_from(line, 0)
+            if not more:
+                return
+            sent += more
+            self._out[0][1] = sent
+            if sent == len(line):
+                self._out.popleft()
+
+    def _send_from(self, line, start):
+        """Sends from there on, overwrites what went, and gives its length."""
+        with memoryview(line) as view:
+            try:
+                sent = self.conn.send(view[start:])
+            except BlockingIOError:
+                return 0
             except OSError as err:
                 log("send.failed", error=type(err).__name__)
                 self.over = True
-                return
-            self._out[0][1] = sent
-            if sent == len(line):
-                wipe(line)
-                self._out.popleft()
+                return 0
+            view[start : start + sent] = bytes(sent)
+            return sent
 
     def forget(self):
         """Overwrites each transcript of which no byte is out, and never sends it."""
@@ -781,16 +846,17 @@ class Link:
                 self._out.remove(entry)
 
     def close(self):
-        self.conn.close()
         for line, _, _ in self._out:
             wipe(line)
         self._out.clear()
+        hang_up(self.conn)
 
 
 class Sidecar:
     """bob's connection, the mouth and the ears in one loop; turn() is one round of
     it. Only the thread that calls turn() touches the ears, the connections and
-    the state. Other threads leave it a call and wake it.
+    the state. Other threads leave it a call and wake it; a mute also holds back the
+    transcripts at once (Mutes).
 
     The ears, as bob sees them: `off` with capture off; `playing` from before a
     line's synthesis to 500 ms after its end; `error` with a code; else
@@ -801,6 +867,7 @@ class Sidecar:
         self._hearing = hearing
         self._waker = waker
         self._calls = collections.deque()  # what other threads left for the loop
+        self._mutes = Mutes()
         self._speaker = Speaker(mouth, self._later(self._started), self._later(self._spoken))
         self._mute = mute  # True or False; None: it cannot be read, so muted
         self._link = None
@@ -813,7 +880,9 @@ class Sidecar:
         return self._mute is not False
 
     def set_mute(self, mute):
-        """The device's mute: True, False, or None when it cannot be read. Any thread."""
+        """The device's mute: True, False, or None when it cannot be read. Any thread.
+        After it no transcript begins to go out until the loop has handled it."""
+        self._mutes.add(1)
         self._later(self._mute_read)(mute)
 
     def _later(self, method):
@@ -826,8 +895,7 @@ class Sidecar:
         return call
 
     def turn(self):
-        """Waits until there is something to do, and does it. What bob asks comes
-        before text and sound: what it discards does not go out."""
+        """Waits until there is something to do, and does it."""
         readable, writable = self._wait()
         self._waker.clear()
         while self._calls:
@@ -876,7 +944,7 @@ class Sidecar:
             except (BlockingIOError, ConnectionAbortedError):
                 return  # it was gone again
             log("connected")
-            self._link = Link(conn)
+            self._link = Link(conn, self._mutes)
         if self._link is None:
             return
         if self._link.conn in readable:
@@ -892,7 +960,6 @@ class Sidecar:
                 continue
             self._command(cmd)
             self._settle()
-        # After his commands: a text that one of them discards is not sent.
         if self._link.conn in writable:
             self._link.flush()
         self._end_link_if_over()
@@ -905,7 +972,7 @@ class Sidecar:
             log("disconnected")
 
     def _drop_heard(self):
-        """Nothing that was heard until now goes out after this."""
+        """No transcript of anything heard until now begins to go out after this."""
         self._hearing.drop()
         self._link.forget()
 
@@ -983,6 +1050,7 @@ class Sidecar:
             self._mute = mute
             if self._link is not None:
                 self._drop_heard()
+        self._mutes.add(-1)
 
     def _command(self, cmd):
         if not isinstance(cmd, dict):
@@ -1019,6 +1087,7 @@ class Sidecar:
             return
         # The profile bob asked for is NOT adopted: the health line
         # reports this sidecar's own hardware, and bob compares.
+        self._hearing.fault = None  # another try; a fault of the closing stays
         self._drop_heard()
         self._link.configured = {"wakeName": wake, "generation": gen}
         self._link.capture = args["capture"]

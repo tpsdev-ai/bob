@@ -1,7 +1,7 @@
 // bob#356 V2b part 3c-1 — the sidecar listens, with a stand-in for the
 // microphone and for the three parts of ears.py that need packages
-// (voice-listen.ts). Each line that the sidecar sends passes bob's own decoder
-// and checks. voice-listen-real-356.test.ts runs the pinned packages.
+// (voice-listen.ts). bob() below judges the lines that it reads with bob's own
+// decoder and checks. voice-listen-real-356.test.ts runs the pinned packages.
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -53,8 +53,10 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-/** bob's end of a connection. Every line has to pass bob's own decoder, and every
- *  health line his two checks, except for the ears fields in `refused`. */
+/** bob's end of a connection. What bob's own decoder says against a line, and his two
+ *  checks against a health line, is in `problems`, except for the ears fields in
+ *  `refused`. A health line has the generation of the last configure, or of an earlier
+ *  one until the first line with the next. */
 async function bob(
   sc: Started,
   { capture = true, generation = 1, refused = [] as string[], reads = true } = {},
@@ -70,9 +72,12 @@ async function bob(
     wakeModelSha256: WAKE_SHA256,
     sttModelSha256: sha256("a speech-to-text model"),
   };
+  const generations = [generation];
   const judge = (line: string) => {
     const got = decodeLine(line);
     if (got.kind === "health") {
+      if (got.health.generation === generations[1]) generations.shift();
+      expected.generation = generations[0] ?? 0;
       const ears = checkEarsHealth(got.health, expected)
         .map(earsFailureLabel)
         .filter((label) => !refused.includes(label));
@@ -88,7 +93,7 @@ async function bob(
   };
   const link = await connect(sc, { capture, generation, reads }, judge);
   const configure = (next = generation) => {
-    expected.generation = next;
+    if (next !== generations.at(-1)) generations.push(next);
     return link.configure(next);
   };
   /** Waits until so many lines came, and takes them. */
@@ -106,6 +111,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     const sc = await start();
     const b = await bob(sc);
     expect(await b.take(1)).toEqual(["listening"]);
+    expect(await sc.run("it._link.conn.getblocking()")).toBe(false);
     const sound = await sc.run("say_aloud(1.5)");
     expect(await b.take(1)).toEqual(["text: what time is it"]);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([sound]);
@@ -174,6 +180,23 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     await sc.stt.got[0]?.reply("the first");
     expect(await b.take(1)).toEqual(["text: the first"]);
     expect(sc.stt.got.length).toBe(1);
+  });
+
+  it.concurrent("a text whose end comes after the 5 s is dropped and counted", async () => {
+    const sc = await start({ manner: "wait" });
+    const b = await bob(sc);
+    await b.take(1);
+    await sc.run("say_aloud()");
+    await until(() => sc.stt.got[0]?.whole, "the sound");
+    // The time is over while the loop reads the end.
+    await sc.run(
+      "[text := it._hearing._text, setattr(text, 'conn', Conn(text.conn, recv_into=lambda view, conn=text.conn: conn.recv_into(view) or setattr(text, 'deadline', 0) or 0))] and None",
+    );
+    await sc.stt.got[0]?.reply("late");
+    await until(() => sc.log().includes("ears.stt_deadline count=1"), "the counter");
+    await settled(sc);
+    expect(b.seen).toEqual([]);
+    expect(await sc.run("dirty()")).toBe(0);
   });
 
   it.concurrent("5 s after the end of an utterance the connection is closed, counted and not tried again, whether the program reads or not", async () => {
@@ -263,6 +286,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         async (sc) => {
           await sc.run("say_aloud(1.0, end=False)");
           await until(() => sc.run("waiting() == 0"), "the ears");
+          expect(await sc.run("dirty()")).toBeGreaterThan(0);
         },
       ],
       [
@@ -277,6 +301,17 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         async (sc) => {
           await sc.run("say_aloud(1.0)");
           await until(() => sc.stt.got.at(-1)?.whole, "the sound");
+          expect(await sc.run("it._hearing._text is None")).toBe(false);
+        },
+      ],
+      [
+        "with a part of the text there",
+        async (sc) => {
+          await sc.run("say_aloud(1.0)");
+          await until(() => sc.stt.got.at(-1)?.whole, "the sound");
+          sc.stt.got.at(-1)?.conn.write("from be");
+          await until(() => sc.run("it._hearing._text._length"), "the part");
+          expect(await sc.run("dirty()")).toBe(1);
         },
       ],
       [
@@ -286,20 +321,20 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
           await until(() => sc.stt.got.at(-1)?.whole, "the sound");
           await sc.run("gate.shut()");
           await sc.stt.got.at(-1)?.reply("from before");
+          const there = "len(real_select.select([it._hearing._text.conn], [], [], 0)[0])";
+          await until(() => sc.run(there), "the text");
         },
       ],
     ];
     const cases = actions.flatMap(([action, act]) =>
       stages.map(([stage, reach]) => [action, stage, act, reach] as const),
     );
-    it.concurrent.each(cases)("%s, %s", async (action, stage, act, reach) => {
+    it.concurrent.each(cases)("%s, %s", async (action, _, act, reach) => {
       const sc = await start({ manner: "wait" });
       let b = await bob(sc);
       await b.take(1);
       await reach(sc);
       const before = sc.stt.got.length;
-      const unseen = stage.includes("the loop has not seen");
-      if (!unseen) expect(await sc.run("dirty()")).toBeGreaterThan(stage.includes("made") ? -1 : 0);
       await sc.run("output.plays.clear()");
       const acting = act(b, sc);
       // A new connection is only taken once the loop goes on.
@@ -341,6 +376,101 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(sha256(first.sound)).toBe(sound);
     });
 
+    it.concurrent("a block that is being copied while a say closes the input is overwritten before the synthesis starts", async () => {
+      const sc = await start();
+      const b = await bob(sc);
+      await b.take(1);
+      await sc.run(
+        'setattr(it._speaker._mouth, "synthesize", lambda text, works=it._speaker._mouth.synthesize: noted.append(sound_now()) or works(text))',
+      );
+      await sc.run(
+        "threading.Thread(target=say_aloud, args=(0.02, ), kwargs={'hit': False}, name='slow').start()",
+      );
+      await until(() => sc.run("pause.reached.is_set()"), "the copy");
+      await b.say("hello");
+      await new Promise((r) => setTimeout(r, 100)); // for a loop that does not wait for it
+      await sc.run("pause.over.set()");
+      expect(await b.take(4)).toEqual(["playing", "started", "ended", "listening"]);
+      expect(await sc.run("[noted, dirty()]")).toEqual([[0], 0]);
+    });
+
+    it.concurrent("set_mute() returns while a text is being decoded: that text is not sent", async () => {
+      const sc = await start({ manner: { answer: "from before" } });
+      const b = await bob(sc);
+      await b.take(1);
+      await sc.run(
+        'setattr(sidecar, "one_line", lambda text, works=sidecar.one_line: pause.here() or works(text))',
+      );
+      await sc.run("say_aloud()");
+      await until(() => sc.run("pause.reached.is_set()"), "the decoding");
+      await sc.run("it.set_mute(True)");
+      await sc.run("pause.over.set()");
+      expect(await b.take(1)).toEqual(["listening muted"]);
+      await settled(sc);
+      expect(b.seen).toEqual([]);
+      expect(await sc.run("dirty()")).toBe(0);
+    });
+
+    it.concurrent("set_mute() waits for a text that is being handed to the connection; one that changes nothing lets the next text go", async () => {
+      const sc = await start();
+      const b = await bob(sc);
+      await b.take(1);
+      await sc.run(
+        "setattr(it._link, 'conn', Conn(it._link.conn, send=lambda data, conn=it._link.conn: pause.here() or conn.send(data)))",
+      );
+      await sc.run("say_aloud()");
+      await until(() => sc.run("pause.reached.is_set()"), "the sending");
+      await sc.run(
+        "[muting := threading.Thread(target=it.set_mute, args=(False,)), muting.start()][1]",
+      );
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await sc.run("muting.is_alive()")).toBe(true);
+      await sc.run("pause.over.set() or muting.join()");
+      expect(await b.take(1)).toEqual(["text: what time is it"]);
+      await sc.run("say_aloud()");
+      expect(await b.take(1)).toEqual(["text: what time is it"]);
+    });
+
+    it.concurrent("the rest of a text of which a part is out still goes, as one whole line and once; what is out is overwritten", async () => {
+      const text = "\u{1f600}".repeat(1000);
+      const sc = await start({ manner: { answer: text } });
+      const b = await bob(sc);
+      await b.take(1);
+      await sc.run("setattr(it._link, 'conn', Narrow(it._link.conn, room=1000))");
+      await sc.run("say_aloud()");
+      await until(() => sc.run("any(entry[1] == 1000 for entry in it._link._out)"), "the part");
+      await b.configure(2);
+      await settled(sc);
+      // The rest of the text, and the health line behind it.
+      expect(await sc.run("[dirty(), it._link._out[0][0].count(0)]")).toEqual([2, 1000]);
+      await sc.run("setattr(it._link.conn, 'room', 1 << 20)");
+      expect(await b.take(2)).toEqual([`text: ${text}`, "listening"]);
+      expect(await sc.run("dirty()")).toBe(0);
+    });
+
+    it.concurrent("when closing a connection raises, its buffers are overwritten and the loop goes on", async () => {
+      const sc = await start({ manner: "wait" });
+      const b = await bob(sc);
+      await b.take(1);
+      await sc.run("say_aloud()");
+      await until(() => sc.stt.got[0]?.whole, "the sound");
+      sc.stt.got[0]?.conn.write("from be");
+      await until(() => sc.run("it._hearing._text._length"), "the part");
+      await sc.run(
+        "setattr(it._hearing._text, 'conn', close_raises(it._hearing._text.conn)) or it.set_mute(True) or it.set_mute(False)",
+      );
+      expect(await b.take(2)).toEqual(["listening muted", "listening"]);
+      expect(await sc.run("dirty()")).toBe(0);
+      sc.stt.manner = { answer: "from before" };
+      await sc.run("setattr(it._link, 'conn', close_raises(Narrow(it._link.conn, room=10)))");
+      await sc.run("say_aloud()");
+      await until(() => sc.run("any(entry[1] == 10 for entry in it._link._out)"), "the part");
+      b.conn.destroy();
+      expect(await (await bob(sc)).take(1)).toEqual(["listening"]);
+      expect(await sc.run("dirty()")).toBe(0);
+      expect(sc.log().split("close.failed error=OSError\n").length).toBe(3);
+    });
+
     it.concurrent("a text that bob did not read before a mute is not sent after it; the lines around it are", async () => {
       const sc = await start({ manner: { answer: "from before" } });
       const b = await bob(sc, { reads: false });
@@ -357,11 +487,35 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
       expect(b.problems).toEqual([]);
     });
 
+    /** In one write, so that one read can take them all. */
+    const together = (b: Bob, ...asks: (() => unknown)[]) => {
+      b.conn.cork();
+      for (const ask of asks) ask();
+      b.conn.uncork();
+    };
+    const states = (b: Bob, count: number) => () =>
+      b.conn.write('{"command":"state"}\n'.repeat(count));
     it.concurrent.each([
-      ["a line to speak", (b: Bob) => b.say("since then")],
-      ["a new configure", (b: Bob) => b.configure(2)],
-      ["the end of the connection", async (b: Bob) => void b.conn.end()],
-    ] as const)(
+      ["a line to speak", (b) => b.say("since then")],
+      ["a new configure", (b) => b.configure(2)],
+      ["the end of the connection", (b) => b.conn.end()],
+      [
+        "a state request with a line to speak",
+        (b) => together(b, states(b, 1), () => b.say("since then")),
+      ],
+      [
+        "a state request with a new configure",
+        (b) => together(b, states(b, 1), () => b.configure(2)),
+      ],
+      [
+        "more state requests than one read takes, with a line to speak behind them,",
+        (b) => together(b, states(b, 300), () => b.say("since then")),
+      ],
+      [
+        "a state request with the end of the connection",
+        (b) => together(b, states(b, 1), () => b.conn.end()),
+      ],
+    ] as [string, (b: Bob) => unknown][])(
       "a text that waits is not sent when bob can read again and %s is there as well",
       async (_, ask) => {
         const sc = await start({ manner: { answer: "from before" } });
@@ -383,11 +537,13 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
         await closed;
         expect(b.seen.length).toBeGreaterThan(0);
         expect(b.seen).not.toContain("text: from before");
+        expect(b.problems).toEqual([]);
+        expect(await sc.run("dirty()")).toBe(0);
       },
     );
   });
 
-  it.concurrent("a bob that does not read for 256 KB is disconnected, and a text that waited for him is overwritten", async () => {
+  it.concurrent("a bob for whom more than 256 KB wait is disconnected, and a text that waited for him is overwritten", async () => {
     const sc = await start();
     const b = await bob(sc, { reads: false });
     await until(() => sc.run("it._hearing.is_open()"), "the open input");
@@ -434,7 +590,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     ]);
   });
 
-  it.concurrent("bob is answered within 100 ms while Piper synthesizes, while sound plays and while the program does not read", async () => {
+  it.concurrent("the middle one of five answers takes under 100 ms while Piper synthesizes, while sound plays and while the program does not read", async () => {
     const sc = await start({ manner: "deaf" });
     const b = await bob(sc);
     await b.take(1);
@@ -507,7 +663,7 @@ describe("bob#356 V2b 3c-1 — the sidecar listens", () => {
     expect(log).toEqual(["open", "close", "open", "close", "open"]);
   });
 
-  it.concurrent("a mute, a configure and a disconnect while a line plays: it plays on, its end goes to its own connection, and the input stays closed until 500 ms after it", async () => {
+  it.concurrent("a mute, a configure and a disconnect while a line plays: it plays on, its end is reported on the connection that it came on if that still stands, and the input stays closed until 500 ms after it", async () => {
     const sc = await start();
     const b = await bob(sc);
     await b.take(1);
@@ -728,8 +884,20 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
     [
       "the microphone does not open",
       "microphone.fails.add('open')",
-      "output.log",
+      "configure",
       "VOICE_DEVICE_UNAVAILABLE",
+    ],
+    [
+      "the microphone does not close for a configure",
+      "microphone.fails.add('close')",
+      "configure",
+      "VOICE_DEVICE_UNAVAILABLE",
+    ],
+    [
+      "ears.py fails when a configure resets it",
+      "setattr(it._hearing._ears._wake, 'reset', None)",
+      "configure",
+      "VOICE_MODEL_UNAVAILABLE",
     ],
     [
       "the microphone does not close",
@@ -762,7 +930,7 @@ describe("bob#356 V2b 3c-1 — the sidecar that cannot listen", () => {
       const b = await bob(sc);
       await b.take(1);
       await sc.run(breaks);
-      if (name.endsWith("open")) await b.configure(2);
+      if (then === "configure") await b.configure(2);
       else await sc.run(then);
       await until(() => b.seen.includes(`error ${code}`), "the code");
       await b.take(1);

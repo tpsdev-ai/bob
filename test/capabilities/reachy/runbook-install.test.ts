@@ -120,7 +120,8 @@ if [ "$1" = /usr/bin/python3 ]; then
           *) args+=("$1"); shift ;;
         esac
       done
-      exec "$SHIM_REAL_PYTHON" -I -X "pycache_prefix=$SHIM_PYCACHE_PREFIX" -m pip "\${args[@]}"
+      # Without the stand-ins: on Linux pip asks uname for more than they answer.
+      PATH=\${PATH#*:} exec "$SHIM_REAL_PYTHON" -I -X "pycache_prefix=$SHIM_PYCACHE_PREFIX" -m pip "\${args[@]}"
     fi
     target=
     while [ $# -gt 0 ]; do
@@ -388,8 +389,11 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     ["with another path for the library", [OTHER_LINE, MODEL_LINE]],
     ["with both lines and one of them again", [LIBRARY_LINE, MODEL_LINE, MODEL_LINE]],
     ["with a third line", [LIBRARY_LINE, MODEL_LINE, OTHER_LINE]],
-    ["with a zero byte before the last line end", [LIBRARY_LINE, MODEL_LINE.replace("\n", "\0\n")]],
-    ["with a carriage return", [LIBRARY_LINE, MODEL_LINE.replace("\n", "\r\n")]],
+    [
+      "with a zero byte before the last line end",
+      [LIBRARY_LINE, MODEL_LINE.replaceAll("\n", "\0\n")],
+    ],
+    ["with a carriage return", [LIBRARY_LINE, MODEL_LINE.replaceAll("\n", "\r\n")]],
     ["without the last line end", [LIBRARY_LINE, MODEL_LINE.trimEnd()]],
     ["that is empty", []],
   ])("a wakeword.sha256 %s stops the install before the swap", (_, wakeRecord) => {
@@ -464,7 +468,7 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     ],
     [
       "portaudio.sha256 with a zero byte before the line end",
-      { portaudioRecord: [PORTAUDIO_LINE.replace("\n", "\0\n")] },
+      { portaudioRecord: [PORTAUDIO_LINE.replaceAll("\n", "\0\n")] },
     ],
   ])("a %s stops the install before the swap", (_, inject) => {
     expectUnverified(run(inject), ["portaudio.sha256", "portaudio-mismatch"]);

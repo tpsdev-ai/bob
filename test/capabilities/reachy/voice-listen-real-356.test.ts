@@ -1,8 +1,8 @@
 // bob#356 V2b part 3c-1 — from 48-kHz sound to the transcript line, with the
-// pinned packages, models and recordings. They are in the folder that
-// $BOB_REACHY_PIPER_LANE names, as in voice-real-packages-356.test.ts. The last
-// case also needs the built speech-to-text program and its model, as
-// voice-stt-356.test.ts does. The macOS job has them all and fails a skip. No case
+// pinned packages and models, which are in the folder that $BOB_REACHY_PIPER_LANE
+// names, as in voice-real-packages-356.test.ts, and the repository's recordings. The
+// last case also needs the built speech-to-text program and its model, which
+// $BOB_STT_PROGRAM and $BOB_STT_MODEL name. The macOS job has them all and fails a skip. No case
 // opens a sound device.
 import { afterAll, describe, expect, it } from "bun:test";
 import { readFileSync, realpathSync } from "node:fs";
@@ -36,7 +36,7 @@ describe.skipIf(!LANE)("bob#356 V2b 3c-1 — the sidecar listens with the real p
     await settled(sc);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual(utterances);
     await b.configure(2);
-    expect(await take()).toEqual(["listening trained"]); // the models are reset, not loaded again
+    expect(await take()).toEqual(["listening trained"]); // with the same Ears
     await sc.run("microphone.hear(sound)");
     expect(await take()).toEqual(["text: what time is it"]);
     expect(sc.stt.got.map((u) => sha256(u.sound))).toEqual([utterances[0], utterances[0]]);
