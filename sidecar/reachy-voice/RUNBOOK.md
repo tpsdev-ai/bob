@@ -844,7 +844,7 @@ installed files at the pinned install root match the checkout, the installed
 Piper entry equals `piper-entry.py`, the installed wheels (piper-tts,
 sounddevice, pymicro-wakeword and their dependencies) are the pinned set, and each
 file in `lib` for which a `RECORD` gives a hash matches it (step 3 names the exception
-for recompiled bytecode), the PortAudio library sounddevice bundles matches
+for bytecode), the PortAudio library sounddevice bundles matches
 `portaudio.sha256`, the library and the model pymicro-wakeword bundles match
 `wakeword.sha256`, the GUI-domain
 plist matches `launch.py`'s derivation, led by the launcher at its pinned path
