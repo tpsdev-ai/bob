@@ -45,7 +45,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(fileURLToPath(import.meta.url), "../..");
@@ -62,6 +62,8 @@ export const CHECK_ENV = ["TMPDIR", "LANG", "BOB_ISOLATION_AGENT"];
 export const PINNED_PYTHON = "/usr/bin/python3";
 export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 
+// The folder that the files of both launch jobs are installed below.
+const LAUNCH_ROOT = "/usr/local/libexec/bob";
 // The deployed GUI-domain job definition (bob#356 V2b 1a), root-owned in the
 // install tree; launch.py's check_job also refuses a plist for the label in
 // /Library/LaunchDaemons or /Library/LaunchAgents. Where launchd loaded the
@@ -70,6 +72,39 @@ export const PINNED_DEVELOPER_DIR = "/Library/Developer/CommandLineTools";
 export const LAUNCH_PLIST = "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-voice.plist";
 export const VOICE_LAUNCHER = "/usr/local/libexec/bob/voice-launcher";
 export const VOICE_LAUNCHER_RECORD = "/usr/local/libexec/bob/reachy-voice/voice-launcher.record";
+// The speech-to-text job's plist, program, build record and model. Their
+// contents are `launch.py --check`'s.
+export const STT_FILES = [
+  "/usr/local/libexec/bob/reachy-voice/dev.tps.reachy-stt.plist",
+  "/usr/local/libexec/bob/stt/reachy-stt",
+  "/usr/local/libexec/bob/stt/reachy-stt.record",
+  "/usr/local/libexec/bob/stt/ggml-small.en.bin",
+];
+
+// The record that names the microphone (RUNBOOK step 5); an install can be without it.
+export const MICROPHONE_RECORD = "/usr/local/libexec/bob/reachy-voice/microphone.record";
+
+// The files RUNBOOK step 3 installs from sidecar/reachy-voice into the install root.
+export const INSTALLED_FILES = [
+  "sidecar.py",
+  "ears.py",
+  "microphone.py",
+  "reachy-voice.sb",
+  "reachy-stt.sb",
+  "proof.py",
+  "egress-probe.py",
+  "launch.py",
+];
+
+/** [P7] Those of INSTALLED_FILES whose bytes in `installDir` are not the checkout's. */
+export function changedInstalledFiles(installDir) {
+  return INSTALLED_FILES.filter(
+    (f) =>
+      !readFileSync(join(installDir, f)).equals(
+        readFileSync(join(ROOT, "sidecar/reachy-voice", f)),
+      ),
+  );
+}
 
 export function checkLaunchJob({
   python = PINNED_PYTHON,
@@ -289,6 +324,25 @@ export function treeProblems(
   walk(root);
   if (process.platform === "darwin") problems.push(...aclProblems(root, true));
   return [...new Set(problems)].slice(0, limit * 2);
+}
+
+/**
+ * [P7] Why one of the two launch jobs' files (the plists, the launcher, the
+ * program, their records, the model and, when it is there, the microphone's
+ * record) is not a regular file that is trusted along its full path chain, or
+ * []. `root` (in place of LAUNCH_ROOT), `owners` and `from` are seams for tests.
+ */
+export function launchFileProblems({ root = LAUNCH_ROOT, owners, from } = {}) {
+  const checked = new Set();
+  const problems = [];
+  const files = [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES];
+  for (const file of [...files, MICROPHONE_RECORD]) {
+    const path = join(root, relative(LAUNCH_ROOT, file));
+    if (file === MICROPHONE_RECORD && !lstatSync(path, { throwIfNoEntry: false })) continue;
+    problems.push(...chainProblems(path, { owners, from, checked }));
+    if (!statSafe(path)?.isFile()) problems.push(`${path} is not a regular file`);
+  }
+  return [...new Set(problems)];
 }
 
 /**

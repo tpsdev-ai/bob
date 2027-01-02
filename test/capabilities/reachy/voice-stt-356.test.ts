@@ -7,9 +7,11 @@
 //                         whisper.cpp model file for English, and
 //                         BOB_STT_SOURCE, a clean checkout of whisper.cpp at
 //                         the commit that build-stt.sh names.
-//   BOB_LAUNCHD_PROOFS=1  in addition, bootstraps one temporary socket job into
-//                         this account's GUI domain and boots it out afterwards.
-//                         Without a GUI session it FAILS with NO_GUI_SESSION.
+//   BOB_LAUNCHD_PROOFS=1  in addition, bootstraps the job that launch.py derives,
+//                         for copies of the files and under temporary labels,
+//                         into this account's GUI domain and boots each out
+//                         afterwards. Without a GUI session it FAILS with
+//                         NO_GUI_SESSION.
 //
 // The speech comes from /usr/bin/say, which writes it to a file here. Nothing
 // plays sound and nothing opens a microphone.
@@ -139,6 +141,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
       expect(result.status).toBe(CODE.ok);
       expect(result.text).toMatch(/weather/i);
       expect(result.text).toMatch(/berlin/i);
+      expect(result.text.indexOf("\0")).toBe(result.text.length - 1);
       expect(result.stderr).toBe("");
     },
     PROOF_TIMEOUT,
@@ -200,7 +203,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
   // stdout is a datagram socket, where each write() arrives as one message; then
   // a pipe whose reader has gone.
   it(
-    "writes the text with one write, and ends with its own code when nobody reads it",
+    "writes the text and its NUL with one write, and ends with its own code when nobody reads it",
     () => {
       const sound = join(scratch, "sentence.pcm");
       writeFileSync(sound, sentence());
@@ -229,6 +232,7 @@ print(json.dumps({"first": first.returncode, "messages": messages, "second": sec
       expect(seen.first).toBe(CODE.ok);
       expect(seen.messages).toHaveLength(1);
       expect(seen.messages[0]).toMatch(/weather.*berlin/i);
+      expect(seen.messages[0].endsWith("\0")).toBe(true);
       expect(seen.second).toBe(CODE.write);
     },
     PROOF_TIMEOUT,
@@ -308,7 +312,7 @@ const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
 // "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit",
-// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes 19.
+// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes all, but not the NUL.
 const HARNESS = `#define _DARWIN_C_SOURCE
 #include <pthread.h>
 #include <signal.h>
@@ -537,10 +541,10 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     });
   });
 
-  it("writes a text of 4,096 bytes and refuses one of 4,097 without writing any of it", () => {
+  it("writes a text of 4,096 bytes and a NUL, and refuses a text of 4,097 without writing any of it", () => {
     const most = standIn("4096");
     expect(most.status).toBe(CODE.ok);
-    expect(most.text).toBe(`${"a".repeat(4095)}b`);
+    expect(most.text).toBe(`${"a".repeat(4095)}b\0`);
     const more = standIn("4097");
     expect(more.status).toBe(CODE.textLong);
     expect(more.text).toBe("");
@@ -548,12 +552,12 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
 
   it("ends with the code for a failed write when stdout takes all but the last byte, and does not write again", () => {
     const short = standIn("short");
-    expect(short).toMatchObject({ status: CODE.write, text: "a".repeat(19) });
+    expect(short).toMatchObject({ status: CODE.write, text: `${"a".repeat(19)}b` });
     expect(short.report.writes).toBe(1);
   });
 
-  it("writes nothing and ends well when whisper.cpp finds no text", () => {
-    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "" });
+  it("writes only the NUL and ends well when whisper.cpp finds no text", () => {
+    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "\0" });
   });
 
   it("ends with the code of the step that failed", () => {
@@ -974,6 +978,9 @@ def wait_for(count):
         time.sleep(0.05)
     return running()
 
+def parents(pids):
+    return [int(subprocess.run(["/bin/ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout or 0) for pid in pids]
+
 def connect():
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     client.settimeout(15)
@@ -994,6 +1001,7 @@ info = os.lstat(path)
 seen = {"socket": stat.S_ISSOCK(info.st_mode), "mode": stat.S_IMODE(info.st_mode), "before": running()}
 pair = [connect(), connect()]
 seen["two"] = wait_for(2)
+seen["parents"] = parents(seen["two"])
 seen["texts"] = [answer(client) for client in pair]
 seen["after"] = wait_for(0)
 early = connect()
@@ -1007,68 +1015,269 @@ print(json.dumps(seen))
 function launchctl(args: string[]) {
   return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 }
+// What `launchctl print` exits with for a job that a gui/ domain does not have, as
+// launch.py's NOT_LOADED and NO_GUI_SESSION. 0 is a job that is there; any other status,
+// or none, does not tell.
+const ABSENT: (number | null)[] = [112, 113, 125];
+
+// The job's files, where a copy of launch.py's constants points. launchd may
+// not read every volume this repository can lie on, so they are copies.
+const AT = {
+  INSTALL: join(scratch, "install"),
+  STATE: join(scratch, "state"),
+  STT_PROGRAM: join(scratch, "stt/reachy-stt"),
+  STT_MODEL: join(scratch, "stt/model.bin"),
+};
+const SOCKET = join(AT.STATE, "run/stt.sock");
+let copied = false;
+function copies() {
+  if (copied) return;
+  for (const dir of ["install", "state/run", "stt"]) {
+    mkdirSync(join(scratch, dir), { recursive: true });
+  }
+  copyFileSync(PROFILE, join(AT.INSTALL, "reachy-stt.sb"));
+  copyFileSync(program(), AT.STT_PROGRAM);
+  chmodSync(AT.STT_PROGRAM, 0o755);
+  copyFileSync(model(), AT.STT_MODEL);
+  copied = true;
+}
+
+/** Runs python code with launch.py loaded as `launch`, its constants set to `at`. */
+function withLaunch(at: Record<string, string>, code: string): string {
+  const loaded = `
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
+launch = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(launch)
+vars(launch).update(json.loads(sys.argv[2]))
+${code}`;
+  const result = spawnSync(
+    "/usr/bin/python3",
+    ["-I", "-c", loaded, join(DIR, "launch.py"), JSON.stringify(at)],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+}
+
+/**
+ * Bootstraps the job that launch.py derives for the copies, under a label of its
+ * own and from a plist made as the RUNBOOK makes it, and calls `use` with the
+ * constants. Then, also after a failure in `use`, it boots the job out and waits
+ * until launchd no longer has it. `change` can alter the definition first.
+ */
+function withJob(
+  name: string,
+  use: (at: Record<string, string>) => void,
+  change: (job: Record<string, unknown>) => void = () => {},
+) {
+  const uid = process.getuid?.() as number;
+  const session = launchctl(["print", `gui/${uid}`]);
+  if (session.status !== 0) {
+    throw new Error(
+      `NO_GUI_SESSION: launchctl print gui/${uid} exited ${session.status}: the socket job proof cannot run (it is not skipped)`,
+    );
+  }
+  copies();
+  const label = `dev.tps.test-stt-${name}-${process.pid}`;
+  const at = { ...AT, STT_LABEL: label, STT_PLIST: join(scratch, `${label}.plist`) };
+  const job = JSON.parse(withLaunch(at, 'launch.main(["--stt"])'));
+  change(job);
+  const written = spawnSync("/usr/bin/plutil", ["-convert", "xml1", "-o", at.STT_PLIST, "-"], {
+    input: JSON.stringify(job),
+    encoding: "utf8",
+  });
+  expect(written.status, written.stderr).toBe(0);
+  const service = `gui/${uid}/${label}`;
+  const failures: unknown[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  const loaded = launchctl(["bootstrap", `gui/${uid}`, at.STT_PLIST]);
+  attempt(() => {
+    expect(loaded.status, loaded.stderr).toBe(0);
+    use(at);
+  });
+  const out = launchctl(["bootout", service]);
+  attempt(() => {
+    // 36 is EINPROGRESS: the job is still ending, and the wait below sees it go.
+    if (loaded.status === 0) expect([0, 36], `bootout: ${out.stderr}`).toContain(out.status);
+  });
+  // launchd may still be taking the job down when bootout returns.
+  let left = launchctl(["print", service]).status;
+  for (let i = 0; i < 100 && !ABSENT.includes(left); i++) {
+    Bun.sleepSync(50);
+    left = launchctl(["print", service]).status;
+  }
+  attempt(() => expect(ABSENT, `print ${service} after the bootout`).toContain(left));
+  if (failures.length > 1) throw new AggregateError(failures, failures.join("\n"));
+  if (failures.length === 1) throw failures[0];
+}
+
+// Some of what --check does for a loaded job, without its need for root: the
+// plist, the program's processor and libraries, this account's domains, the
+// socket. It leaves out the place, owner and mode of the program and the model,
+// both sha256, the build record, the look at each folder on the way to the socket before
+// a bootstrap, and the domains of other accounts. Prints "ok" or a code.
+const CHECK_LOADED = `
+uid, derived = os.getuid(), launch.stt_spec()
+try:
+    launch.check_derived(launch.STT_PLIST, launch.read_job(launch.STT_PLIST, launch.STT_LABEL), derived)
+    launch.check_stt_build()
+    launch.check_domains(launch.STT_LABEL, launch.STT_PLIST, derived["ProgramArguments"], uid, [uid])
+    launch.check_stt_socket(uid)
+    print("ok")
+except launch.LaunchCheckError as error:
+    print(error.code)
+`;
+
+// The sidecar's own code (argv[1]): sends the sound on stdin to the socket
+// argv[2] and prints the text, or the name of the counter, and the sha256 that
+// its model_sha256() gives for the model argv[3].
+const SIDECAR_ASKS = `
+import importlib.util, json, select, sys
+spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])
+sidecar = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(sidecar)
+try:
+    asked = sidecar.Transcription(sys.argv[2], bytearray(sys.stdin.buffer.read()))
+    text = None
+    while text is None:
+        select.select([] if asked.sending else [asked.conn], [asked.conn] if asked.sending else [], [], 15)
+        text = asked.step(sidecar.Changes(None))  # none of which waits
+except sidecar.NoText as error:
+    text = "no text: " + str(error)
+print(json.dumps([text, sidecar.model_sha256(sys.argv[3])]))
+`;
+
+/** Runs SIDECAR_ASKS under reachy-voice.sb, with these parameters beside the first five. */
+function sidecarAsks(parameters: Record<string, string>) {
+  const python = JSON.parse(
+    withLaunch(
+      {},
+      "print(json.dumps([os.path.realpath(sys.executable), os.path.realpath(sys.base_prefix)]))",
+    ),
+  );
+  const work = join(scratch, "work");
+  mkdirSync(work, { recursive: true });
+  const all = {
+    PYTHON_PREFIX: python[1],
+    SIDECAR_DIR: DIR,
+    TTS_DIR: work,
+    WORK_DIR: work,
+    SOCKET: join(work, "voice.sock"),
+    ...parameters,
+  };
+  const result = spawnSync(
+    "/usr/bin/sandbox-exec",
+    [
+      "-f",
+      join(DIR, "reachy-voice.sb"),
+      ...Object.entries(all).flatMap(([name, value]) => ["-D", `${name}=${value}`]),
+      python[0],
+      "-I",
+      "-c",
+      SIDECAR_ASKS,
+      join(DIR, "sidecar.py"),
+      SOCKET,
+      AT.STT_MODEL,
+    ],
+    { input: sentence(), encoding: "utf8", timeout: 30_000 },
+  );
+  expect(result.status, result.stderr).toBe(0);
+  return JSON.parse(result.stdout);
+}
 
 describe.skipIf(!LAUNCHD_PROOFS)(
-  "bob#356 V2b 1b — the program as a socket job (BOB_LAUNCHD_PROOFS)",
+  "bob#356 V2b — the speech-to-text job that launch.py derives (BOB_LAUNCHD_PROOFS)",
   () => {
-    it("answers two connections with two processes, and keeps none for a connection that left early", () => {
-      const uid = process.getuid?.() as number;
-      const session = launchctl(["print", `gui/${uid}`]);
-      if (session.status !== 0) {
-        throw new Error(
-          `NO_GUI_SESSION: launchctl print gui/${uid} exited ${session.status}: the socket job proof cannot run (it is not skipped)`,
-        );
-      }
-      const label = `dev.tps.reachy-voice.stt-proof-${process.pid}`;
-      const service = `gui/${uid}/${label}`;
-      // A copy at a path of its own, by which ps finds its processes.
-      const copy = join(scratch, "reachy-stt");
-      copyFileSync(program(), copy);
-      chmodSync(copy, 0o755);
-      const sound = join(scratch, "job.pcm");
-      writeFileSync(sound, sentence());
-      const socket = join(scratch, "stt.sock");
-      const plist = join(scratch, `${label}.plist`);
-      const job = {
-        Label: label,
-        ProgramArguments: [...confined(copy, model()), model()],
-        inetdCompatibility: { Wait: false },
-        Sockets: { Listeners: { SockPathName: socket, SockPathMode: 0o600 } },
-      };
-      const written = spawnSync(
-        "/usr/bin/python3",
-        [
-          "-I",
-          "-c",
-          "import json,plistlib,sys; plistlib.dump(json.loads(sys.argv[2]), open(sys.argv[1], 'wb'))",
-          plist,
-          JSON.stringify(job),
-        ],
-        { encoding: "utf8" },
-      );
-      expect(written.status, written.stderr).toBe(0);
-      try {
-        const loaded = launchctl(["bootstrap", `gui/${uid}`, plist]);
-        expect(loaded.status, loaded.stderr).toBe(0);
-        const talk = spawnSync("/usr/bin/python3", ["-I", "-c", TALK, socket, copy, sound], {
-          encoding: "utf8",
-          timeout: 60_000,
+    it(
+      "answers two connections with two processes, keeps none for a connection that left early, and passes the check; with the socket's mode changed to 0666 it is refused, and a job loaded after that passes",
+      () => {
+        withJob("talk", (at) => {
+          const sound = join(scratch, "job.pcm");
+          writeFileSync(sound, sentence());
+          const talk = spawnSync(
+            "/usr/bin/python3",
+            ["-I", "-c", TALK, SOCKET, AT.STT_PROGRAM, sound],
+            { encoding: "utf8", timeout: 60_000 },
+          );
+          expect(talk.status, talk.stderr).toBe(0);
+          const seen = JSON.parse(talk.stdout);
+          expect(seen).toMatchObject({
+            socket: true,
+            mode: 0o600,
+            before: [],
+            after: [],
+            left: [],
+          });
+          expect(seen.two).toHaveLength(2);
+          expect(seen.parents).toEqual([1, 1]); // launchd
+          expect(seen.texts).toHaveLength(2);
+          for (const text of seen.texts) expect(text).toMatch(/weather.*berlin/i);
+          expect(seen.early).toHaveLength(1);
+          expect(withLaunch(at, CHECK_LOADED)).toBe("ok\n");
+          chmodSync(SOCKET, 0o666);
+          expect(withLaunch(at, CHECK_LOADED)).toBe("LAUNCH_STT_SOCKET_MODE\n");
         });
-        expect(talk.status, talk.stderr).toBe(0);
-        const seen = JSON.parse(talk.stdout);
-        expect(seen).toMatchObject({ socket: true, mode: 0o600, before: [], after: [], left: [] });
-        expect(seen.two).toHaveLength(2);
-        expect(seen.texts).toHaveLength(2);
-        for (const text of seen.texts) expect(text).toMatch(/weather.*berlin/i);
-        expect(seen.early).toHaveLength(1);
-      } finally {
-        launchctl(["bootout", service]);
-      }
-      // launchd may still be taking the job down when bootout returns.
-      for (let i = 0; i < 25 && launchctl(["print", service]).status === 0; i++) {
-        Bun.sleepSync(200);
-      }
-      expect(launchctl(["print", service]).status).not.toBe(0);
-    }, 120_000);
+        expect(existsSync(SOCKET)).toBe(true); // launchd left it
+        withJob("again", (at) => expect(withLaunch(at, CHECK_LOADED)).toBe("ok\n"));
+      },
+      PROOF_TIMEOUT,
+    );
+
+    it(
+      "gives the sidecar's own code its text under the sidecar's profile, which the profile without the two parameters refuses",
+      () => {
+        withJob("sidecar", () => {
+          const sha256 = createHash("sha256").update(readFileSync(AT.STT_MODEL)).digest("hex");
+          const [text, hashed] = sidecarAsks({ STT_SOCKET: SOCKET, STT_MODEL: AT.STT_MODEL });
+          expect(text).toMatch(/weather.*berlin/i);
+          expect(hashed).toBe(sha256);
+          // Without the two parameters the profile loads, and allows neither.
+          expect(sidecarAsks({})).toEqual(["no text: stt_unreachable", null]);
+        });
+      },
+      PROOF_TIMEOUT,
+    );
+
+    it(
+      "keeps what sandbox-exec writes to stderr off the connection, where it is without StandardErrorPath",
+      () => {
+        const ask = `
+import socket, sys
+client = socket.socket(socket.AF_UNIX)
+client.settimeout(15)
+client.connect(sys.argv[1])
+text = b""
+while True:
+    part = client.recv(4096)
+    if not part:
+        break
+    text += part
+print(text.decode(), end="")
+`;
+        const failing = (job: Record<string, unknown>) => {
+          const args = job.ProgramArguments as string[];
+          args[args.indexOf("-f") + 1] = join(AT.INSTALL, "absent.sb");
+        };
+        const answer = () =>
+          spawnSync("/usr/bin/python3", ["-I", "-c", ask, SOCKET], { encoding: "utf8" });
+        withJob("quiet", () => expect(answer()).toMatchObject({ status: 0, stdout: "" }), failing);
+        withJob(
+          "loud",
+          () => expect(answer().stdout).toMatch(/^sandbox-exec: .*absent\.sb: /),
+          (job) => {
+            failing(job);
+            delete job.StandardErrorPath;
+          },
+        );
+      },
+      PROOF_TIMEOUT,
+    );
   },
 );

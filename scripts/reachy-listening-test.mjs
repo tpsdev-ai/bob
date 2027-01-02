@@ -268,7 +268,7 @@ export async function runListeningTest({
   }
 
   out(
-    "Wait until the last ears line is listening, without muted and without anything not as this test needs it.",
+    "Say something. Wait until the last ears line is listening, without muted and without anything not as this test needs it.",
   );
   const wanted = only && only.length > 0 ? only : EXERCISES;
   for (const name of wanted) {
@@ -306,8 +306,8 @@ export async function runListeningTest({
       out("mute: press the device's mute button, then press it again.");
       out("Press Enter after the second press.");
     } else {
-      out("cable: pull the cable out, then put it back.");
-      out("Press Enter after it is back.");
+      out("cable: pull the cable out, put it back, then say something.");
+      out("Press Enter when the last ears line is listening, or after a minute.");
     }
     const next = await Promise.race([lines.next(), fatal.then(() => FATAL)]);
     if (next === FATAL || state.reason !== null) break;

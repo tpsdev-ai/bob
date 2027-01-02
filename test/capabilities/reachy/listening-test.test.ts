@@ -365,19 +365,19 @@ describe("what each line shows", () => {
   }, 20_000);
 
   it.each([
-    ["no", undefined],
-    ["a wrong", "yes"],
+    ["false", false, "capture (the sidecar reports it off)"],
+    ["no value", undefined, "capture (missing or malformed)"],
+    ["a wrong value", "yes", "capture (missing or malformed)"],
   ])(
-    "does not call %s capture value off",
-    async (_what, capture) => {
+    "says of a sidecar that reports %s for capture what it reports",
+    async (_what, capture, shown) => {
       const side = await standIn((command, sock) => {
         if (command.command === "configure")
           send(sock, [health(command.args.generation as number, { capture })]);
       });
       const run = launch([...baseArgs(side.socket), "--only", "phrase"], "\n");
       expect(await run.done).toBe(0);
-      expect(run.output()).toContain("capture (missing or malformed)");
-      expect(run.output()).not.toContain("the sidecar reports it off");
+      expect(run.output().match(/capture \([^)]*\)/g)).toEqual([shown]);
     },
     20_000,
   );
@@ -562,7 +562,7 @@ describe("exercises", () => {
       "long-line: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
       "mute: press the device's mute button, then press it again.",
       "mute: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
-      "cable: pull the cable out, then put it back.",
+      "cable: pull the cable out, put it back, then say something.",
       "cable: 0 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
     ]);
     expect(side.received.filter((c) => c.command === "say")).toHaveLength(2);
@@ -600,8 +600,9 @@ describe("exercises", () => {
   }, 20_000);
 });
 
-describe("the real Python Session", () => {
-  it("accepts the say this command writes", async () => {
+describe("the repository's sidecar, which has no microphone here", () => {
+  /** sidecar.py as it stands, with a stand-in for Piper and the output. */
+  async function startSidecar(): Promise<{ socket: string; log: () => string }> {
     const base = scratch();
     const [tts, work, socket] = ["tts", "work", "s.sock"].map((name) => join(base, name)) as [
       string,
@@ -611,29 +612,9 @@ describe("the real Python Session", () => {
     const { sha } = installVoiceFakes(tts);
     mkdirSync(work);
     chmodSync(work, 0o700);
-    const capture = [
-      "import importlib.util, sys",
-      'spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[1])',
-      "sidecar = importlib.util.module_from_spec(spec)",
-      "spec.loader.exec_module(sidecar)",
-      "sidecar.Session.capture = True",
-      "raise SystemExit(sidecar.main(sys.argv[2:]))",
-    ].join("\n");
-    const args = [
-      "--socket",
-      socket,
-      "--work-dir",
-      work,
-      "--piper",
-      join(tts, "piper"),
-      "--piper-model",
-      join(tts, "model.onnx"),
-      "--piper-model-sha256",
-      sha,
-      "--device-mute",
-      "absent",
-    ];
-    const proc = spawn("python3", ["-I", "-c", capture, SIDECAR, ...args], {
+    const args = ["--socket", socket, "--work-dir", work, "--piper", join(tts, "piper")];
+    args.push("--piper-model", join(tts, "model.onnx"), "--piper-model-sha256", sha);
+    const proc = spawn("python3", ["-I", SIDECAR, ...args, "--device-mute", "absent"], {
       stdio: ["ignore", "ignore", "pipe"],
     });
     children.push(proc);
@@ -642,7 +623,11 @@ describe("the real Python Session", () => {
       log += d.toString("utf8");
     });
     await until(() => log.includes("listening"), "the sidecar", 15_000);
+    return { socket, log: () => log };
+  }
 
+  it("accepts both lines that the command sends to be spoken", async () => {
+    const { socket, log } = await startSidecar();
     const run = launch([...baseArgs(socket), "--only", "playback,long-line"]);
     const ended = (times: number) => () =>
       (run.output().match(/^\d+\.\d+s playback ended$/gm) ?? []).length === times;
@@ -652,55 +637,15 @@ describe("the real Python Session", () => {
     run.send("\n");
     expect(await run.done).toBe(0);
     expect(run.output().match(/^\d+\.\d+s playback started$/gm)).toHaveLength(2);
-    expect(log).not.toContain("say.refused");
+    expect(log()).not.toContain("say.refused");
   }, 30_000);
 
-  it("reports a capture-off sidecar in the words this test needs", async () => {
-    const base = scratch();
-    const [tts, work, socket] = ["tts", "work", "s.sock"].map((name) => join(base, name)) as [
-      string,
-      string,
-      string,
-    ];
-    const { sha } = installVoiceFakes(tts);
-    mkdirSync(work);
-    chmodSync(work, 0o700);
-    const boot = [
-      "import importlib.util, sys",
-      'spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[1])',
-      "sidecar = importlib.util.module_from_spec(spec)",
-      "spec.loader.exec_module(sidecar)",
-      "raise SystemExit(sidecar.main(sys.argv[2:]))",
-    ].join("\n");
-    const args = [
-      "--socket",
-      socket,
-      "--work-dir",
-      work,
-      "--piper",
-      join(tts, "piper"),
-      "--piper-model",
-      join(tts, "model.onnx"),
-      "--piper-model-sha256",
-      sha,
-      "--device-mute",
-      "absent",
-    ];
-    const proc = spawn("python3", ["-I", "-c", boot, SIDECAR, ...args], {
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    children.push(proc);
-    let log = "";
-    proc.stderr?.on("data", (d: Buffer) => {
-      log += d.toString("utf8");
-    });
-    await until(() => log.includes("listening"), "the sidecar", 15_000);
-
+  it("is shown with the code for a missing microphone", async () => {
+    const { socket } = await startSidecar();
     const run = launch([...baseArgs(socket), "--only", "phrase"], "\n");
     expect(await run.done).toBe(0);
     expect(run.output()).toContain(
-      "ears: off, not as this test needs it: capture (the sidecar reports it off), " +
-        "mode (off without a code with capture on), ears.sttModelHash (null with capture on)",
+      "ears: error VOICE_DEVICE_UNAVAILABLE, not as this test needs it: ears.sttModelHash (null with capture on)",
     );
   }, 30_000);
 });

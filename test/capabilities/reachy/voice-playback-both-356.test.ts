@@ -1,7 +1,8 @@
 // bob#356 V2b — both sides of the playback line together: the REAL sidecar
-// (sidecar/reachy-voice/sidecar.py, with its capture switched on, a stand-in
-// Piper and a stand-in sounddevice) and bob's REAL capability over the real
-// UNIX-socket client. Nothing here opens an audio device or plays sound.
+// (sidecar/reachy-voice/sidecar.py, asked for capture but without a microphone,
+// with a stand-in Piper and a stand-in sounddevice) and bob's REAL capability
+// over the real UNIX-socket client. Nothing here opens an audio device or plays
+// sound.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
 import {
@@ -30,15 +31,6 @@ const VERSION = must(
   /^SIDECAR_VERSION = "([^"]+)"$/m.exec(readFileSync(SIDECAR, "utf8"))?.[1],
   "the sidecar version",
 );
-// Runs the sidecar (argv[1]) as a module with its capture switched on.
-const CAPTURE_ON = `
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[1])
-sidecar = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sidecar)
-sidecar.Session.capture = True
-raise SystemExit(sidecar.main(sys.argv[2:]))
-`;
 
 const scratch: string[] = [];
 const procs: ChildProcess[] = [];
@@ -74,7 +66,7 @@ async function pair() {
     ...{ "--piper-model": join(tts, "model.onnx"), "--piper-model-sha256": sha },
     "--device-mute": "absent",
   };
-  const proc = spawn("python3", ["-I", "-c", CAPTURE_ON, SIDECAR, ...Object.entries(args).flat()], {
+  const proc = spawn("python3", ["-I", SIDECAR, ...Object.entries(args).flat()], {
     stdio: ["ignore", "ignore", "pipe"],
   });
   procs.push(proc);

@@ -9,6 +9,10 @@ export const MACH_SERVICES = [
   "com.apple.analyticsd",
 ];
 
+// What the profile allows beside the sidecar's own socket: connecting to the
+// speech-to-text job's socket, and reading that job's model file.
+export const ALLOWED_PROBES = ["unixStt", "readModel"];
+
 export function assertConfinementProbeKeys(control: object, confined: object): void {
   const expectedKeys = [
     "tcp4",
@@ -17,10 +21,14 @@ export function assertConfinementProbeKeys(control: object, confined: object): v
     "unixOther",
     "mdns",
     ...MACH_SERVICES.map((name) => `mach:${name}`),
+    "microphone",
     "childTcp4",
     "exec",
     "readOutside",
     "writeOutside",
+    "moveStt",
+    "removeStt",
+    ...ALLOWED_PROBES,
   ].sort();
   expect(Object.keys(control).sort(), "unconfined probe keys").toEqual(expectedKeys);
   expect(Object.keys(confined).sort(), "confined probe keys").toEqual(expectedKeys);

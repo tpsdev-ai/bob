@@ -127,9 +127,9 @@ print(json.dumps({
   }, 60_000);
 
   it.each([
-    ["no native call fails", "", "ended", "say.spoken"],
-    ["the native stop fails", "Pa_StopStream", "failed", "say.play_failed"],
-    ["the native close fails", "Pa_CloseStream", "failed", "say.play_failed"],
+    ["no native call fails", "", ["ended", "certain"], "say.spoken"],
+    ["the native stop fails", "Pa_StopStream", ["failed", "uncertain"], "say.play_failed"],
+    ["the native close fails", "Pa_CloseStream", ["failed", "stuck"], "say.play_failed"],
   ])(
     "the real sounddevice's stream in the sidecar's speak, its native stream calls replaced: %s",
     (_name, fails, last, event) => {
@@ -153,7 +153,7 @@ class Stream(output.RawOutputStream):
 output._lib, output.RawOutputStream = Native(), Stream
 mouth = sidecar.Mouth(sys.argv[4], "", "", 16000, output)
 mouth.synthesize = lambda text: (bytes(320), None)
-mouth.speak("hello", "play_1", phases.append)
+phases += mouth.speak("hello", "play_1", lambda: phases.append("started"))
 print(json.dumps({"calls": calls, "phases": phases}))`,
         [SIDECAR, join(lane, "piper"), fails, work],
         work,
@@ -161,7 +161,7 @@ print(json.dumps({"calls": calls, "phases": phases}))`,
       expect(r.status, r.stderr.toString()).toBe(0);
       expect(JSON.parse(r.stdout.toString())).toEqual({
         calls: ["Pa_StartStream", "Pa_WriteStream", "Pa_StopStream", "Pa_CloseStream"],
-        phases: ["started", last],
+        phases: ["started", ...last],
       });
       expect(r.stderr.toString()).toStartWith(`reachy-voice: ${event} `);
     },

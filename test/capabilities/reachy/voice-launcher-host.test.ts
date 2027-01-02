@@ -112,15 +112,14 @@ describe.skipIf(!GRANT_PROBE_PROOFS)(
   },
 );
 
-// check_domains against real launchctl output: LABEL and PLIST point at the
-// temporary job. argv: launch.py, case JSON {label, plist, uid, derived, all, skipLive}.
+// check_domains against real launchctl output, for the temporary job. argv:
+// launch.py, case JSON {label, plist, uid, derived, all, skipLive}.
 const CHECK = `
 import importlib.util,json,sys
 spec = importlib.util.spec_from_file_location("launch", sys.argv[1])
 launch = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(launch)
 case = json.loads(sys.argv[2])
-launch.LABEL, launch.PLIST = case["label"], case["plist"]
 if case["skipLive"]:
     # The same check with the live-job comparison removed, to show what it adds.
     launch.check_live_job = lambda *args: None
@@ -133,14 +132,12 @@ def runner(args):
 # check does not expect is reported for every domain, not only the first.
 if case["all"]:
     for domain in launch.query_domains(case["uid"], launch.directory_uids()):
-        runner(["print", domain + "/" + launch.LABEL])
+        runner(["print", domain + "/" + case["label"]])
 survey = dict(statuses)
 statuses.clear()
+uids = launch.directory_uids() if case["all"] else [case["uid"]]
 try:
-    if case["all"]:
-        result = {"domain": launch.check_domains(runner, uid=case["uid"], derived=case["derived"])}
-    else:
-        result = {"domain": launch.check_domains(runner, uid=case["uid"], uids=[case["uid"]], derived=case["derived"])}
+    result = {"domain": launch.check_domains(case["label"], case["plist"], case["derived"], case["uid"], uids, runner)}
 except launch.LaunchCheckError as error:
     result = {"code": error.code, "detail": str(error)}
 read = survey or statuses
