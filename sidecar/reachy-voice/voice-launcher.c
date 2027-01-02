@@ -1,8 +1,8 @@
 /*
  * voice-launcher: the reachy-voice sidecar's intended microphone grant holder
  * (bob#356 V2b, slice 1a). The sidecar that it starts opens the microphone only
- * for a client that asks for capture, as bob does with voice.capture: true. Its grant
- * probe (below) tries the default input when an operator runs it.
+ * for a client that asks for capture, and bob asks for none yet. Its grant probe
+ * (below) tries the default input when an operator runs it.
  *
  * macOS attributes a microphone request to a "responsible" process. A platform
  * binary (/usr/bin/sandbox-exec) cannot hold a grant, and a grant to an

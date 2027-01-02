@@ -6,4 +6,5 @@
   listed by the host's Google policy; while another agent under the same agents
   root has it on; and while bob cannot read the `bob.yaml` of one of them. A channel
   turn still runs on the agent's own provider, in a session that has the provenance
-  guard.
+  guard. The line that
+  the model gets in a voice turn asks for an answer through `reachy_say`, its only tool.

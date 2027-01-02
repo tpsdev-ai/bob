@@ -127,7 +127,7 @@ export const ROOMS: Readonly<Record<Room, RoomRow>> = Object.freeze({
     shareRefusal: "this turn came from the microphone",
     privateAnswers: false,
     tools: VOICE_TOOL_ALLOWLIST,
-    told: "Somebody in the room spoke to you, and you do not know who. Only what you say with reachy_say is heard, and everybody who is near can hear it.",
+    told: "Somebody in the room spoke to you, and you do not know who. Answer with one call of reachy_say, also when you refuse or do not know: text outside that call is heard by nobody. It is your only tool here, and you can store nothing. Everybody who is near can hear what you say.",
   }),
   talk: Object.freeze({
     via: undefined,
