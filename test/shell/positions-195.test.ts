@@ -961,6 +961,37 @@ describe("bob#195 blocker 7 — adoption requires equal before/after; diff cover
     );
     expect([underNode.stdout, underNode.stderr]).toEqual([`${message}\n`, ""]);
   });
+
+  it("refuses a baseline of another shape, and names the file", async () => {
+    await hireBuilder("d3");
+    const file = baselinePath(s.hostRoot, "d3");
+    const input = {
+      name: "d3",
+      agentsRoot: s.agentsRoot,
+      hostRoot: s.hostRoot,
+      positionsRoot: DEFAULT_POSITIONS_ROOT,
+    };
+    const good = JSON.parse(readFileSync(file, "utf8"));
+    const message = `bob: the baseline record for "d3" at ${file} is malformed. Restore a valid baseline record with the operator.`;
+    const refused = (record: unknown) => {
+      writeFileSync(file, JSON.stringify(record));
+      expect(() => positionDiff(input)).toThrow(new Error(message));
+    };
+    for (const record of [null, [], 7, "text", {}]) refused(record);
+    // Each field by itself: gone, and of another type.
+    expect(Object.keys(good)).toHaveLength(9);
+    for (const key of Object.keys(good)) {
+      refused({ ...good, [key]: undefined });
+      refused({ ...good, [key]: 7 });
+    }
+    for (const key of ["tools", "excludeTools", "capabilities"]) refused({ ...good, [key]: [7] });
+    refused({ ...good, files: { "a.md": 7 } });
+    for (const key of ["name", "version", "hash"]) {
+      refused({ ...good, position: { ...good.position, [key]: 7 } });
+    }
+    writeFileSync(file, JSON.stringify(good));
+    expect(positionDiff(input).empty).toBe(true);
+  });
 });
 
 // ---------------------------------------------------------------------------
