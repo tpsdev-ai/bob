@@ -219,7 +219,8 @@ def launcher_audit(runner=None):
 
 
 def stt_socket():
-    return os.path.realpath(STATE + "/run/stt.sock")
+    """The speech-to-text job's socket, never resolved: the launcher accepts only this path."""
+    return STATE + "/run/stt.sock"
 
 
 def launch_spec():
@@ -275,8 +276,7 @@ def stt_spec():
         ],
         "inetdCompatibility": {"Wait": False},
         "Sockets": {"Listeners": {"SockPathName": stt_socket(), "SockPathMode": 0o600}},
-        # Without it stderr is the connection too, and an error of sandbox-exec
-        # would reach the sidecar as the text of an utterance.
+        # Without it an error of sandbox-exec goes to the connection.
         "StandardErrorPath": "/dev/null",
     }
 
@@ -296,16 +296,16 @@ def check_no_player(args, where):
 
 
 def read_job(path, label):
-    """The deployed definition of the job with this label. Refused: a plist for
-    the label in FORBIDDEN_DIRECTORIES, one that is no dictionary, and one that
-    names an account."""
+    """The deployed definition of the job with this label. Refused: a file named
+    <label>.plist in FORBIDDEN_DIRECTORIES, a definition that is no dictionary,
+    and one that names an account."""
     for directory in FORBIDDEN_DIRECTORIES:
         forbidden = directory + "/" + label + ".plist"
         if os.path.lexists(forbidden):
             raise LaunchCheckError(
                 "LAUNCH_DAEMON_PLIST",
-                "a plist for " + label + " exists at " + forbidden
-                + "; boot it out and remove it: the job is configured only for the sidecar account's GUI domain",
+                forbidden + " exists; boot it out and remove it: the job is configured only for the sidecar "
+                "account's GUI domain",
             )
     with open(path, "rb") as source:
         deployed = plistlib.load(source)
@@ -320,8 +320,20 @@ def read_job(path, label):
     return deployed
 
 
+def same(found, expected):
+    """Whether two plist values have the same types and values, at every depth.
+    Python's == takes the integer 0 for false and the real 384.0 for 384."""
+    if type(found) is not type(expected):
+        return False
+    if isinstance(expected, dict):
+        return found.keys() == expected.keys() and all(same(found[key], expected[key]) for key in expected)
+    if isinstance(expected, list):
+        return len(found) == len(expected) and all(map(same, found, expected))
+    return found == expected
+
+
 def check_derived(path, deployed, expected):
-    if deployed != expected:
+    if not same(deployed, expected):
         raise LaunchCheckError("LAUNCH_PLIST_DIFFERS", path + " differs from the fixed launch specification")
 
 
@@ -388,8 +400,8 @@ def check_job(path):
 
 
 def check_stt_build():
-    """What build-stt.sh --verify reads back from the program: it is for arm64
-    alone and links no library from outside the system."""
+    """The program is for arm64 alone, and each library that it names lies under
+    /System/Library or /usr/lib."""
     status, out, _ = run_command([LIPO, "-archs", STT_PROGRAM])
     if status != 0 or out.strip() != "arm64":
         raise LaunchCheckError(
@@ -400,16 +412,31 @@ def check_stt_build():
     if (
         status != 0
         or not libraries
-        or not all(library.startswith(("/System/Library/", "/usr/lib/")) for library in libraries)
+        or not all(os.path.normpath(library).startswith(("/System/Library/", "/usr/lib/")) for library in libraries)
     ):
         raise LaunchCheckError(
             "LAUNCH_STT_PROGRAM_LIBRARY",
-            STT_PROGRAM + " links a library from outside the system, or otool lists none; build it again (RUNBOOK step 3)",
+            STT_PROGRAM + " names a library outside /System/Library and /usr/lib, or otool lists none; "
+            "build it again (RUNBOOK step 3)",
         )
 
 
+def check_no_socket_link():
+    """No link at the speech-to-text job's socket or on the way to it, whether or
+    not the job is loaded. An absent socket is no refusal here."""
+    part = stt_socket()
+    while part != "/":
+        if os.path.islink(part):
+            raise LaunchCheckError(
+                "LAUNCH_STT_SOCKET_PATH",
+                part + " is a link; boot " + STT_LABEL + " out, remove the link and do RUNBOOK steps 4 and 5 again",
+            )
+        part = os.path.dirname(part)
+
+
 def check_stt_job(path):
-    """The deployed speech-to-text job, its program and its model; returns the program's record."""
+    """The deployed speech-to-text job, its program, its model and the way to its
+    socket; returns the program's record."""
     check_derived(path, read_job(path, STT_LABEL), stt_spec())
     check_place(
         STT_PROGRAM, stat.S_ISREG, INSTALL_OWNER, PROGRAM_MODE,
@@ -438,15 +465,15 @@ def check_stt_job(path):
         raise LaunchCheckError(
             "LAUNCH_STT_MODEL_HASH", STT_MODEL + " is not the model launch.py pins; install it again (RUNBOOK step 3)"
         )
+    check_no_socket_link()
     return {"commit": commit, "sha256": sha256}
 
 
 def check_stt_socket(uid):
-    """The speech-to-text job's socket is at its fixed path, for the sidecar account
-    alone. Not at the derived path: a link, which that account can put there, leads
-    that one elsewhere."""
+    """Once the job is loaded: its socket is there, of the sidecar account and with
+    the mode that the definition sets."""
     check_place(
-        STATE + "/run/stt.sock", stat.S_ISSOCK, uid, stt_spec()["Sockets"]["Listeners"]["SockPathMode"],
+        stt_socket(), stat.S_ISSOCK, uid, stt_spec()["Sockets"]["Listeners"]["SockPathMode"],
         ("LAUNCH_STT_SOCKET_PATH", "LAUNCH_STT_SOCKET_MODE"),
         "boot " + STT_LABEL + " out and bootstrap it again (RUNBOOK step 5)",
     )

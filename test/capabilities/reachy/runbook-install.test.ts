@@ -905,18 +905,40 @@ describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => 
   });
 });
 
-// Step 5's blocks from the render on, with stand-ins for launch.py, launchctl
-// and sudo; plutil is the real one.
+// Step 5's blocks from the render on, in zsh as the RUNBOOK says, with stand-ins
+// for launch.py, launchctl and sudo; plutil is the real one. The stand-in
+// launch.py fails for the arguments in the file `fails`. Its --check refuses with
+// the text in `refusal` until two jobs were bootstrapped.
 describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
-  it("renders both plists, bootstraps both, and takes the speech-to-text job alone out again", () => {
-    const runbook = readFileSync(RUNBOOK, "utf8");
-    const blocks = runbook.split("```sh\n").map((part) => part.split("```")[0] ?? "");
-    const one = (pattern: RegExp) => {
-      const found = blocks.filter((block) => pattern.test(block));
-      expect(found, String(pattern)).toHaveLength(1);
-      return found[0];
-    };
-    const names = runbook.match(/^(?:STT_)?PLIST=.*$/gm) ?? [];
+  const LAUNCH = `
+import json, os, sys
+at = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
+given = " ".join(sys.argv[1:])
+if given == "--check":
+    with open(at + "calls", "a+") as calls:
+        calls.write("--check\\n")
+        calls.seek(0)
+        if calls.read().count("bootstrap ") < 2:
+            sys.exit(open(at + "refusal").read())
+    print("green")
+elif given == open(at + "fails").read():
+    sys.exit("refused")
+else:
+    json.dump({"Label": "job " + given}, sys.stdout)
+`;
+  const runbook = readFileSync(RUNBOOK, "utf8");
+  const blocks = runbook.split("```sh\n").map((part) => part.split("```")[0] ?? "");
+  const names = runbook.match(/^(?:STT_)?PLIST=.*$/gm) ?? [];
+  const one = (pattern: RegExp) => {
+    const found = blocks.filter((block) => pattern.test(block));
+    expect(found, String(pattern)).toHaveLength(1);
+    return found[0];
+  };
+  const RENDER = /^JOBS=/;
+  const BOOTSTRAP = /^check_jobs\(\) /;
+
+  /** An install with two earlier plists, and a shell for the blocks. */
+  function step5(fails = "none", refusal = "launch.py --check: LAUNCH_NOT_LOADED: x") {
     expect(names).toHaveLength(2);
     const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-step5-")));
     scratch.push(d);
@@ -925,39 +947,80 @@ describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two
     writeFileSync(at("bin/sudo"), SHIM);
     writeFileSync(at("bin/launchctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n`);
     for (const tool of ["bin/sudo", "bin/launchctl"]) chmodSync(at(tool), 0o755);
-    writeFileSync(
-      at("install/launch.py"),
-      'import json, sys\njson.dump({"Label": "job " + " ".join(sys.argv[1:])}, sys.stdout)\n',
+    writeFileSync(at("install/launch.py"), LAUNCH);
+    writeFileSync(at("fails"), fails);
+    writeFileSync(at("refusal"), refusal);
+    writeFileSync(at("calls"), "");
+    const plists = ["reachy-voice", "reachy-stt"].map((name) =>
+      at(`install/dev.tps.${name}.plist`),
     );
-    writeFileSync(at("state/run/stt.sock"), "");
-    writeFileSync(at("state/run/voice.sock"), "");
-    const calls = () => readFileSync(at("calls"), "utf8").trim().split("\n");
-    const sh = (block: string) => {
-      const r = spawnSync("bash", ["-c", `${names.join("\n")}\n${block}`], {
+    for (const plist of plists) writeFileSync(plist, "earlier", { mode: 0o600 });
+    const sh = (block: string) =>
+      spawnSync("/bin/zsh", ["-f", "-c", `${names.join("\n")}\n${block}`], {
         env: {
           PATH: `${at("bin")}:/usr/bin:/bin`,
           INSTALL: at("install"),
           STATE: at("state"),
           SIDECAR_UID: "4242",
           CALLS: at("calls"),
+          TMPDIR: d,
         },
         encoding: "utf8",
         timeout: 30_000,
       });
-      expect(r.status, r.stderr).toBe(0);
-    };
-    const plists = ["reachy-voice", "reachy-stt"].map((name) =>
-      at(`install/dev.tps.${name}.plist`),
-    );
+    const calls = () => readFileSync(at("calls"), "utf8").trim().split("\n");
+    return { at, plists, sh, calls };
+  }
 
-    sh(one(/^\/usr\/bin\/env -i [\s\S]*launch\.py \|/));
+  it("installs both rendered plists, mode 0644", () => {
+    const { plists, sh } = step5();
+    const r = sh(one(RENDER));
+    expect(r.status, r.stderr).toBe(0);
     expect(readFileSync(plists[0], "utf8")).toContain("<string>job </string>");
     expect(readFileSync(plists[1], "utf8")).toContain("<string>job --stt</string>");
-    sh(one(/^sudo launchctl bootstrap /));
-    expect(calls()).toEqual(plists.map((plist) => `bootstrap gui/4242 ${plist}`));
-    sh(one(/^sudo launchctl bootout gui\/\$SIDECAR_UID\/dev\.tps\.reachy-stt\n/));
-    expect(calls().slice(2)).toEqual(["bootout gui/4242/dev.tps.reachy-stt"]);
+    for (const plist of plists) expect(statSync(plist).mode & 0o777).toBe(0o644);
+  });
+
+  it.each([
+    ["sidecar's", ""],
+    ["speech-to-text job's", "--stt"],
+  ])("installs neither when the %s render fails", (_, fails) => {
+    const { plists, sh } = step5(fails);
+    const r = sh(one(RENDER));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("neither was installed");
+    expect(plists.map((plist) => readFileSync(plist, "utf8"))).toEqual(["earlier", "earlier"]);
+  });
+
+  it("bootstraps both when --check says LAUNCH_NOT_LOADED, and runs --check again", () => {
+    const { plists, sh, calls } = step5();
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe("green\n");
+    expect(calls()).toEqual([
+      "--check",
+      ...plists.map((plist) => `bootstrap gui/4242 ${plist}`),
+      "--check",
+    ]);
+  });
+
+  it("loads nothing when --check refuses with another code, and prints the refusal", () => {
+    const refusal = "launch.py --check: LAUNCH_STT_SOCKET_PATH: x is a link";
+    const { sh, calls } = step5("none", refusal);
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toBe(`${refusal}\n`);
+    expect(calls()).toEqual(["--check"]);
+  });
+
+  it("takes the speech-to-text job alone out again", () => {
+    const { at, sh, calls } = step5();
+    writeFileSync(at("state/run/stt.sock"), "");
+    writeFileSync(at("state/run/voice.sock"), "");
+    const r = sh(one(/^sudo launchctl bootout gui\/\$SIDECAR_UID\/dev\.tps\.reachy-stt\n/));
+    expect(r.status, r.stderr).toBe(0);
+    expect(calls()).toEqual(["bootout gui/4242/dev.tps.reachy-stt"]);
     expect(readdirSync(at("install")).sort()).toEqual(["dev.tps.reachy-voice.plist", "launch.py"]);
     expect(readdirSync(at("state/run"))).toEqual(["voice.sock"]);
-  }, 30_000);
+  });
 });

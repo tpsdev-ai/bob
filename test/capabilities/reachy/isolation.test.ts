@@ -9,8 +9,9 @@
 //        and reads/writes outside the allow-list are refused — each one also
 //        shown to SUCCEED unconfined (a mach service name this macOS does not
 //        register has no control and is excluded; at least two must have one).
-//        Connecting to the speech-to-text job's socket and reading its model
-//        work; moving or removing that socket is refused.
+//        With a scratch listener and a fixture file in the place of the
+//        speech-to-text job's socket and model, connecting and reading work;
+//        moving or removing that socket is refused.
 //   [P2] The REAL sidecar under that profile round-trips the reachy-voice/2
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
@@ -660,7 +661,7 @@ async function proveRoundTrip(as: string | undefined) {
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined; it allows a connect to the speech-to-text job's socket and a read of its model, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups and file read/write outside — each control succeeds unconfined; with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,

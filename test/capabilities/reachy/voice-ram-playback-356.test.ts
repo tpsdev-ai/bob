@@ -660,10 +660,10 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
 
 describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => {
   it.each([
-    ["with a command that names the speech-to-text job's socket and model", true],
-    ["with the command from before that job", false],
+    ["with the speech-to-text job's socket and model in its command and its profile", true],
+    ["without them", false],
   ])(
-    "%s, it speaks and reports the model it was given",
+    "%s, it speaks; it reports the sha256 of a model it was given only with capture on",
     async (_name, named) => {
       const inst = install();
       const socket = join(inst.base, "stt.sock");
@@ -714,6 +714,9 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
         ? createHash("sha256").update("fixture model").digest("hex")
         : null;
       expect(lines[0]).toMatchObject({ type: "health", ears: { sttModelHash } });
+      const off = await configuredLines(inst.sock, false);
+      off.conn.destroy();
+      expect(off.lines[0]).toMatchObject({ type: "health", ears: { sttModelHash: null } });
     },
     30_000,
   );

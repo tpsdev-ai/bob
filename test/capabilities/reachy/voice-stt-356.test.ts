@@ -1109,8 +1109,8 @@ except launch.LaunchCheckError as error:
 `;
 
 // The sidecar's own code (argv[1]): sends the sound on stdin to the socket
-// argv[2] and prints the text, or the name of the counter, and the sha256 it
-// reports for the model argv[3].
+// argv[2] and prints the text, or the name of the counter, and the sha256 that
+// its model_sha256() gives for the model argv[3].
 const SIDECAR_ASKS = `
 import importlib.util, json, select, sys
 spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])
@@ -1169,7 +1169,7 @@ describe.skipIf(!LAUNCHD_PROOFS)(
   "bob#356 V2b — the speech-to-text job that launch.py derives (BOB_LAUNCHD_PROOFS)",
   () => {
     it(
-      "answers two connections with two processes, keeps none for a connection that left early, and passes the check; after another mode on the socket it is refused until the job is loaded again",
+      "answers two connections with two processes, keeps none for a connection that left early, and passes the check; with the socket's mode changed to 0666 it is refused, and a job loaded after that passes",
       () => {
         withJob("talk", (at) => {
           const sound = join(scratch, "job.pcm");
@@ -1208,10 +1208,10 @@ describe.skipIf(!LAUNCHD_PROOFS)(
       () => {
         withJob("sidecar", () => {
           const sha256 = createHash("sha256").update(readFileSync(AT.STT_MODEL)).digest("hex");
-          const [text, reported] = sidecarAsks({ STT_SOCKET: SOCKET, STT_MODEL: AT.STT_MODEL });
+          const [text, hashed] = sidecarAsks({ STT_SOCKET: SOCKET, STT_MODEL: AT.STT_MODEL });
           expect(text).toMatch(/weather.*berlin/i);
-          expect(reported).toBe(sha256);
-          // The command of an earlier install: the sidecar's code still runs.
+          expect(hashed).toBe(sha256);
+          // Without the two parameters the profile loads, and allows neither.
           expect(sidecarAsks({})).toEqual(["no text: stt_unreachable", null]);
         });
       },

@@ -86,6 +86,11 @@ elif mutation == "player":
     args[at:at] = ["-D", "PLAYER=/usr/bin/afplay"]
     at = args.index("--device-mute")
     args[at:at] = ["--player", "/usr/bin/afplay"]
+elif mutation == "before the speech-to-text job":
+    at = args.index("STT_SOCKET=" + launch.STATE + "/run/stt.sock") - 1
+    del args[at:at + 4]
+    del args[-4:]
+    assert not [arg for arg in args if "stt" in arg.lower()]
 elif isinstance(mutation, int):
     args[mutation] = "/different"
 path = sys.argv[2] + "/job.plist"
@@ -225,6 +230,12 @@ describe.skipIf(!DARWIN)("macOS fixture plist comparison", () => {
     const result = check(mutation);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(code);
+  });
+
+  it("refuses the plist from before the speech-to-text job, whose command names no socket and no model for it", () => {
+    const result = check("before the speech-to-text job");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("LAUNCH_PLIST_DIFFERS");
   });
 
   it("refuses each changed launcher, profile parameter and sidecar path argument", () => {
@@ -1266,8 +1277,9 @@ describe("bob#356 V2b — launch.py --stt", () => {
 
 // --check on a whole fixture install of both jobs, each case with one thing
 // changed. The files, their modes and the socket are real; launchctl, dscl, lipo
-// and otool are answered by the fixture, and launch_spec() is a fixed command,
-// since the real one needs the Command Line Tools. One python3 runs all cases.
+// and otool are answered by the fixture. launch_spec() needs the Command Line
+// Tools: it is the real one on a Mac, elsewhere a fixed command. One python3
+// runs all cases.
 const PAIR = `
 import contextlib,importlib.util,io,json,os,plistlib,pwd,socket,stat,sys,types
 ${PINS}
@@ -1287,10 +1299,11 @@ def shown(plist, args):
 
 def install(root):
     vars(launch).update(shipped)
-    for part in ("install", "stt", "state/run"):
+    for part in ("install", "piper", "stt", "state/run"):
         os.makedirs(root + "/" + part)
     pin(launch, root)
-    launch.INSTALL, launch.STATE = root + "/install", root + "/state"
+    launch.INSTALL, launch.PIPER_DIR, launch.STATE = root + "/install", root + "/piper", root + "/state"
+    write(launch.PIPER_DIR + "/voice.onnx", "a voice", 0o644)
     launch.PLIST = launch.INSTALL + "/dev.tps.reachy-voice.plist"
     launch.STT_PLIST = launch.INSTALL + "/dev.tps.reachy-stt.plist"
     launch.STT_PROGRAM, launch.STT_RECORD = root + "/stt/reachy-stt", root + "/stt/reachy-stt.record"
@@ -1298,8 +1311,8 @@ def install(root):
     launch.SIDECAR_USER = pwd.getpwuid(me).pw_name
     launch.run_codesign = lambda args: (0, "designated => x\\n", "Signature=adhoc\\n")
     os.geteuid = lambda: 0
-    sidecar = {"Label": launch.LABEL, "ProgramArguments": [launch.LAUNCHER, "/fixture/python3", "-I", "/fixture/sidecar.py"]}
-    launch.launch_spec = lambda: json.loads(json.dumps(sidecar))
+    if sys.platform != "darwin":
+        launch.launch_spec = lambda: {"ProgramArguments": [launch.LAUNCHER, "/fixture/python3", "-I", "/fixture/sidecar.py"]}
     write(launch.STT_PROGRAM, "the program", 0o755)
     write(launch.STT_MODEL, "m" * (1 << 20) + "odel", 0o644)
     launch.STT_MODEL_SHA256 = launch.file_sha256(launch.STT_MODEL)
@@ -1312,7 +1325,7 @@ def install(root):
     os.chdir(here)
     os.chmod(w.socket, 0o600)
     w.live = {
-        w.gui + launch.LABEL: shown(launch.PLIST, sidecar["ProgramArguments"]),
+        w.gui + launch.LABEL: shown(launch.PLIST, launch.launch_spec()["ProgramArguments"]),
         w.gui + launch.STT_LABEL: shown(launch.STT_PLIST, w.stt["ProgramArguments"]),
     }
     w.tools = {
@@ -1338,6 +1351,14 @@ def link(w, path):
     os.rename(path, path + ".real")
     os.symlink(path + ".real", path)
     w.stt = launch.stt_spec()  # the plist is rendered with the link in place
+def not_loaded(w, change):
+    w.live.clear()
+    change()
+def another_owner(path):
+    def lstat(name):
+        found = os.lstat(name)
+        return types.SimpleNamespace(st_mode=found.st_mode, st_uid=found.st_uid + (name == path))
+    launch.os = types.SimpleNamespace(**dict(vars(os), lstat=lstat))
 def plain_socket(w):
     os.unlink(w.socket)
     write(w.socket, "", 0o600)
@@ -1345,6 +1366,12 @@ def plain_socket(w):
 def other_account(w):
     launch.sidecar_uid = lambda: me + 1
     w.live = {name.replace(w.gui, "gui/%d/" % (me + 1)): job for name, job in w.live.items()}
+
+def sockets(root):
+    """What the two definitions name as the speech-to-text socket, without the install's root."""
+    named = [launch.stt_spec()["Sockets"]["Listeners"]["SockPathName"]]
+    named += [arg for arg in launch.launch_spec()["ProgramArguments"] if "stt.sock" in arg]
+    return [name.replace(root, "") for name in named]
 
 other = ["/usr/bin/true"]
 cases = {
@@ -1357,7 +1384,14 @@ cases = {
     "plist with another command": lambda w: w.stt.update(ProgramArguments=other),
     "plist without the stderr path": lambda w: w.stt.pop("StandardErrorPath"),
     "plist with a 0666 socket": lambda w: w.stt["Sockets"]["Listeners"].update(SockPathMode=0o666),
+    "plist with a real for the socket's mode": lambda w: w.stt["Sockets"]["Listeners"].update(SockPathMode=384.0),
+    "plist with 0 for false": lambda w: w.stt["inetdCompatibility"].update(Wait=0),
+    "plist with one key more": lambda w: w.stt.update(RunAtLoad=True),
+    "plist with one argument more": lambda w: w.stt["ProgramArguments"].append("more"),
     "not loaded": lambda w: w.live.pop(w.gui + launch.STT_LABEL),
+    "not loaded, no socket": lambda w: not_loaded(w, lambda: os.unlink(w.socket)),
+    "not loaded, socket behind a link": lambda w: not_loaded(w, lambda: link(w, w.socket)),
+    "not loaded, socket in a linked folder": lambda w: not_loaded(w, lambda: link(w, os.path.dirname(w.socket))),
     "loaded in user/": lambda w: move(w, "user/%d" % me),
     "loaded in system": lambda w: move(w, "system"),
     "loaded twice": lambda w: w.live.update({"system/" + launch.STT_LABEL: w.live[w.gui + launch.STT_LABEL]}),
@@ -1367,28 +1401,37 @@ cases = {
     "program behind a link": lambda w: link(w, launch.STT_PROGRAM),
     "program in a linked folder": lambda w: link(w, os.path.dirname(launch.STT_PROGRAM)),
     "program 0775": lambda w: os.chmod(launch.STT_PROGRAM, 0o775),
+    "program of another owner": lambda w: another_owner(launch.STT_PROGRAM),
     "program record without a commit": lambda w: write(launch.STT_RECORD, "sha256=" + "0" * 64 + "\\n", 0o644),
+    "program record with another commit line": lambda w: write(launch.STT_RECORD, "commit=xyz\\nsha256=" + launch.file_sha256(launch.STT_PROGRAM) + "\\n", 0o644),
     "program record missing": lambda w: os.unlink(launch.STT_RECORD),
     "program with other bytes": lambda w: write(launch.STT_PROGRAM, "another", 0o755),
     "program for two processors": lambda w: w.tools.update({launch.LIPO: (0, "x86_64 arm64\\n", "")}),
+    "program for the other processor": lambda w: w.tools.update({launch.LIPO: (0, "x86_64\\n", "")}),
     "program lipo cannot read": lambda w: w.tools.update({launch.LIPO: (1, "arm64\\n", "")}),
     "program with a library from elsewhere": lambda w: otool(w, "p:\\n\\t/usr/lib/a (x)\\n\\t@rpath/libwhisper.dylib (x)\\n"),
+    "program with a library whose path leaves /usr/lib": lambda w: otool(w, "p:\\n\\t/usr/lib/../local/lib/a.dylib (x)\\n"),
     "program with no library listed": lambda w: otool(w, "p:\\n"),
     "program otool cannot read": lambda w: otool(w, "p:\\n\\t/usr/lib/a (x)\\n", 1),
     "model missing": lambda w: os.unlink(launch.STT_MODEL),
+    "model behind a link": lambda w: link(w, launch.STT_MODEL),
     "model 0666": lambda w: os.chmod(launch.STT_MODEL, 0o666),
+    "model of another owner": lambda w: another_owner(launch.STT_MODEL),
     "model with other bytes": lambda w: write(launch.STT_MODEL, "m" * (1 << 20) + "odes", 0o644),
     "socket missing": lambda w: os.unlink(w.socket),
     "socket path a plain file": plain_socket,
     "socket behind a link": lambda w: link(w, w.socket),
     "socket in a linked folder": lambda w: link(w, os.path.dirname(w.socket)),
+    "socket below a linked folder": lambda w: link(w, launch.STATE),
     "socket 0660": lambda w: os.chmod(w.socket, 0o660),
     "socket of another account": other_account,
 }
-seen = {}
+seen, named = {}, {}
 for at, (name, change) in enumerate(cases.items()):
-    w = install(sys.argv[2] + "/%d" % at)
+    root = sys.argv[2] + "/%d" % at
+    w = install(root)
     change(w)
+    named[name] = sockets(root)
     with open(launch.PLIST, "wb") as out:
         plistlib.dump(launch.launch_spec(), out)
     if w.stt:
@@ -1402,21 +1445,24 @@ for at, (name, change) in enumerate(cases.items()):
     except (SystemExit, OSError) as error:
         seen[name] = type(error).__name__ + " " + str(error) + printed.getvalue()
     w.listener.close()
-print(json.dumps(seen))
+print(json.dumps({"seen": seen, "named": named}))
 `;
 
 describe("bob#356 V2b — --check covers the speech-to-text job", () => {
-  let results: Record<string, unknown> | undefined;
-  function pair(name: string) {
+  let results: Record<"seen" | "named", Record<string, unknown>> | undefined;
+  function all() {
     if (!results) {
-      const run = spawnSync("python3", ["-I", "-c", PAIR, tool, join(scratch, "pair")], {
-        encoding: "utf8",
-      });
+      const run = spawnSync(
+        DARWIN ? "/usr/bin/python3" : "python3",
+        ["-I", "-c", PAIR, tool, join(scratch, "pair")],
+        { encoding: "utf8", ...(DARWIN ? { env } : {}) },
+      );
       expect(run.status, run.stderr).toBe(0);
       results = JSON.parse(run.stdout);
     }
-    return results?.[name];
+    return results as NonNullable<typeof results>;
   }
+  const pair = (name: string) => all().seen[name];
   // What the refusal names: the job's label, its plist, or the file itself.
   const LABELLED = /dev\.tps\.reachy-stt\b/;
   const cases: [string, string, RegExp][] = [
@@ -1427,7 +1473,14 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     ["plist with another command", "LAUNCH_PLIST_DIFFERS", LABELLED],
     ["plist without the stderr path", "LAUNCH_PLIST_DIFFERS", LABELLED],
     ["plist with a 0666 socket", "LAUNCH_PLIST_DIFFERS", LABELLED],
+    ["plist with a real for the socket's mode", "LAUNCH_PLIST_DIFFERS", LABELLED],
+    ["plist with 0 for false", "LAUNCH_PLIST_DIFFERS", LABELLED],
+    ["plist with one key more", "LAUNCH_PLIST_DIFFERS", LABELLED],
+    ["plist with one argument more", "LAUNCH_PLIST_DIFFERS", LABELLED],
     ["not loaded", "LAUNCH_NOT_LOADED", LABELLED],
+    ["not loaded, no socket", "LAUNCH_NOT_LOADED", /dev\.tps\.reachy-voice is loaded in no domain/],
+    ["not loaded, socket behind a link", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is a link; /],
+    ["not loaded, socket in a linked folder", "LAUNCH_STT_SOCKET_PATH", /\/state\/run is a link; /],
     ["loaded in user/", "LAUNCH_NOT_SIDECAR_GUI_DOMAIN", LABELLED],
     ["loaded in system", "LAUNCH_NOT_SIDECAR_GUI_DOMAIN", LABELLED],
     ["loaded twice", "LAUNCH_LOADED_TWICE", LABELLED],
@@ -1437,36 +1490,49 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     ["program behind a link", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
     ["program in a linked folder", "LAUNCH_STT_PROGRAM_PATH", /\/stt\/reachy-stt is /],
     ["program 0775", "LAUNCH_STT_PROGRAM_MODE", / mode 0775; install it root:wheel mode 0755 /],
+    ["program of another owner", "LAUNCH_STT_PROGRAM_MODE", /\/stt\/reachy-stt is owned /],
     ["program record without a commit", "LAUNCH_STT_PROGRAM_RECORD", /\/reachy-stt\.record must /],
+    [
+      "program record with another commit line",
+      "LAUNCH_STT_PROGRAM_RECORD",
+      /\/reachy-stt\.record must /,
+    ],
     ["program record missing", "LAUNCH_STT_PROGRAM_RECORD", /\/reachy-stt\.record must /],
     ["program with other bytes", "LAUNCH_STT_PROGRAM_HASH", /\/stt\/reachy-stt is not /],
     ["program for two processors", "LAUNCH_STT_PROGRAM_NOT_ARM64", /\/stt\/reachy-stt is not /],
+    [
+      "program for the other processor",
+      "LAUNCH_STT_PROGRAM_NOT_ARM64",
+      /\/stt\/reachy-stt is not /,
+    ],
     ["program lipo cannot read", "LAUNCH_STT_PROGRAM_NOT_ARM64", /\/stt\/reachy-stt is not /],
     ["program with a library from elsewhere", "LAUNCH_STT_PROGRAM_LIBRARY", /\/stt\/reachy-stt /],
+    [
+      "program with a library whose path leaves /usr/lib",
+      "LAUNCH_STT_PROGRAM_LIBRARY",
+      /\/stt\/reachy-stt /,
+    ],
     ["program with no library listed", "LAUNCH_STT_PROGRAM_LIBRARY", /\/stt\/reachy-stt /],
     ["program otool cannot read", "LAUNCH_STT_PROGRAM_LIBRARY", /\/stt\/reachy-stt /],
     ["model missing", "LAUNCH_STT_MODEL_PATH", /\/ggml-small\.en\.bin is /],
+    ["model behind a link", "LAUNCH_STT_MODEL_PATH", /\/ggml-small\.en\.bin is /],
     ["model 0666", "LAUNCH_STT_MODEL_MODE", / mode 0666; install it root:wheel mode 0644 /],
+    ["model of another owner", "LAUNCH_STT_MODEL_MODE", /\/ggml-small\.en\.bin is owned /],
     ["model with other bytes", "LAUNCH_STT_MODEL_HASH", /\/ggml-small\.en\.bin is not /],
     ["socket missing", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is missing/],
     ["socket path a plain file", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is missing/],
-    [
-      "socket behind a link",
-      "LAUNCH_STT_SOCKET_PATH",
-      /\/run\/stt\.sock is missing, .* behind a link/,
-    ],
-    [
-      "socket in a linked folder",
-      "LAUNCH_STT_SOCKET_PATH",
-      /\/run\/stt\.sock is missing, .* behind a link/,
-    ],
+    ["socket behind a link", "LAUNCH_STT_SOCKET_PATH", /\/run\/stt\.sock is a link; /],
+    ["socket in a linked folder", "LAUNCH_STT_SOCKET_PATH", /\/state\/run is a link; /],
+    ["socket below a linked folder", "LAUNCH_STT_SOCKET_PATH", /\/state is a link; /],
     ["socket 0660", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned .* mode 0660; /],
     ["socket of another account", "LAUNCH_STT_SOCKET_MODE", /\/run\/stt\.sock is owned /],
   ];
 
   it("accepts the two installed and loaded jobs, and prints the program's record", () => {
     expect(pair("valid")).toMatchObject({
-      interpreter: "/fixture/python3",
+      interpreter: DARWIN
+        ? expect.stringMatching(/^\/Library\/Developer\/CommandLineTools\/.*\/python3/)
+        : "/fixture/python3",
       domain: `gui/${process.getuid?.()}`,
       launcher: { mode: "adhoc", sha256: LAUNCHER_SHA },
       stt: {
@@ -1482,6 +1548,15 @@ describe("bob#356 V2b — --check covers the speech-to-text job", () => {
     expect(refused).toMatch(detail);
     expect(refused).not.toContain("{");
   });
+
+  // On a Mac the sidecar's command too: launch_spec() is the real one there.
+  it.each(["valid", "not loaded, no socket", "socket behind a link", "socket in a linked folder"])(
+    "names the fixed path of the socket in what it derives (%s)",
+    (name) => {
+      const path = "/state/run/stt.sock";
+      expect(all().named[name]).toEqual(DARWIN ? [path, `STT_SOCKET=${path}`, path] : [path]);
+    },
+  );
 
   it("fails without the job's plist: the sidecar's job alone is not enough", () => {
     expect(pair("plist absent")).toMatch(/^FileNotFoundError .*dev\.tps\.reachy-stt\.plist'$/);
