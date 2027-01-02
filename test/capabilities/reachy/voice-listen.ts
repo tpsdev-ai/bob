@@ -1,10 +1,10 @@
 // bob#356 V2b part 3c-1: the real sidecar.py under /usr/bin/python3 -I, in a child
-// that replaces its edges: the microphone object, the audio output, Piper's entry,
-// and, unless a test asks for the real ones, the three parts of ears.py that need
-// packages. The speech-to-text server on a UNIX socket is here, and so is bob's end
-// of the connection. Nothing opens a sound device, plays sound or starts a launchd
-// job. Node built-ins only: the macOS job runs voice-listen-real-356.test.ts
-// without an install.
+// that replaces its edges: the microphone object, the audio output, Piper's entry
+// (a test that names a lane has the entry there) and, unless a test asks for the
+// real ones, the three parts of ears.py that need packages. The speech-to-text
+// server on a UNIX socket is here, and so is bob's end of the connection. Nothing
+// opens a sound device, plays sound or starts a launchd job. Node built-ins only:
+// the macOS job runs voice-listen-real-356.test.ts without an install.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -58,25 +58,38 @@ class Pause:
         self.waits = False
 pause, noted = Pause(), []
 
-# Every bytearray that sidecar.py and the stand-in ears make from now on. The thread
-# "slow" pauses when it has made one.
-buffers = []
+# With the stand-in ears: every bytearray that sidecar.py and ears.py call for (with
+# the real ones, none). The thread "slow" pauses when it has made one; \`copies\` has
+# those.
+buffers, copies = [], []
 class Recorded(bytearray):
     def __init__(self, *args):
         super().__init__(*args)
         buffers.append(self)
         if threading.current_thread().name == "slow":
+            copies.append(self)
             pause.here()
 
 def dirty():
-    """How many of those buffers hold anything but zeros, between two rounds of the loop."""
+    """How many of those buffers hold anything but zeros. With the gate open it first
+    waits until the loop has finished two rounds."""
     if gate.passes.is_set():
         settle()
     return sum(any(b) for b in buffers)
 
-def sound_now():
-    """How many that are no line for bob do, now."""
-    return sum(any(b) and b[:1] != b"{" for b in buffers)
+def dirty_copies():
+    """The same for the buffers of the thread "slow", now."""
+    return sum(any(b) for b in copies)
+
+class Watch:
+    """A lock that notes when somebody is about to take it."""
+    def __init__(self, lock):
+        self.lock, self.asked = lock, threading.Event()
+    def __enter__(self):
+        self.asked.set()
+        self.lock.acquire()
+    def __exit__(self, *_):
+        self.lock.release()
 
 class Conn:
     """A connection of which the test replaces some calls."""
@@ -94,6 +107,16 @@ class Narrow(Conn):
         sent = self.conn.send(data[: self.room])
         self.room -= sent
         return sent
+
+def raises(*_):
+    raise OSError("the test's")
+
+def next_socket(make):
+    """sidecar.py gets its next socket from \`make\`, and the ones after it as before."""
+    def once(*args):
+        sidecar.socket = socket
+        return make(*args)
+    sidecar.socket = Conn(socket, socket=once)
 
 def close_raises(conn):
     def close():
@@ -166,7 +189,7 @@ class Microphone:
     def close(self):
         self.did("close")
     def hear(self, data, take=-1, hurry=False):
-        """Hands over 48-kHz sound in blocks of 20 ms, as the audio library would."""
+        """Hands over 48-kHz sound in blocks of 20 ms; the last one can be shorter."""
         for at in range(0, len(data), 1920):
             while not hurry and waiting() > 50:
                 time.sleep(0.001)
@@ -223,7 +246,8 @@ class Hears:
         pass
 
 def speech(seconds=0.2, hit=True, end=True):
-    """16-kHz samples: 20 ms, the wake word, and the end in the last 10 ms."""
+    """16-kHz samples; with \`hit\` the wake word after 20 ms, with \`end\` the end of
+    speech in the last 10 ms."""
     samples = array.array("h", (random.randrange(1, 30000) for _ in range(int(16000 * seconds))))
     if hit:
         samples[330] = HIT
@@ -235,7 +259,8 @@ def at_48k(samples):
     return array.array("h", (s for s in samples for _ in range(3))).tobytes()
 
 def say_aloud(seconds=0.2, **marks):
-    """One utterance into the microphone; the sha256 of what the ears must give."""
+    """Such samples into the microphone; their sha256 at 16 kHz. An utterance can
+    include earlier sound from the ears' ring."""
     samples = speech(seconds, **marks)
     microphone.hear(at_48k(samples))
     return sidecar.hashlib.sha256(samples.tobytes()).hexdigest()
@@ -337,6 +362,8 @@ sidecar.select, sidecar.load_output, sidecar.Sidecar = gate, load_output, Watche
 if options.get("ears") != "real":
     sidecar.bytearray = Recorded
     sidecar.load_ears = load_ears
+loads, loading = [], sidecar.load_ears  # one entry for each call of load_ears(), also one that fails
+sidecar.load_ears = lambda install: loads.append(install) or loading(install)
 threading.Thread(target=control, daemon=True).start()
 threading.Timer(120, os._exit, (1,)).start()  # whatever hangs, this ends
 sidecar.main(sys.argv[3:], None if "standIn" in options else microphone)
@@ -370,8 +397,14 @@ export async function until<T>(get: () => T | Promise<T>, what: string, ms = 20_
 }
 
 /** What the speech-to-text server does with a connection: an answer after the
- *  whole sound, `wait` for the test's reply(), `hang up`, or `deaf` (reads nothing). */
-export type Manner = { answer: string | Buffer } | "wait" | "hang up" | "deaf";
+ *  whole sound, the same without the NUL that ends it (`cut`), `wait` for the
+ *  test's reply(), `hang up`, or `deaf` (reads nothing). */
+export type Manner =
+  | { answer: string | Buffer }
+  | { cut: string | Buffer }
+  | "wait"
+  | "hang up"
+  | "deaf";
 
 /** One connection that it got. */
 export class Utterance {
@@ -391,9 +424,11 @@ export class Utterance {
   get sound(): Buffer {
     return Buffer.concat(this.parts);
   }
-  /** Resolves when the text was handed over, or could not be: the sidecar may have hung up. */
-  reply(text: string | Buffer): Promise<void> {
-    return new Promise((done) => this.conn.end(text, () => done()));
+  /** Gives the text and the NUL that ends it. Resolves when it was handed over, or
+   *  could not be: the sidecar may have hung up. */
+  reply(text: string | Buffer, end = "\0"): Promise<void> {
+    const answer = Buffer.concat([Buffer.from(text), Buffer.from(end)]);
+    return new Promise((done) => this.conn.end(answer, () => done()));
   }
 }
 
@@ -408,7 +443,10 @@ async function program(path: string, first: Manner) {
     else if (manner === "deaf") conn.pause();
     else {
       conn.resume();
-      if (manner !== "wait") conn.on("end", () => void utterance.reply(manner.answer));
+      if (manner !== "wait") {
+        const [text, end] = "cut" in manner ? [manner.cut, ""] : [manner.answer, "\0"];
+        conn.on("end", () => void utterance.reply(text, end));
+      }
     }
   });
   servers.push(server);
@@ -451,14 +489,16 @@ export interface Options {
   manner?: Manner;
   capture?: boolean;
   mute?: "absent" | "unknown";
-  /** `mismatch`: the wake word model is another; `real`: ears.py with its packages. */
+  /** `mismatch`: loading fails with the error for a wake word model whose tensors are
+   *  not the recorded ones; `real`: ears.py with its packages. */
   ears?: "mismatch" | "real";
   microphone?: boolean;
   /** The library in place of CoreAudio: the real microphone.py runs against it. */
   standIn?: string;
   /** What --microphone names; without it the command has no such argument. */
   record?: string;
-  noSocket?: boolean;
+  /** The file in the test's folder that --stt-socket names, if not the server's socket. */
+  socket?: string;
   noModel?: boolean;
   lane?: string;
 }
@@ -483,7 +523,7 @@ export async function start(options: Options = {}) {
     ...["--piper", options.lane === undefined ? at("tts/piper") : join(options.lane, "piper")],
     ...["--piper-model", voice, "--piper-model-sha256", sha256(readFileSync(voice))],
     ...["--device-mute", options.mute ?? "absent"],
-    ...["--stt-socket", at(options.noSocket ? "none.sock" : "stt.sock")],
+    ...["--stt-socket", at(options.socket ?? "stt.sock")],
     ...["--stt-model", options.stt?.model ?? at(options.noModel ? "none.bin" : "stt.bin")],
   ];
   if (options.record !== undefined) {
@@ -545,15 +585,20 @@ export async function connect(
   });
   const send = (command: string, args: Record<string, unknown> = {}) =>
     new Promise<void>((done) => conn.write(`${JSON.stringify({ command, args })}\n`, () => done()));
-  const configure = (next: number, on = capture) =>
+  const configure = (next: number, asks = capture) =>
     send("configure", {
       protocol: "reachy-voice/2",
       profile: "voice",
       wakeName: "jarvis",
       generation: next,
-      capture: on,
+      capture: asks,
     });
-  const say = (text: string) => send("say", { text, playbackId: `play_${randomUUID()}` });
+  /** Gives the line's playback id. */
+  const say = async (text: string) => {
+    const playbackId = `play_${randomUUID()}`;
+    await send("say", { text, playbackId });
+    return playbackId;
+  };
   await configure(generation);
   return { conn, send, configure, say };
 }

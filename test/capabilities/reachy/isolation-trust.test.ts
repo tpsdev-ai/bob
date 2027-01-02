@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -24,6 +25,9 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
   ACL_UNCHECKED,
+  changedInstalledFiles,
+  INSTALLED_FILES,
+  launchFileProblems,
   pinnedPiperVersion,
   pinnedPortAudio,
   pinnedWakeWord,
@@ -35,7 +39,6 @@ import {
 
 const DARWIN = process.platform === "darwin";
 const ME = process.getuid?.() ?? -1;
-const INSTALLED = ["sidecar.py", "reachy-voice.sb", "proof.py", "egress-probe.py"];
 // The pinned wheel set, as piper-requirements.txt names it.
 const PINNED: Array<[string, string]> = [
   ["piper-tts", "1.8.0"],
@@ -136,7 +139,7 @@ function fixture() {
   mkdirSync(join(f, "base/lib/python3.9/site-packages"), { mode: 0o755 });
   mkdirSync(join(f, "clt/usr/bin"), { recursive: true, mode: 0o755 });
   symlinkSync("../../../base/bin/python3.9", join(f, "clt/usr/bin/python3"));
-  for (const n of INSTALLED) file(join(f, "install", n));
+  for (const n of INSTALLED_FILES) file(join(f, "install", n));
   file(join(f, "piper/piper"), 0o755);
   file(join(f, "source/piper-entry.py"));
   file(join(f, "state/agent-user"), 0o644, "bob\n");
@@ -191,7 +194,7 @@ function fixture() {
   const args = {
     interp,
     installDir: join(f, "install"),
-    installedFiles: INSTALLED,
+    installedFiles: INSTALLED_FILES,
     piperDir: join(f, "piper"),
     record: join(f, "state/agent-user"),
     pinnedPython: join(f, "usr/bin/python3"),
@@ -239,6 +242,50 @@ describe("bob#356 [P7] — the release host's trusted paths, on fixture trees", 
     expect(problems).toContain(`${f}/usr/bin/python3 is not root-owned (uid ${ME})`);
     // and every entry of the base tree, not only the chains
     expect(problems).toContain(`${f}/base/Resources/Python is not root-owned (uid ${ME})`);
+  });
+
+  it("an installed file with other bytes than the checkout's is refused: the ears, the microphone, the speech-to-text profile", () => {
+    const install = join(fixture().f, "install");
+    const source = join(import.meta.dirname, "../../../sidecar/reachy-voice");
+    for (const file of INSTALLED_FILES) copyFileSync(join(source, file), join(install, file));
+    expect(changedInstalledFiles(install)).toEqual([]);
+    for (const file of ["ears.py", "microphone.py", "reachy-stt.sb"]) {
+      appendFileSync(join(install, file), "\n");
+      expect(changedInstalledFiles(install)).toEqual([file]);
+      copyFileSync(join(source, file), join(install, file));
+    }
+  });
+
+  it("a launch file of either job is refused when its group can write it or its folder, when it has another owner, and when it is a folder", () => {
+    const f = realpathSync(mkdtempSync(join(tmpdir(), "rv-launch-")));
+    scratch.push(f);
+    for (const folder of [".", "reachy-voice", "stt"]) {
+      mkdirSync(join(f, folder), { recursive: true });
+      chmodSync(join(f, folder), 0o755);
+    }
+    const files = [
+      "reachy-voice/dev.tps.reachy-voice.plist",
+      "voice-launcher",
+      "reachy-voice/voice-launcher.record",
+      "reachy-voice/dev.tps.reachy-stt.plist",
+      "stt/reachy-stt",
+      "stt/reachy-stt.record",
+      "stt/ggml-small.en.bin",
+    ];
+    for (const file of files) writeFileSync(join(f, file), "x", { mode: 0o644 });
+    const problems = (owner = ME) =>
+      real(launchFileProblems({ root: f, owners: [owner], from: f }));
+    expect(problems()).toEqual([]);
+    for (const path of [...files, "reachy-voice", "stt"]) {
+      chmodSync(join(f, path), 0o775);
+      expect(problems()).toEqual([`${f}/${path} is writable by group or other`]);
+      chmodSync(join(f, path), 0o755);
+    }
+    for (const file of files)
+      expect(problems(ME + 1)).toContain(`${f}/${file} is not root-owned (uid ${ME})`);
+    rmSync(join(f, "stt/reachy-stt"));
+    mkdirSync(join(f, "stt/reachy-stt"), { mode: 0o755 });
+    expect(problems()).toEqual([`${f}/stt/reachy-stt is not a regular file`]);
   });
 
   it("a GROUP-WRITABLE parent anywhere is refused: the stdlib tree, the install directory, Piper, the record", () => {

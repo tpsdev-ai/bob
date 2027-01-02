@@ -73,9 +73,10 @@ const OTHER_LINE = pinLine("installed.txt", "installed\n"); // the simulated pip
 // with SHIM_FAIL_PIP=1, or else makes a directory with installed.txt as its mark,
 // the fixture PortAudio library (other bytes with SHIM_OTHER_PORTAUDIO=1) and the
 // wake word's library and model (SHIM_OTHER_WAKE names the one that gets other
-// bytes). The other SHIM_FAIL_* variables fail `install` (ENTRY), `cp` (VOICE),
-// the inspection of lib (INSPECT) and the renames lib to lib.old (MOVE), lib.new
-// to lib (SWAP) and lib.old to lib (RESTORE). A failed rename moves nothing;
+// bytes). The other SHIM_FAIL_* variables fail the `install` whose arguments match
+// a pattern (INSTALL), `cp` (VOICE), the inspection of lib (INSPECT) and the
+// renames lib to lib.old (MOVE), lib.new to lib (SWAP) and lib.old to lib
+// (RESTORE). A failed rename moves nothing;
 // RESTORE, and SWAP with SHIM_SWAP_TARGET=occupied, leave a directory in lib.
 const SHIM = `#!/bin/bash
 set -u
@@ -95,7 +96,7 @@ if [ "$1" = cp ]; then
   exec "$@"
 fi
 if [ "$1" = install ]; then
-  if [ "\${SHIM_FAIL_ENTRY:-0}" = 1 ]; then exit 1; fi
+  case "$*" in \${SHIM_FAIL_INSTALL:-none}) exit 1 ;; esac
   args=()
   skip=0
   for arg in "$@"; do
@@ -189,7 +190,8 @@ type Injection = {
   move?: boolean;
   swap?: "fail" | "occupied";
   restore?: boolean;
-  entry?: boolean;
+  /** The pattern of the `install` call that fails. */
+  install?: string;
   voice?: boolean;
 };
 
@@ -203,6 +205,7 @@ function run(
   const piper = join(d, "piper");
   mkdirSync(join(piper, "lib"), { recursive: true, mode: 0o755 });
   writeFileSync(join(piper, "lib/old.txt"), "old\n");
+  mkdirSync(join(d, "install"));
   // A previous install's files, so a failure state can be told apart from an
   // install that overwrote them, and the hash command can succeed on its own.
   writeFileSync(join(piper, "piper"), "old entry\n");
@@ -247,7 +250,7 @@ function run(
     SHIM_FAIL_MOVE: inject.move ? "1" : "0",
     SHIM_FAIL_SWAP: inject.swap ? "1" : "0",
     SHIM_FAIL_RESTORE: inject.restore ? "1" : "0",
-    SHIM_FAIL_ENTRY: inject.entry ? "1" : "0",
+    SHIM_FAIL_INSTALL: inject.install ?? "none",
     SHIM_FAIL_VOICE: inject.voice ? "1" : "0",
     SHIM_SWAP_TARGET: inject.swap === "occupied" ? "occupied" : "0",
     SHIM_PIP_ARGS: join(d, "pip-args"),
@@ -546,7 +549,7 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
   });
 
   it("a failed entry install sets install-failed and skips the rest of the install", () => {
-    const r = run({ entry: true });
+    const r = run({ install: "*/piper-entry.py *" });
     expect(r.state).toBe("install-failed");
     expect(r.status).not.toBe(0);
     expect(r.installed).toBe(true);
@@ -554,6 +557,19 @@ describe("bob#356 — RUNBOOK step 3's failure orders", () => {
     expect(r.voice).toBe("old voice\n");
     expect(r.voiceJson).toBe("{}\n");
     expect(r.output).toContain("PIPER_INSTALL=install-failed");
+  });
+
+  it.each([
+    ["copy of the sidecar's own files", "*/ears.py *"],
+    ["creation of the install directories", "install -d *"],
+  ])("a failed %s alone stops the block before Piper, with the old lib in place", (_, install) => {
+    const r = run({ install });
+    expect(r.state).toBe("sidecar-failed");
+    expect(r.status).not.toBe(0);
+    expect(r.pipArgs).toBeNull();
+    expect([r.lib, r.installed, r.libNew, r.libOld]).toEqual([true, false, false, false]);
+    expect([r.entry, r.voice, r.voiceJson]).toEqual(["old entry\n", "old voice\n", "{}\n"]);
+    expect(r.output).toContain("the sidecar's own files could not be installed");
   });
 
   it("a failed voice copy sets voice-failed and fails the block", () => {
@@ -923,59 +939,180 @@ describe("bob#356 — RUNBOOK step 3's speech-to-text program and model", () => 
   });
 });
 
-// Step 5's blocks from the render on, with stand-ins for launch.py, launchctl
-// and sudo; plutil is the real one.
+// Step 5's blocks from the render on, in zsh as the RUNBOOK says, with stand-ins
+// for launch.py, launchctl and sudo; plutil is the real one. The stand-in
+// launch.py fails for the arguments in the file `fails`. Its --check refuses with
+// the text in `refusal` until the log has as many bootstrap calls as that text
+// names jobs, and at least one; a bootstrap that failed is in the log too. After
+// that it refuses with the text in `last`, if there is one. The stand-in launchctl
+// fails for a call with the text in `broken`.
 describe.skipIf(process.platform !== "darwin")("bob#356 — RUNBOOK step 5's two jobs", () => {
-  it("renders both plists, bootstraps both, and takes the speech-to-text job alone out again", () => {
-    const runbook = readFileSync(RUNBOOK, "utf8");
-    const blocks = runbook.split("```sh\n").map((part) => part.split("```")[0] ?? "");
-    const one = (pattern: RegExp) => {
-      const found = blocks.filter((block) => pattern.test(block));
-      expect(found, String(pattern)).toHaveLength(1);
-      return found[0];
-    };
-    const names = runbook.match(/^(?:STT_)?PLIST=.*$/gm) ?? [];
+  const LAUNCH = `
+import json, os, sys
+at = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + "/"
+given = " ".join(sys.argv[1:])
+if given == "--check":
+    with open(at + "calls", "a+") as calls:
+        calls.write("--check\\n")
+        calls.seek(0)
+        refusal = open(at + "refusal").read()
+        if calls.read().count("bootstrap ") < max(1, refusal.count("dev.tps.")):
+            sys.exit(refusal)
+    last = open(at + "last").read()
+    if last:
+        sys.exit(last)
+    print("green")
+elif given == open(at + "fails").read():
+    sys.exit("refused")
+else:
+    json.dump({"Label": "job " + given}, sys.stdout)
+`;
+  const runbook = readFileSync(RUNBOOK, "utf8");
+  const blocks = runbook.split("```sh\n").map((part) => part.split("```")[0] ?? "");
+  const names = runbook.match(/^(?:STT_)?PLIST=.*$/gm) ?? [];
+  const one = (pattern: RegExp) => {
+    const found = blocks.filter((block) => pattern.test(block));
+    expect(found, String(pattern)).toHaveLength(1);
+    return found[0];
+  };
+  const RENDER = /^JOBS=/;
+  const BOOTSTRAP = /^check_jobs\(\) /;
+  const TAKE_OUT = /^sudo launchctl bootout gui\/\$SIDECAR_UID\/dev\.tps\.reachy-stt /;
+  const [VOICE, STT] = ["dev.tps.reachy-voice", "dev.tps.reachy-stt"];
+  const notLoaded = (labels: string) =>
+    `launch.py --check: LAUNCH_NOT_LOADED: ${labels} loaded in no domain; do RUNBOOK step 5`;
+
+  /** An install with two earlier plists, and a shell for the blocks. */
+  function step5({
+    fails = "none",
+    refusal = notLoaded(`${VOICE} and ${STT}`),
+    last = "",
+    broken = "none",
+  }) {
     expect(names).toHaveLength(2);
     const d = realpathSync(mkdtempSync(join(tmpdir(), "rv-step5-")));
     scratch.push(d);
     const at = (path: string) => join(d, path);
     for (const dir of ["bin", "install", "state/run"]) mkdirSync(at(dir), { recursive: true });
     writeFileSync(at("bin/sudo"), SHIM);
-    writeFileSync(at("bin/launchctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n`);
-    for (const tool of ["bin/sudo", "bin/launchctl"]) chmodSync(at(tool), 0o755);
     writeFileSync(
-      at("install/launch.py"),
-      'import json, sys\njson.dump({"Label": "job " + " ".join(sys.argv[1:])}, sys.stdout)\n',
+      at("bin/launchctl"),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\ncase "$*" in *"$BROKEN"*) exit 5 ;; esac\n`,
     );
-    writeFileSync(at("state/run/stt.sock"), "");
-    writeFileSync(at("state/run/voice.sock"), "");
-    const calls = () => readFileSync(at("calls"), "utf8").trim().split("\n");
-    const sh = (block: string) => {
-      const r = spawnSync("bash", ["-c", `${names.join("\n")}\n${block}`], {
+    for (const tool of ["bin/sudo", "bin/launchctl"]) chmodSync(at(tool), 0o755);
+    writeFileSync(at("install/launch.py"), LAUNCH);
+    writeFileSync(at("fails"), fails);
+    writeFileSync(at("refusal"), refusal);
+    writeFileSync(at("last"), last);
+    writeFileSync(at("calls"), "");
+    const plists = [VOICE, STT].map((label) => at(`install/${label}.plist`));
+    for (const plist of plists) writeFileSync(plist, "earlier", { mode: 0o600 });
+    const sh = (block: string) =>
+      spawnSync("/bin/zsh", ["-f", "-c", `${names.join("\n")}\n${block}`], {
         env: {
           PATH: `${at("bin")}:/usr/bin:/bin`,
           INSTALL: at("install"),
           STATE: at("state"),
           SIDECAR_UID: "4242",
           CALLS: at("calls"),
+          BROKEN: broken,
+          TMPDIR: d,
         },
         encoding: "utf8",
         timeout: 30_000,
       });
-      expect(r.status, r.stderr).toBe(0);
-    };
-    const plists = ["reachy-voice", "reachy-stt"].map((name) =>
-      at(`install/dev.tps.${name}.plist`),
-    );
+    const calls = () => readFileSync(at("calls"), "utf8").trim().split("\n");
+    return { at, plists, sh, calls };
+  }
 
-    sh(one(/^\/usr\/bin\/env -i [\s\S]*launch\.py \|/));
+  it("installs both rendered plists, mode 0644", () => {
+    const { plists, sh } = step5({});
+    const r = sh(one(RENDER));
+    expect(r.status, r.stderr).toBe(0);
     expect(readFileSync(plists[0], "utf8")).toContain("<string>job </string>");
     expect(readFileSync(plists[1], "utf8")).toContain("<string>job --stt</string>");
-    sh(one(/^sudo launchctl bootstrap /));
-    expect(calls()).toEqual(plists.map((plist) => `bootstrap gui/4242 ${plist}`));
-    sh(one(/^sudo launchctl bootout gui\/\$SIDECAR_UID\/dev\.tps\.reachy-stt\n/));
-    expect(calls().slice(2)).toEqual(["bootout gui/4242/dev.tps.reachy-stt"]);
-    expect(readdirSync(at("install")).sort()).toEqual(["dev.tps.reachy-voice.plist", "launch.py"]);
-    expect(readdirSync(at("state/run"))).toEqual(["voice.sock"]);
-  }, 30_000);
+    for (const plist of plists) expect(statSync(plist).mode & 0o777).toBe(0o644);
+  });
+
+  it.each([
+    ["sidecar's", ""],
+    ["speech-to-text job's", "--stt"],
+  ])("installs neither when the %s render fails", (_, fails) => {
+    const { plists, sh } = step5({ fails });
+    const r = sh(one(RENDER));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("neither was installed");
+    expect(plists.map((plist) => readFileSync(plist, "utf8"))).toEqual(["earlier", "earlier"]);
+  });
+
+  it.each([
+    ["both jobs", `${VOICE} and ${STT}`, [0, 1]],
+    ["the sidecar's job alone", VOICE, [0]],
+    ["the speech-to-text job alone", STT, [1]],
+  ])(
+    "bootstraps %s when LAUNCH_NOT_LOADED names that, and runs --check again",
+    (_, labels, named) => {
+      const { plists, sh, calls } = step5({ refusal: notLoaded(labels) });
+      const r = sh(one(BOOTSTRAP));
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toBe("green\n");
+      expect(calls()).toEqual([
+        "--check",
+        ...named.map((i) => `bootstrap gui/4242 ${plists[i]}`),
+        "--check",
+      ]);
+    },
+  );
+
+  it.each([
+    ["the sidecar's", VOICE, 1],
+    ["the speech-to-text", STT, 2],
+  ])("stops with a failure when the bootstrap of %s job fails", (_, label, tried) => {
+    const { plists, sh, calls } = step5({ broken: `${label}.plist` });
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status).toBe(5);
+    expect(r.stdout).toBe("");
+    expect(calls()).toEqual([
+      "--check",
+      ...plists.slice(0, tried).map((plist) => `bootstrap gui/4242 ${plist}`),
+    ]);
+  });
+
+  it("fails and prints the refusal when --check refuses after both bootstraps", () => {
+    const last = "launch.py --check: LAUNCH_STT_SOCKET_MODE: x has mode 0666";
+    const { plists, sh, calls } = step5({ last });
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe(`${last}\n`);
+    expect(calls()).toEqual([
+      "--check",
+      ...plists.map((plist) => `bootstrap gui/4242 ${plist}`),
+      "--check",
+    ]);
+  });
+
+  it("loads nothing when --check refuses with another code, and prints the refusal", () => {
+    const refusal = "launch.py --check: LAUNCH_STT_SOCKET_PATH: x is a link";
+    const { sh, calls } = step5({ refusal });
+    const r = sh(one(BOOTSTRAP));
+    expect(r.status).toBe(1);
+    expect(r.stderr).toBe(`${refusal}\n`);
+    expect(calls()).toEqual(["--check"]);
+  });
+
+  it.each([
+    ["takes the speech-to-text job alone out again", "none", 0],
+    ["leaves its plist and its socket when the bootout fails", "bootout", 5],
+  ])("%s", (_, broken, status) => {
+    const { at, sh, calls } = step5({ broken });
+    writeFileSync(at("state/run/stt.sock"), "");
+    writeFileSync(at("state/run/voice.sock"), "");
+    const r = sh(one(TAKE_OUT));
+    expect(r.status, r.stderr).toBe(status);
+    expect(calls()).toEqual([`bootout gui/4242/${STT}`]);
+    const left = status === 0 ? [] : [`${STT}.plist`, "stt.sock"];
+    const files = [...readdirSync(at("install")), ...readdirSync(at("state/run"))];
+    expect(files.sort()).toEqual([`${VOICE}.plist`, "launch.py", "voice.sock", ...left].sort());
+  });
 });

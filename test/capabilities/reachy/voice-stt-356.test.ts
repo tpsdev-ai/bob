@@ -141,6 +141,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
       expect(result.status).toBe(CODE.ok);
       expect(result.text).toMatch(/weather/i);
       expect(result.text).toMatch(/berlin/i);
+      expect(result.text.indexOf("\0")).toBe(result.text.length - 1);
       expect(result.stderr).toBe("");
     },
     PROOF_TIMEOUT,
@@ -202,7 +203,7 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — the speech-to-text program (BOB_STT
   // stdout is a datagram socket, where each write() arrives as one message; then
   // a pipe whose reader has gone.
   it(
-    "writes the text with one write, and ends with its own code when nobody reads it",
+    "writes the text and its NUL with one write, and ends with its own code when nobody reads it",
     () => {
       const sound = join(scratch, "sentence.pcm");
       writeFileSync(sound, sentence());
@@ -231,6 +232,7 @@ print(json.dumps({"first": first.returncode, "messages": messages, "second": sec
       expect(seen.first).toBe(CODE.ok);
       expect(seen.messages).toHaveLength(1);
       expect(seen.messages[0]).toMatch(/weather.*berlin/i);
+      expect(seen.messages[0].endsWith("\0")).toBe(true);
       expect(seen.second).toBe(CODE.write);
     },
     PROOF_TIMEOUT,
@@ -310,7 +312,7 @@ const char *whisper_full_get_segment_text(struct whisper_context *, int);
 `;
 // STAND_IN is the number of text bytes to give, in two parts, or "hang", "abort" or "fail".
 // "hang-worker" and "abort-worker" do it with the signal in another thread. "no-limit",
-// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes 19.
+// "no-alarm", "no-abort", "no-pipe", "no-mask" and "no-cores": that setup step fails. "short": a text of 20 bytes, of which stdout takes all, but not the NUL.
 const HARNESS = `#define _DARWIN_C_SOURCE
 #include <pthread.h>
 #include <signal.h>
@@ -539,10 +541,10 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
     });
   });
 
-  it("writes a text of 4,096 bytes and refuses one of 4,097 without writing any of it", () => {
+  it("writes a text of 4,096 bytes and a NUL, and refuses a text of 4,097 without writing any of it", () => {
     const most = standIn("4096");
     expect(most.status).toBe(CODE.ok);
-    expect(most.text).toBe(`${"a".repeat(4095)}b`);
+    expect(most.text).toBe(`${"a".repeat(4095)}b\0`);
     const more = standIn("4097");
     expect(more.status).toBe(CODE.textLong);
     expect(more.text).toBe("");
@@ -550,12 +552,12 @@ describe.skipIf(!PROOFS)("bob#356 V2b 1b — stt.c over a stand-in for whisper.c
 
   it("ends with the code for a failed write when stdout takes all but the last byte, and does not write again", () => {
     const short = standIn("short");
-    expect(short).toMatchObject({ status: CODE.write, text: "a".repeat(19) });
+    expect(short).toMatchObject({ status: CODE.write, text: `${"a".repeat(19)}b` });
     expect(short.report.writes).toBe(1);
   });
 
-  it("writes nothing and ends well when whisper.cpp finds no text", () => {
-    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "" });
+  it("writes only the NUL and ends well when whisper.cpp finds no text", () => {
+    expect(standIn("0")).toMatchObject({ status: CODE.ok, text: "\0" });
   });
 
   it("ends with the code of the step that failed", () => {
@@ -1013,6 +1015,9 @@ print(json.dumps(seen))
 function launchctl(args: string[]) {
   return spawnSync("/bin/launchctl", args, { encoding: "utf8" });
 }
+// What `launchctl print` exits with for a job that a gui/ domain does not have, as
+// launch.py's NOT_LOADED and NO_GUI_SESSION. Any other status, or none, says nothing.
+const ABSENT: (number | null)[] = [112, 113, 125];
 
 // The job's files, where a copy of launch.py's constants points. launchd may
 // not read every volume this repository can lie on, so they are copies.
@@ -1056,8 +1061,9 @@ ${code}`;
 
 /**
  * Bootstraps the job that launch.py derives for the copies, under a label of its
- * own and from a plist made as the RUNBOOK makes it, calls `use` with the
- * constants, and boots the job out. `change` can alter the definition first.
+ * own and from a plist made as the RUNBOOK makes it, and calls `use` with the
+ * constants. Then, also after a failure in `use`, it boots the job out and waits
+ * until launchd no longer has it. `change` can alter the definition first.
  */
 function withJob(
   name: string,
@@ -1082,20 +1088,40 @@ function withJob(
   });
   expect(written.status, written.stderr).toBe(0);
   const service = `gui/${uid}/${label}`;
-  try {
-    const loaded = launchctl(["bootstrap", `gui/${uid}`, at.STT_PLIST]);
+  const failures: unknown[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      failures.push(error);
+    }
+  };
+  const loaded = launchctl(["bootstrap", `gui/${uid}`, at.STT_PLIST]);
+  attempt(() => {
     expect(loaded.status, loaded.stderr).toBe(0);
     use(at);
-  } finally {
-    launchctl(["bootout", service]);
-  }
+  });
+  const out = launchctl(["bootout", service]);
+  attempt(() => {
+    // 36 is EINPROGRESS: the job is still ending, and the wait below sees it go.
+    if (loaded.status === 0) expect([0, 36], `bootout: ${out.stderr}`).toContain(out.status);
+  });
   // launchd may still be taking the job down when bootout returns.
-  for (let i = 0; i < 100 && launchctl(["print", service]).status === 0; i++) Bun.sleepSync(50);
-  expect(launchctl(["print", service]).status).not.toBe(0);
+  let left = launchctl(["print", service]).status;
+  for (let i = 0; i < 100 && !ABSENT.includes(left); i++) {
+    Bun.sleepSync(50);
+    left = launchctl(["print", service]).status;
+  }
+  attempt(() => expect(ABSENT, `print ${service} after the bootout`).toContain(left));
+  if (failures.length > 1) throw new AggregateError(failures, failures.join("\n"));
+  if (failures.length === 1) throw failures[0];
 }
 
-// What --check does for a loaded job, without its need for root: the plist, the
-// program's read-back, this account's domains, the socket. Prints "ok" or a code.
+// Some of what --check does for a loaded job, without its need for root: the
+// plist, the program's processor and libraries, this account's domains, the
+// socket. It leaves out the place, owner and mode of the program and the model,
+// both sha256, the build record, links on the way to the socket and the domains of
+// other accounts. Prints "ok" or a code.
 const CHECK_LOADED = `
 uid, derived = os.getuid(), launch.stt_spec()
 try:
@@ -1109,8 +1135,8 @@ except launch.LaunchCheckError as error:
 `;
 
 // The sidecar's own code (argv[1]): sends the sound on stdin to the socket
-// argv[2] and prints the text, or the name of the counter, and the sha256 it
-// reports for the model argv[3].
+// argv[2] and prints the text, or the name of the counter, and the sha256 that
+// its model_sha256() gives for the model argv[3].
 const SIDECAR_ASKS = `
 import importlib.util, json, select, sys
 spec = importlib.util.spec_from_file_location("sidecar", sys.argv[1])
@@ -1169,7 +1195,7 @@ describe.skipIf(!LAUNCHD_PROOFS)(
   "bob#356 V2b — the speech-to-text job that launch.py derives (BOB_LAUNCHD_PROOFS)",
   () => {
     it(
-      "answers two connections with two processes, keeps none for a connection that left early, and passes the check; after another mode on the socket it is refused until the job is loaded again",
+      "answers two connections with two processes, keeps none for a connection that left early, and passes the check; with the socket's mode changed to 0666 it is refused, and a job loaded after that passes",
       () => {
         withJob("talk", (at) => {
           const sound = join(scratch, "job.pcm");
@@ -1208,10 +1234,10 @@ describe.skipIf(!LAUNCHD_PROOFS)(
       () => {
         withJob("sidecar", () => {
           const sha256 = createHash("sha256").update(readFileSync(AT.STT_MODEL)).digest("hex");
-          const [text, reported] = sidecarAsks({ STT_SOCKET: SOCKET, STT_MODEL: AT.STT_MODEL });
+          const [text, hashed] = sidecarAsks({ STT_SOCKET: SOCKET, STT_MODEL: AT.STT_MODEL });
           expect(text).toMatch(/weather.*berlin/i);
-          expect(reported).toBe(sha256);
-          // The command of an earlier install: the sidecar's code still runs.
+          expect(hashed).toBe(sha256);
+          // Without the two parameters the profile loads, and allows neither.
           expect(sidecarAsks({})).toEqual(["no text: stt_unreachable", null]);
         });
       },

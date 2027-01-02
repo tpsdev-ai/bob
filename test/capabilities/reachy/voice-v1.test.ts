@@ -200,9 +200,10 @@ const said = (h: ReturnType<typeof harness>) => h.commands.sent.filter((c) => c.
 
 // ── profile ─────────────────────────────────────────────────────────────────
 describe("bob#356 V1 — the bob-owned profile", () => {
-  it("defaults to voice; an unknown profile is refused by the config schema", () => {
+  it("defaults to voice, and to speech for no origin; an unknown profile is refused by the config schema", () => {
     expect(DEFAULT_PROFILE).toBe("voice");
     expect(parseConfig({ socket: "/s", sidecarVersion: "1" }).profile).toBe("voice");
+    expect(parseConfig({ socket: "/s", sidecarVersion: "1" }).roomSpeechOrigins).toEqual([]);
     expect(parseConfig({ socket: "/s", sidecarVersion: "1", profile: "reachy" }).profile).toBe(
       "reachy",
     );
@@ -763,16 +764,16 @@ describe("bob#356 V1 — the say caller split (Kern 5)", () => {
   ] as Array<[string, TurnOrigin]>)(
     "FORBIDDEN: %s is refused, audited, and nothing is spoken",
     async (_n, origin) => {
-      const h = harness({
-        roomSpeechOrigins: ["cron:standup", "discord:111"],
-        origin,
-      });
-      await h.ready();
-      const out = await h.pi.call("reachy_say", { text: "hello" });
-      expect(out).toContain("refused");
-      expect(out).toContain("no room-publication grant");
-      expect(said(h)).toEqual([]);
-      expect(h.store.all.some((e) => e.kind === "reachy.refused")).toBe(true);
+      const byDefault = parseConfig({ socket: "/s", sidecarVersion: "1" }).roomSpeechOrigins;
+      for (const roomSpeechOrigins of [byDefault, ["cron:standup", "discord:111"]]) {
+        const h = harness({ roomSpeechOrigins, origin });
+        await h.ready();
+        const out = await h.pi.call("reachy_say", { text: "hello" });
+        expect(out).toContain("refused");
+        expect(out).toContain("no room-publication grant");
+        expect(said(h)).toEqual([]);
+        expect(h.store.all.some((e) => e.kind === "reachy.refused")).toBe(true);
+      }
     },
   );
 

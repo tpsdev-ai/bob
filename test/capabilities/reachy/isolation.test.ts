@@ -7,11 +7,12 @@
 //        IPv6, UDP, another UNIX socket, the DNS service socket, network-capable
 //        mach services, a child process's connect, exec of `/usr/bin/true`,
 //        and reads/writes outside the allow-list are refused — each one also
-//        shown to SUCCEED unconfined (a mach service name this macOS does not
-//        register has no control and is excluded; at least two must have one).
-//        Connecting to the speech-to-text job's socket and reading its model
-//        work; moving or removing that socket is refused, and so is the
-//        microphone: proof.py's command names none.
+//        shown to SUCCEED unconfined (of the mach names only those count that
+//        can be looked up unconfined, and at least two must be).
+//        With a scratch listener and a fixture file in the place of the
+//        speech-to-text job's socket and model, connecting and reading work;
+//        moving or removing that socket is refused, and so is the microphone:
+//        proof.py's command names none.
 //   [P2] The REAL sidecar under that profile round-trips the reachy-voice/2
 //        handshake and a `say` with bob's REAL client over the one authorized
 //        socket; the speech artifact is 0600 in a 0700 directory while it plays
@@ -84,16 +85,15 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import {
   chainProblems,
+  changedInstalledFiles,
   checkLaunchJob,
-  LAUNCH_PLIST,
+  INSTALLED_FILES,
+  launchFileProblems,
   PINNED_DEVELOPER_DIR,
   PINNED_PYTHON,
   piperInstallProblems,
   releaseTrustProblems,
-  STT_FILES,
   treeProblems,
-  VOICE_LAUNCHER,
-  VOICE_LAUNCHER_RECORD,
 } from "../../../scripts/check-reachy-isolation.mjs";
 import {
   type OrgEventStore,
@@ -126,17 +126,6 @@ const SIDECAR_USER = "jarvis-sidecar";
 const VOICE_GROUP = "jarvis-voice";
 const OUTSIDER = "nobody";
 const DARWIN = process.platform === "darwin";
-// The files the release host installs (RUNBOOK step 3), compared by hash.
-const INSTALLED_FILES = [
-  "sidecar.py",
-  "ears.py",
-  "microphone.py",
-  "reachy-voice.sb",
-  "reachy-stt.sb",
-  "proof.py",
-  "egress-probe.py",
-  "launch.py",
-];
 // The release-host roots, PINNED in required mode (isolation-gate.ts).
 const ROOTS = releaseRoots();
 const rootsSkip = ROOTS.skip;
@@ -681,7 +670,7 @@ _report("microphone", denied=_answer)
 
 describe("reachy-voice isolation — deny-default confinement (seatbelt)", () => {
   proof(
-    "[P1] the shipped profile denies the probed TCP/UDP/mDNS/UNIX connects, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined; it allows a connect to the speech-to-text job's socket and a read of its model, and denies moving or removing that socket",
+    "[P1] the shipped profile denies the probed TCP and UDP connects, those to mDNS and to another UNIX socket, a child's TCP connect, an exec, mach lookups, the microphone and file read/write outside — each control succeeds unconfined (of the mach names only those count that can be looked up unconfined, and at least two must be); with a scratch listener and a fixture file in the place of the speech-to-text job's socket and model, it allows a connect and a read, and denies moving or removing that socket",
     seatbeltSkip,
     () => proveConfinement(undefined),
     60_000,
@@ -789,14 +778,10 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
   );
 
   proof(
-    "[P7] the deployed plist matches the fixed launch derivation, led by the pinned voice-launcher with its recorded sha256, and os.path.lexists finds nothing at /Library/LaunchDaemons/dev.tps.reachy-voice.plist or /Library/LaunchAgents/dev.tps.reachy-voice.plist; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py` and is root-owned, its installed wheels are the pinned set, and each file in `lib` for which a RECORD gives a hash matches it, except a `.pyc` in a `__pycache__` that a RECORD also lists without one, the PortAudio library sounddevice bundles matches `portaudio.sha256`, and the library and model pymicro-wakeword bundles match `wakeword.sha256`; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
+    "[P7] the deployed plist matches the fixed launch derivation, led by the pinned voice-launcher with its recorded sha256, and there is nothing at /Library/LaunchDaemons/dev.tps.reachy-voice.plist or /Library/LaunchAgents/dev.tps.reachy-voice.plist; the INSTALLED sidecar, profile and proof tooling equal this checkout's; the installed Piper entry equals `piper-entry.py` and is root-owned, its installed wheels are the pinned set, and each file in `lib` for which a RECORD gives a hash matches it, except a `.pyc` in a `__pycache__` that a RECORD also lists without one, the PortAudio library sounddevice bundles matches `portaudio.sha256`, and the library and model pymicro-wakeword bundles match `wakeword.sha256`; they, the pinned /usr/bin/python3 and what it resolves to (interpreter, base-prefix tree, every sys.path entry), the Piper directory and the deployment record are trusted along their FULL path chains (root-owned, not group/other-writable, no write-granting ACL)",
     installedSkip || userSkip,
     () => {
-      for (const f of INSTALLED_FILES) {
-        const path = join(INSTALL_DIR, f);
-        const sha = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
-        expect(sha(path), `${f} is not the reviewed file`).toBe(sha(join(SIDECAR_SRC, f)));
-      }
+      expect(changedInstalledFiles(INSTALL_DIR), "installed files that differ").toEqual([]);
       // What the sudoers path actually runs: the installed proof command
       // reports its own interpreter, as the sidecar user, through the rule.
       expect(PY).toBe(PINNED_PYTHON);
@@ -815,10 +800,7 @@ describe("reachy-voice isolation — #180 S1 key-read proof", () => {
       const report = runAsUser(SIDECAR_USER, proofPy, ["interp"]);
       expect(report.status, report.stderr).toBe(0);
       const interp = JSON.parse(report.stdout);
-      for (const path of [LAUNCH_PLIST, VOICE_LAUNCHER, VOICE_LAUNCHER_RECORD, ...STT_FILES]) {
-        expect(chainProblems(path), path).toEqual([]);
-        expect(statSync(path).isFile(), path).toBe(true);
-      }
+      expect(launchFileProblems()).toEqual([]);
       const deployed = checkLaunchJob();
       expect(chainProblems(deployed.interpreter)).toEqual([]);
       expect(statSync(deployed.interpreter).isFile()).toBe(true);

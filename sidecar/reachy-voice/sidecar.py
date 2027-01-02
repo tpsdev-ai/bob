@@ -35,8 +35,8 @@ Protocol (reachy-voice/2, one JSON object per line, bob -> sidecar commands
      capture-off connection sends none, and there the next command waits until
      the line has played. Logs keep a digest of the id.
   4. with capture on, a health line goes out when the ears' state, their code or
-     the mute differs from the last one's, and a `transcript` line for the text of
-     an utterance, unless it was dropped (below).
+     the mute differs from the last one's, and a `transcript` line for an
+     utterance whose text came in time and was not dropped (below).
 
 Threads: the main one runs the loop (Sidecar.turn): bob's connection, the ears,
 the connection to the speech-to-text program and the timers. Speaker's runs
@@ -54,16 +54,31 @@ Listening (capture on):
     a change. What was heard is dropped and the input is closed when the device is
     another one or gone, and when its mute changed or it died, also if that is over
     by the time of the reading;
-  - ears.py beside this file turns sound into utterances, with the packages in
-    the Piper install's lib and its models/silero_vad.onnx;
+  - ears.py beside this file turns sound into utterances, with its packages and
+    the wake word model in the Piper install's lib and with the install's
+    models/silero_vad.onnx. They are loaded at a `configure` that asks for
+    capture, or later when the device comes. That needs the device, a socket file
+    at --stt-socket at that time (whether anybody listens on it is not checked)
+    and the digest of --stt-model from the startup;
   - an utterance goes to the socket --stt-socket, and its text comes back
-    (stt.c). One at a time: one that ends meanwhile is dropped and counted.
-    --stt-model is hashed at startup for the health line;
-  - an accepted `say`, a valid `configure` and the end of the connection drop what
-    was heard before, too. No transcript begins to go out while a command waits to
-    be read, or a mute or a death that CoreAudio told of waits to be handled; the
-    rest of one that had begun still goes. Of the sound and the text, buffers that we
-    own are overwritten; the copies that Python and the packages make are not.
+    (stt.c). One at a time: one that ears.py gives while the connection for
+    another one is open is dropped and counted. The program ends each answer with
+    a NUL byte; an answer without it was cut off and gives no text. --stt-model is
+    hashed at startup, for the health line;
+  - an accepted `say`, a valid `configure`, the end of the connection and a loss
+    (CoreAudio told of a change of the device's mute or life, or did not take a
+    buffer back) drop what was heard before, once the loop handles them. Right
+    before a transcript's first byte the loop looks whether a command waits to be
+    read or a loss has not been handled; if so, the transcript waits. A command
+    that arrives after that look can cross it. A transcript that has begun can
+    finish across a command or a loss. When the link ends, also when bob closes
+    only its sending direction, the loop discards what is still to be sent;
+  - a loss is handled at the loop's next step. Until then a `say` can still be
+    accepted, and sound already heard can still go to the speech-to-text program
+    on this machine; its text is dropped. Only a transcript's start is held back
+    at once;
+  - of the sound and the text, buffers that we own are overwritten; the copies
+    that Python and the packages make are not.
 
 Speech (local text-to-speech with Piper, played from memory):
   - the text is validated again here (one line, 1-500 characters, no half of a
@@ -150,20 +165,20 @@ OUTPUT_PACKAGES = ("cffi", "_sounddevice_data")
 # Piper environment: inherited LANG, fixed PATH, work-directory HOME.
 CHILD_ENV_KEYS = ("LANG",)
 MAX_SAYS = 5  # the line that plays and those that wait, with capture on
-MAX_UNSENT_BYTES = 256 * 1024  # for a client that does not read
+MAX_UNSENT_BYTES = 256 * 1024  # what may still be to send; over it, we hang up on bob
 
 # How a playback ended.
 CERTAIN = "certain"  # close() returned and stop() did not raise, or the output never opened
 UNCERTAIN = "uncertain"  # stop() raised, close() returned
 STUCK = "stuck"  # close() raised: the sound may go on
-TAIL_S = 0.5  # from the end of a playback to the next open input
+TAIL_S = 0.5  # at least, from the end of a playback to the next open input
 
 WAKE_PHRASE = "jarvis"  # bob's name for what ears.py's model hears
 # The microphone's blocks, at most 500 ms each (ears.py takes no longer one).
 MAX_BLOCK_BYTES = 48000
 MAX_BLOCKS = 100  # blocks that wait for the loop; 2.0 s at 20 ms each
 STT_DEADLINE_S = 5  # for one utterance: connect, send, read
-MAX_ANSWER_BYTES = 4096  # as stt.c; no more characters than bob's schema takes
+MAX_ANSWER_BYTES = 4096  # as stt.c, without the NUL; no more characters than bob's schema takes
 
 DEVICE_UNAVAILABLE = "VOICE_DEVICE_UNAVAILABLE"
 MODEL_UNAVAILABLE = "VOICE_MODEL_UNAVAILABLE"
@@ -447,8 +462,9 @@ class Waker:
 
 class Speaker:
     """The mouth's thread. It speaks one line at a time, in arrival order. It calls
-    started(link, id) just before the sound of a line, and spoken(link, id, phase,
-    end, time) once for every line, whatever became of it."""
+    started(link, id) before it tries to write a line's sound to the output, which
+    can fail without a sound, and spoken(link, id, phase, end, time) once for every
+    line, whatever became of it."""
 
     def __init__(self, mouth, started, spoken):
         self._mouth = mouth
@@ -485,7 +501,8 @@ class Input:
         self.dropped = 0  # blocks for which there was no room, or too long ones
 
     def take(self, block):
-        """Copies one block, 48 kHz and 16 bits, and wakes the loop. Never waits."""
+        """Copies one block, 48 kHz and 16 bits, and wakes the loop. Never waits. The
+        block is a bytes-like object whose len() is its bytes."""
         if not self._copying.acquire(blocking=False):
             return  # the loop closes it now
         try:
@@ -543,11 +560,12 @@ class Transcription:
         self.sending = True
         self._sound = sound
         self._sent = 0
-        self._answer = bytearray(MAX_ANSWER_BYTES + 1)  # one more, to notice it
+        self._answer = bytearray(MAX_ANSWER_BYTES + 2)  # the NUL, and one more to notice it
         self._length = 0
-        self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.conn.setblocking(False)
+        self.conn = None
         try:
+            self.conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.conn.setblocking(False)
             self.conn.connect(path)
         except OSError:
             self.close()
@@ -572,13 +590,15 @@ class Transcription:
         except OSError:
             raise NoText("stt_broken") from None
         self._length += got
-        if self._length > MAX_ANSWER_BYTES:
+        if self._length > MAX_ANSWER_BYTES + 1:
             raise NoText("stt_answer_too_long")
         if got:
             return None
+        if self._length == 0 or self._answer[self._length - 1] != 0:
+            raise NoText("stt_cut_off")
         try:
             with memoryview(self._answer) as answer:
-                text = one_line(str(answer[: self._length], "utf-8"))
+                text = one_line(str(answer[: self._length - 1], "utf-8"))
         except UnicodeDecodeError:
             raise NoText("stt_not_utf8") from None
         if not text:
@@ -589,7 +609,8 @@ class Transcription:
         """Overwrites both buffers and hangs up."""
         wipe(self._sound)
         wipe(self._answer)
-        hang_up(self.conn)
+        if self.conn is not None:
+            hang_up(self.conn)
 
 
 class Hearing:
@@ -607,7 +628,17 @@ class Hearing:
                      take(block). Returns the code that holds until the first
                      sound, or None. An open that raises closes the input itself:
                      close() is not called after it.
-      close()        the end of that; it also raises what broke the input."""
+      close()        the end of that; it also raises what broke the input.
+
+    `fault` stays until a configure, or until look() gives another device than
+    before: there was no device, or no socket file of the program when it was looked
+    for; the microphone did not open or close, or its input broke; ears.py did
+    not load, or failed; no connection to the program could be made for an
+    utterance. A --stt-model that could not be hashed at startup gives it again at
+    each configure with capture on: that needs a restart.
+    What goes wrong on a connection that was made ends with its utterance: an error
+    of the connection, an answer that is cut off, empty, too long or not UTF-8, and
+    the time limit."""
 
     def __init__(self, microphone, install, stt_socket, stt_sha256, waker):
         self._microphone = microphone
@@ -632,7 +663,9 @@ class Hearing:
         log("ears." + name, count=self._counts[name])
 
     def _ears_failed(self, err):
-        """A model or package did not load, or broke; the next configure loads again."""
+        """A package or model of ears.py did not load, or ears.py failed. They are
+        loaded again at a configure, or with another device, when prepare() gets that
+        far."""
         code = getattr(err, "code", None)
         self.fault = WAKE_MODEL_MISMATCH if code == WAKE_MODEL_MISMATCH else MODEL_UNAVAILABLE
         self._ears = self.wake_sha256 = None
@@ -667,7 +700,9 @@ class Hearing:
             self._microphone.leave()
 
     def prepare(self):
-        """Loads what listening needs, or sets the fault. One that is set stays."""
+        """Loads ears.py with its packages and models, unless they are loaded, or sets
+        the fault. One that is set stays. For a configure with capture on, and for
+        another device after it."""
         if self.fault is not None:
             return
         if self.device is None:
@@ -682,7 +717,8 @@ class Hearing:
                 self._ears_failed(err)
 
     def _stt_listens(self):
-        """Whether the path is a socket; connecting would start the program."""
+        """Whether the path is a socket file. Nobody need listen on it: only connecting
+        would tell, and that could start the program."""
         try:
             return stat.S_ISSOCK(os.lstat(self._stt_socket or "").st_mode)
         except OSError:
@@ -699,6 +735,7 @@ class Hearing:
             silent = self._microphone.open(self._input.take)
         except Exception as err:
             self._input.close()
+            self._count_dropped()  # as in drop()
             self._input = None
             self._no_input("input.open_failed", err)
             return
@@ -708,9 +745,9 @@ class Hearing:
     def drop(self):
         """Closes the input, overwrites our buffers and hangs up on the program:
         step() gives no text of anything heard before this."""
-        self._count_dropped()
         if self._input is not None:
             self._input.close()
+            self._count_dropped()  # the input counts no more now
             self._input = None
             try:
                 self._microphone.close()
@@ -785,7 +822,8 @@ class Hearing:
             return None
         text = None
         try:
-            if self._text.conn in ready:
+            # The time is looked at before the connection is used, and after it.
+            if time.monotonic() < self._text.deadline and self._text.conn in ready:
                 text = self._text.step()
             if time.monotonic() >= self._text.deadline:
                 raise NoText("stt_deadline")
@@ -820,7 +858,7 @@ class Link:
         conn.setblocking(False)
         self.conn = conn
         self._losses = losses
-        self.over = False  # bob is gone, or does not read
+        self.over = False  # bob is gone, or too much is still to send
         self.configured = None  # {wakeName, generation} once bob configured us
         self.capture = False  # as bob's last configure asked
         self.announced = None  # what the last health line said of ears and mute
@@ -859,8 +897,8 @@ class Link:
         line = bytearray((json.dumps(obj, separators=(",", ":")) + "\n").encode("utf-8"))
         self._out.append([line, 0, transcript])
         self.flush()
-        if sum(len(line) for line, _, _ in self._out) > MAX_UNSENT_BYTES:
-            log("send.not_read")
+        if sum(len(line) - sent for line, sent, _ in self._out) > MAX_UNSENT_BYTES:
+            log("send.over_limit")
             self.over = True
 
     def unsent(self):
@@ -879,18 +917,18 @@ class Link:
         return True
 
     def flush(self):
-        """Sends what the connection takes now, and overwrites what is out. A
-        transcript, and what is behind it, waits while there is a command to read or
-        a loss to handle: either can drop it."""
+        """Sends what the connection takes now, and overwrites what is out. Right
+        before a transcript's first byte it looks: while a loss is not handled or a
+        command waits to be read, the transcript and what is behind it wait, because
+        either can drop it. A command that comes after that look can cross the
+        transcript."""
         while self._out and not self.over:
             line, sent, transcript = self._out[0]
             if not transcript or sent:
                 more = self._send_from(line, sent)
-            elif self._unread():
-                return
             else:
                 with self._losses.lock:
-                    if self._losses.waiting:
+                    if self._losses.waiting or self._unread():
                         return
                     more = self._send_from(line, 0)
             if not more:
@@ -931,14 +969,30 @@ class Link:
 
 class Sidecar:
     """bob's connection, the mouth and the ears in one loop; turn() is one round of
-    it. Only the thread that calls turn() touches the ears, the connections and
-    the state. Other threads leave it a call and wake it; a loss also holds back the
-    transcripts at once (Losses).
+    it. Only the thread that calls turn() touches the ears, the connections and the
+    state, except for what it shares: `_calls`, where other threads leave the loop a
+    call; `_losses`, which counts the losses among them; and Hearing's Input, with the
+    microphone's threads.
 
-    The ears, as bob sees them: `off` with capture off; `error` with the code of what
-    keeps the input closed; `playing` from before a line's synthesis to 500 ms after
-    its end. Else the input is open, unless the sidecar reports muted, and they are
-    `error` with a code until the device gave sound, then `listening`."""
+    A loss is handled at the loop's next step. Until then a `say` can still be
+    accepted, and sound already heard can still go to the speech-to-text program on
+    this machine; its text is dropped. Only a transcript's start is held back at once
+    (Losses).
+
+    The ears' state is the first of these that applies; the loop tells bob of a
+    change with a health line, when it gets to it:
+      off        with capture off;
+      error      with a code: a fault of Hearing, until a configure or another device
+                 clears it; an output that did not close, for as long as the sidecar
+                 runs; a mute that cannot be read, until a later reading gives one;
+      playing    from the accepted `say` to 500 ms after the line's end. While no
+                 line plays or waits, those 500 ms reflect the line that ended
+                 last: an error when stopping its output raised. A later `say`
+                 replaces that, also one whose synthesis fails;
+      error      with the code that holds until the device gave sound
+                 (Hearing.silent);
+      listening.
+    In the last two the input is open, unless the sidecar reports muted."""
 
     def __init__(self, server, mouth, mute, hearing, waker):
         self._server = server
@@ -950,7 +1004,7 @@ class Sidecar:
         self._mute = mute  # True or False; None: it cannot be read, so muted
         self._mute_without = mute  # without a device that is watched
         self._link = None
-        self._says = 0  # lines that the speaker has not finished
+        self._says = 0  # accepted lines of which the loop has not handled the end
         self._tail_until = None
         self._end = CERTAIN  # the last playback's; STUCK stays
 
@@ -960,7 +1014,9 @@ class Sidecar:
 
     def _changed(self, lost):
         """The microphone's changed(), for any thread. After one with lost no
-        transcript begins to go out until the loop has handled it."""
+        transcript begins to go out until the loop has handled it, at its next step.
+        Until then a `say` can still be accepted, and sound already heard can still go
+        to the speech-to-text program on this machine; its text is dropped."""
         if lost:
             self._losses.add(1)
         self._later(self._look_again)(lost)

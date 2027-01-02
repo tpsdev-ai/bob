@@ -9,14 +9,14 @@
 ;;   WORK_DIR       the sidecar's private 0700 work directory (read, write)
 ;;   SOCKET         the one UNIX socket the sidecar listens on
 ;;   STT_SOCKET     the speech-to-text job's socket (connect)
-;;   STT_MODEL      that job's model file (read: the sidecar reports its sha256)
+;;   STT_MODEL      that job's model file (read)
 ;;   MICROPHONE     the microphone's record; only whether it is given counts here
 ;;
-;; Without the last three the profile still loads, and refuses what they allow:
-;; a job whose command is from before them goes on speaking.
+;; Without the last three the profile still loads, and refuses what they allow.
 ;;
 ;; P1/P3 in test/capabilities/reachy/isolation.test.ts show each probed operation
-;; succeeding without this profile first (unregistered mach names are excluded).
+;; succeeding without this profile too; of the mach names only those count that
+;; can be looked up without it, and at least two must be.
 ;; P2/P4 round-trip a handshake and a `say` over the authorized socket under it.
 
 (version 1)

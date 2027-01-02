@@ -662,11 +662,11 @@ describe.skipIf(!DARWIN)("bob#356 V2b 1a — the afplay deny under the real sand
 
 describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => {
   it.each([
-    ["with a command that names the speech-to-text job's socket and model", true, false],
-    ["with a command that also names a microphone's record", true, true],
-    ["with the command from before that job", false, false],
+    ["with the speech-to-text job's socket and model in its command and its profile", true, false],
+    ["with a microphone's record there too", true, true],
+    ["without them", false, false],
   ])(
-    "%s, it speaks and reports the model it was given and that no device is there",
+    "%s, it speaks; with capture on it reports the sha256 of a model it was given, and that no device is there",
     async (_name, named, recorded) => {
       const inst = install();
       const socket = join(inst.base, "stt.sock");
@@ -737,6 +737,12 @@ describe.skipIf(!DARWIN)("bob#356 V2b — the sidecar under its profile", () => 
       // Under the profile it read the record, and asked CoreAudio for that device.
       const asked = `input.no_device code=${code} reason=no-device`;
       if (recorded) await waitFor(() => sc.log().includes(asked), asked);
+      const off = await configuredLines(inst.sock, false);
+      off.conn.destroy();
+      expect(off.lines[0]).toMatchObject({
+        type: "health",
+        ears: { code: null, sttModelHash: null },
+      });
     },
     30_000,
   );
