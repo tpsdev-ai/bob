@@ -24,7 +24,7 @@ import {
   resolveRuntimeProviderName,
 } from "./provider-registry.js";
 import type { RunSessionConfig } from "./run.js";
-import { takeProviderKey } from "./session.js";
+import { assertPiFilesRegular, takeProviderKey } from "./session.js";
 
 export interface PrepareFallbacksInput {
   // The agent's name, for the remedies that name a bob command.
@@ -176,6 +176,7 @@ export async function assertVoiceProvider(
       `${refused}. A voice turn runs only on a local model without a key, for example name: ollama with base_url: http://127.0.0.1:11434/v1.`,
     );
   }
+  assertPiFilesRegular(input.agentDir);
   assertPrimaryKeyIsStored(input, where);
   const modelRuntime = await ModelRuntime.create({
     authPath: join(input.agentDir, "auth.json"),
@@ -220,6 +221,7 @@ export async function prepareFallbacks(input: PrepareFallbacksInput): Promise<Pr
   const { provider: primary, model: primaryModel, providerRecord } = input.config;
   const rows = [providerRecord, ...input.entries.map((entry) => registry.find(entry.name))];
   const needsRuntime = rows.some((row) => row?.auth.kind !== "env");
+  assertPiFilesRegular(input.agentDir);
   const modelRuntime = needsRuntime
     ? await ModelRuntime.create({ authPath, modelsPath: join(input.agentDir, "models.json") })
     : undefined;
