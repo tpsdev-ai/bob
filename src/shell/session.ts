@@ -2194,8 +2194,8 @@ export function createBobRuntimeFactory(input: BobFactoryInput): CreateAgentSess
     });
 
     // bob#356: the tag this session was guarded with, for a caller that prompts a private
-    // session only (turn-admission.ts).
-    Object.assign(result.session, { provenance: tag });
+    // session only (turn-admission.ts). A session without a guard carries none.
+    if (guarded) Object.assign(result.session, { provenance: tag });
 
     return {
       ...result,

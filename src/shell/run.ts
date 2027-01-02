@@ -610,7 +610,8 @@ export interface RunSession {
   beginTurn?(): void;
   // pi's own: drop what is queued.
   clearQueue?(): unknown;
-  // bob#356: the provenance tag that bob's session factory guarded this session with.
+  // bob#356: the provenance tag that bob's session factory guarded this session with;
+  // absent when it installed no guard.
   provenance?: Pick<ProvenanceTag, "reasons">;
   dispose(): void;
 }

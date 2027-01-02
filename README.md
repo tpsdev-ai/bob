@@ -1431,10 +1431,11 @@ voice:
     base_url: http://127.0.0.1:11434/v1   # not localhost, which is ollama's default
 ```
 
-Then run `bob models <agent>`, which writes the model to `models.json`. A running agent does not start
-with a `voice.provider` that such a session may not ask, with a model that is not in `models.json` at
-that address, or while the agent's own key in `auth.json` refers to an environment variable. A refusal
-by the voice provider is not recorded in `provider-refusal.json`. (`test/shell/voice-model-356.test.ts`.)
+Then run `bob models <agent>`, which writes the model to `models.json`. With `voice.provider` set, a
+running agent does not start when a private session may not ask that provider, when its model is not in
+`models.json` at that address, or when the agent's own provider takes its key from `auth.json` and that
+key refers to an environment variable. What the voice provider answers or refuses changes nothing in
+`provider-refusal.json`. (`test/shell/voice-model-356.test.ts`.)
 
 What S3 does NOT do: any turn injection into the pi session (S1, behind bob#147),
 any body/head motion on real hardware, or memory-backed speech. Voice V1 adds no

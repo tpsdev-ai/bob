@@ -1,6 +1,7 @@
 - **A voice turn runs on its own local model, in a private session: `voice.provider` in bob.yaml names it (#356).** It used
   the agent's own provider, which can be a hosted one. The setting has the form of one
-  `provider.fallbacks` entry, and `bob models <agent>` writes its model to `models.json`. The start
+  `provider.fallbacks` entry; when it names a `base_url`, `bob models <agent>` writes its model to
+  `models.json`. The start
   of a running agent refuses a provider that a private session may not ask: one with a key, or an
   address that is neither this machine's literal loopback address nor listed by the host's Google
   policy. Without the setting a voice turn is refused. A voice session that does not carry the

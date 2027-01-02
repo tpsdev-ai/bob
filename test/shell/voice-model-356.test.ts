@@ -12,6 +12,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { readVoiceProvider } from "../../src/shell/capability-loader.js";
 import { writeGooglePolicy } from "../../src/shell/google-broker/policy.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
@@ -174,12 +175,13 @@ async function voiceServer(status = 200): Promise<{ baseUrl: string; asked: Aske
 }
 
 /** The agent's own provider. Every other address is the real fetch's. */
-function ownProvider(): string[] {
+function ownProvider(status = 200): string[] {
   const asked: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input) !== `${OWN}/chat/completions`) return realFetch(input, init);
     asked.push(String(init?.body));
     return new Response(sse({ content: "noted" }, "stop"), {
+      status,
       headers: { "content-type": "text/event-stream" },
     });
   }) as typeof globalThis.fetch;
@@ -251,7 +253,7 @@ describe("a voice turn and its model (#356)", () => {
       expect(own.join()).not.toContain(SPOKEN);
       expect(voice.asked).toHaveLength(2);
       const others = world.built.filter((b) => b.config.voiceSpeech === undefined);
-      expect(others.map((b) => b.session.provenance?.reasons)).toEqual(others.map(() => []));
+      expect(others.map((b) => b.session.provenance)).toEqual(others.map(() => undefined));
     } finally {
       await world.handle.shutdown();
     }
@@ -336,6 +338,25 @@ describe("a voice turn and its model (#356)", () => {
       );
       expect(voice.asked).toHaveLength(1);
       expect(existsSync(join(dir, "provider-refusal.json"))).toBe(false);
+    } finally {
+      await world.handle.shutdown();
+    }
+  }, 60_000);
+
+  it("a voice provider that answers leaves the recorded refusal of the agent's own provider as it is", async () => {
+    ownProvider(500);
+    const voice = await voiceServer();
+    const dir = writeAgent(entry("ollama", voice.baseUrl));
+    applyModelScaffold(AGENT, root, registry());
+    const world = await start();
+    const record = () => readFileSync(join(dir, "provider-refusal.json"), "utf8");
+    try {
+      await expect(world.handle.admitTurn(CHANNEL, "hello")).rejects.toThrow("own-model: down");
+      const before = record();
+      expect(JSON.parse(before).refusals).toMatchObject([{ model: "own-model" }]);
+      await world.handle.admitTurn(VOICE, SPOKEN);
+      expect(voice.asked).toHaveLength(2);
+      expect(record()).toBe(before);
     } finally {
       await world.handle.shutdown();
     }
@@ -498,10 +519,17 @@ describe("voice.provider at the start (#356)", () => {
 describe("bob models writes the voice provider's model (#356)", () => {
   const LOCAL = "http://127.0.0.1:11434/v1";
   const OLLAMA = ["  name: ollama", "  model: own-model", "  context_window: 65536"];
+  const OTHER = ["  models:", "    - id: other", "      context_window: 65536"];
+  const FALLBACK = [
+    "  fallbacks:",
+    "    - name: ollama",
+    "      model: spare",
+    "      context_window: 65536",
+  ];
   const scaffold = () =>
     JSON.parse(readFileSync(applyModelScaffold(AGENT, root, registry()), "utf8")).providers;
 
-  it("keeps the address of the agent's other models on the same provider", () => {
+  it("keeps the address of the agent's other models on the same provider, and pi reads both", async () => {
     writeAgent(entry("ollama", LOCAL), OLLAMA);
     const own = { baseUrl: "http://localhost:11434/v1", api: "openai-completions" };
     writeFileSync(
@@ -514,14 +542,33 @@ describe("bob models writes the voice provider's model (#356)", () => {
       { id: "own-model" },
       expect.objectContaining({ id: "voice-model", contextWindow: 65536, baseUrl: LOCAL }),
     ]);
+    const piDir = join(root, AGENT, ".pi-agent");
+    const models = await ModelRuntime.create({
+      authPath: join(piDir, "auth.json"),
+      modelsPath: join(piDir, "models.json"),
+    });
+    const address = (id: string) => models.getModel("ollama", id)?.baseUrl;
+    expect([address("own-model"), address("voice-model")]).toEqual([own.baseUrl, LOCAL]);
   });
 
-  it("refuses one model at two addresses, and takes it at one", () => {
-    writeAgent(entry("ollama", LOCAL, "own-model"), OLLAMA);
+  it.each([
+    ["the agent's own", "own-model", OLLAMA],
+    ["one of provider.models", "other", [...OLLAMA, ...OTHER]],
+    [
+      "a fallback's",
+      "spare",
+      [...OWN_PROVIDER, ...FALLBACK, "      base_url: http://127.0.0.2/v1"],
+    ],
+    ["a fallback's, at its row's address", "spare", [...OWN_PROVIDER, ...FALLBACK]],
+  ])("refuses a model that is %s at another address, and writes nothing", (_, model, own) => {
+    writeAgent(entry("ollama", LOCAL, model), own);
     expect(scaffold).toThrow(
-      "bob models: provider and voice.provider name one model at two addresses",
+      "bob models: voice.provider names a model that the provider block names too",
     );
     expect(existsSync(join(root, AGENT, ".pi-agent", "models.json"))).toBe(false);
+  });
+
+  it("takes a model that the provider block names at the same address, and another model of a fallback", () => {
     writeAgent(entry("ollama", LOCAL, "own-model"), [...OLLAMA, `  base_url: ${LOCAL}`]);
     expect(scaffold().ollama.models).toHaveLength(1);
     // An own provider without a base_url is at its row's address.
@@ -530,5 +577,10 @@ describe("bob models writes the voice provider's model (#356)", () => {
     expect(scaffold()["room-runtime"].models).toHaveLength(1);
     writeAgent(entry("ollama", LOCAL, "own-model"));
     expect(scaffold().ollama.models).toHaveLength(1);
+    const fallback = [...OWN_PROVIDER, ...FALLBACK, `      base_url: ${LOCAL}`];
+    writeAgent(entry("ollama", LOCAL, "spare"), fallback);
+    expect(scaffold().ollama.models).toHaveLength(2);
+    writeAgent(entry("ollama", LOCAL), fallback);
+    expect(scaffold().ollama.models).toHaveLength(3);
   });
 });

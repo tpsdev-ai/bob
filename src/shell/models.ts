@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { readBobYamlText, readProviderLimits } from "./bob-yaml.js";
 import { piOpenAiCompletionsModel } from "./init.js";
 import {
+  DEFAULT_PROVIDER_REGISTRY,
   type ProviderRegistry,
   providerApiForRuntime,
   reservedProviderNames,
@@ -77,10 +78,30 @@ export function applyModelScaffold(
       baseUrl: voiceProvider.baseUrl,
       contextWindow: voiceProvider.contextWindow,
     };
+    const known = registry ?? DEFAULT_PROVIDER_REGISTRY;
     const own = limits.baseUrl ?? config.providerRecord?.endpoint;
-    if (voice.provider === provider && voice.model === model && voice.baseUrl !== own) {
+    const others = [
+      ...[model, ...Object.keys(limits.models)].map((id) => ({
+        provider,
+        model: id,
+        baseUrl: own,
+      })),
+      ...(limits.fallbacks ?? []).map((entry) => ({
+        provider: resolveRuntimeProviderName(entry.name, registry),
+        model: entry.model,
+        baseUrl: entry.baseUrl ?? known.find(entry.name)?.endpoint,
+      })),
+    ];
+    if (
+      others.some(
+        (other) =>
+          other.provider === voice.provider &&
+          other.model === voice.model &&
+          other.baseUrl !== voice.baseUrl,
+      )
+    ) {
       throw new Error(
-        "bob models: provider and voice.provider name one model at two addresses, and models.json holds one address for a model. Give both the same base_url.",
+        "bob models: voice.provider names a model that the provider block names too, not at the same address, and models.json holds one address for a model. Give both the same base_url.",
       );
     }
     targets.push({ ...voice, beside: true });
