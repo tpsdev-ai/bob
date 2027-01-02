@@ -86,7 +86,8 @@ unload() {
 }
 
 # The account from step 1 of the RUNBOOK. Then the folders that hold what root starts here, and the ones above
-# them, each before the ones in it: only root may change them. One that is not there yet is made by `install`.
+# them, each before the ones in it: only root may change them. Those below /usr/local that are not there yet
+# are made by `install`.
 ready() {
   uid=$(id -u "$WHO" 2>/dev/null) || stop "there is no account $WHO: do steps 1 and 2 of the RUNBOOK first."
   for path in / /usr /usr/local /usr/local/libexec "$BOB" /usr/local/var /usr/local/var/bob "$STATE" /Library \
@@ -99,7 +100,7 @@ ready() {
   looked=1
 }
 
-# The sums of all files of the folder in which it runs, as voice-host-prepare.sh writes them.
+# The sums of all files but SHA256SUMS in the folder in which it runs, as voice-host-prepare.sh writes them.
 list() { find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 shasum -a 256; }
 # Copies the folder $1 to where only root can change it, and looks at the copy only: whoever owns the folder can
 # change it at any time. Nothing of the copy is started before this function ends.
