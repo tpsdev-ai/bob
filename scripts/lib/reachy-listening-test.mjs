@@ -225,15 +225,21 @@ export function printable(text) {
   return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ");
 }
 
-/** The ears are listening: bob's ears check is empty and the state is `listening`. */
+/** The ears are listening: bob's ears check is empty, the state is `listening`, and
+ *  the device does not report muted. */
 export function earsAreListening(health, expect) {
-  return health.ears?.state === "listening" && checkEarsHealth(health, expect).length === 0;
+  return (
+    health.muted === false &&
+    health.ears?.state === "listening" &&
+    checkEarsHealth(health, expect).length === 0
+  );
 }
 
-/** A health line that the steps outside `listening` accept: the ears check is
- *  empty and the state is `listening` or `playing`. Any other line stops the
- *  step, with bob's code when it knows it. */
+/** A health line that the steps outside `listening` accept: the device is not
+ *  muted, the ears check is empty and the state is `listening` or `playing`. Any
+ *  other line stops the step, with bob's code when it knows it. */
 function earsStopped(health, expect) {
+  if (health.muted) return { result: "failed", reason: "the device reports muted" };
   const ears = health.ears;
   if (checkEarsHealth(health, expect).length === 0) {
     if (ears?.state === "listening" || ears?.state === "playing") return null;
@@ -254,12 +260,13 @@ async function settle() {
 
 /** The state each step shares: the expected handshake, the limits, the output,
  *  and a take that stops waiting when the person asks to skip. */
-function stepContext({ expect, lim, write, stream, skip, health, send, now, showText }) {
+function stepContext({ expect, lim, write, stream, skip, latest, send, now, showText }) {
   return {
     expect,
     lim,
     write,
-    health,
+    /** The last health line that arrived, also when a window was over by then. */
+    latest,
     send,
     now,
     async take(ms) {
@@ -288,20 +295,20 @@ function stepContext({ expect, lim, write, stream, skip, health, send, now, show
       return { item: next.item };
     },
     /** A step, and each prompt inside one, begins with what comes after it: what
-     *  waits is dropped, and the health lines in it decide whether the ears are
-     *  still there. */
+     *  waits is dropped. The last health line that arrived decides whether the ears
+     *  are still there. */
     begin() {
-      for (const item of stream.drain()) {
-        if (item.kind === "health") this.health = item.health;
-      }
-      return this.health === undefined ? null : earsStopped(this.health, this.expect);
+      stream.drain();
+      return earsStopped(latest(), expect);
     },
     fatal(reason) {
       return new FatalRun(reason);
     },
     /** A transcript, or how long it is: the words only on a terminal. */
     transcript(text) {
-      write(`heard: ${showText ? printable(text) : `${text.length} characters, shown only on a terminal`}`);
+      write(
+        `heard: ${showText ? printable(text) : `${text.length} characters, shown only on a terminal`}`,
+      );
     },
     /** What came after the name, or how long it is. */
     after(text) {
@@ -317,7 +324,7 @@ async function stepListening(ctx) {
   ctx.begin();
   ctx.write("Wait while the ears start listening; do not speak.");
   const printed = new Set();
-  let health = ctx.health;
+  let health = ctx.latest();
   const failedOutcome = () => ({
     result: "failed",
     reason: `no acceptable report of listening within ${ctx.lim.listen} ms`,
@@ -332,6 +339,10 @@ async function stepListening(ctx) {
         printed.add(code);
         const hint = CODE_HINTS[code];
         ctx.write(`code ${code}${hint ? `: ${hint}` : ""}`);
+      }
+      if (health.muted && !printed.has("muted")) {
+        printed.add("muted");
+        ctx.write("the device reports muted: press its mute button");
       }
       const failed = checkEarsHealth(health, ctx.expect).map(earsFailureLabel);
       if (earsAreListening(health, ctx.expect)) {
@@ -499,11 +510,7 @@ async function stepMute(ctx) {
   }
   const muted = ctx.now() - started;
   ctx.write("Press it again.");
-  const off = await waitHealth(
-    ctx,
-    ctx.lim.mute,
-    (h) => h.muted === false && earsAreListening(h, ctx.expect),
-  );
+  const off = await waitHealth(ctx, ctx.lim.mute, (h) => earsAreListening(h, ctx.expect));
   if (off.skip) return { result: "skipped" };
   if (off.timeout) {
     return {
@@ -752,7 +759,7 @@ async function handshake({ client, stream, expect, lim, now }) {
       },
     };
   }
-  return { row: { step: "handshake", result: "ok", times: time() }, health: line.health };
+  return { row: { step: "handshake", result: "ok", times: time() } };
 }
 
 /**
@@ -760,7 +767,16 @@ async function handshake({ client, stream, expect, lim, now }) {
  * what the person types (Enter alone asks for a skip), `out` takes one line of
  * terminal output, `limits` replaces any wait. Returns `{ exit, rows }`.
  */
-export async function listeningTest({ socket, expect, only, lines, out, limits, now, showText } = {}) {
+export async function listeningTest({
+  socket,
+  expect,
+  only,
+  lines,
+  out,
+  limits,
+  now,
+  showText,
+} = {}) {
   const clock = now ?? nowMs;
   const names = STEPS.map((step) => step.name);
   const unknown = (only ?? []).find((name) => !names.includes(name));
@@ -773,6 +789,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits, 
   };
   const stream = createStream(clock);
   let healthLines = 0;
+  let latest;
   const client = new UnixSocketReachyClient({ socket });
   client.onLine((raw) => {
     const decoded = decodeLine(raw);
@@ -789,6 +806,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits, 
         stream.fail(`the health line fails bob's mouth check (${bad.join(", ")})`);
         return;
       }
+      latest = decoded.health;
     }
     stream.push(decoded);
   });
@@ -824,7 +842,7 @@ export async function listeningTest({ socket, expect, only, lines, out, limits, 
             write,
             stream,
             skip: arm(),
-            health: opened.health,
+            latest: () => latest,
             send: (command, args) => client.send(command, args),
             now: clock,
             showText: showText === true,

@@ -2,14 +2,7 @@
 // REAL local UNIX socket, with short time limits.
 import { afterAll, describe, expect, it } from "bun:test";
 import { type ChildProcess, spawn } from "node:child_process";
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-} from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -400,6 +393,63 @@ describe("bob#356 — the ears must stay good", () => {
     expect(result.exit).toBe(1);
   });
 
+  it("goes on when the ears began to listen after the handshake", async () => {
+    const quiet = {
+      state: "error",
+      code: "VOICE_CAPTURE_INCONCLUSIVE",
+      sttModelHash: TEST_STT_PIN,
+    };
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command !== "configure") return;
+      s.write(healthLine({ ears: quiet }));
+      setTimeout(() => s.write(healthLine()), 20);
+    });
+    const result = await runListening(stub, { only: ["talk"] });
+    expect(result.rows.map((row) => row.result)).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("fails talk when the ears' error came just after the last window of pause", async () => {
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const answer = answerPhrase(stub, 2);
+    let skew = 0;
+    const result = await runListening(stub, {
+      only: ["pause", "talk"],
+      now: () => performance.now() + skew,
+      onOut: (text) => {
+        answer(text);
+        if (!text.includes("(3/3)")) return;
+        setTimeout(() => {
+          skew = 10_000; // what arrives now is late
+          stub.write(healthLine({ ears: { ...EARS, state: "off" } }));
+        }, 5);
+      },
+    });
+    expect(result.rows[2]).toMatchObject({ step: "pause", result: "ok" });
+    expect(result.rows[3]).toMatchObject({ step: "talk", result: "failed" });
+    expect(result.rows[3].reason).toBe("the ears stopped listening");
+  });
+
+  it("fails listening, and then talk, while the device reports muted", async () => {
+    const muted = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine({ muted: true }));
+    });
+    const first = await runListening(muted, { only: ["talk"] });
+    expect(first.rows.map((row) => row.result)).toEqual(["ok", "failed", "skipped"]);
+    expect(first.out).toContain("the device reports muted: press its mute button");
+    const stub = await startStub((cmd, s) => {
+      if (cmd.command === "configure") s.write(healthLine());
+    });
+    const second = await runListening(stub, {
+      only: ["talk"],
+      onOut: (text) => {
+        if (text.startsWith("Talk for")) stub.write(healthLine({ muted: true }));
+      },
+    });
+    expect(second.rows[2]).toMatchObject({ result: "failed", reason: "the device reports muted" });
+  });
+
   it("names bob's code when it knows it", async () => {
     const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
@@ -631,8 +681,7 @@ function answerSay(
 
 describe("bob#356 — the playback and long-line steps", () => {
   it("passes both when the device answers started and ended", async () => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       answerSay(stub)(cmd);
     });
@@ -658,8 +707,7 @@ describe("bob#356 — the playback and long-line steps", () => {
   });
 
   it("fails when the playback starts and does not end", async () => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       stub.write(playback((cmd.args as Record<string, unknown>).playbackId as string, "started"));
@@ -673,8 +721,7 @@ describe("bob#356 — the playback and long-line steps", () => {
   });
 
   it("fails playback when a transcript arrives during the sound", async () => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       answerSay(stub, { between: () => stub.write(transcript("something else")) })(cmd);
     });
@@ -698,8 +745,7 @@ describe("bob#356 — the playback and long-line steps", () => {
     ["playback", "something else"],
     ["long-line", "This line is long on purpose."],
   ])("fails %s when a transcript comes after the end: %s", async (step, text) => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       answerSay(stub, { afterEnd: 60, text })(cmd);
     });
@@ -807,8 +853,7 @@ describe("bob#356 — the command", () => {
 describe("bob#356 — the whole run", () => {
   /** A stand-in that answers every step. */
   async function fullStub() {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       answerSay(stub)(cmd);
     });
@@ -1044,8 +1089,7 @@ describe("bob#356 — bob's limits for a playback", () => {
     ["ended", 1, "failed"],
   ] as const)("%s at the limit plus %d ms", async (phase, after, expected) => {
     const clock = { t: START };
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -1104,12 +1148,12 @@ describe("bob#356 — the words of a transcript only on a terminal", () => {
   const SENTINEL = "the-words-of-the-person";
 
   it("shows the words in the library only when it is asked to", async () => {
-    const stub = await talkingStub(`Hey jarvis, ${SENTINEL}`);
     const hidden: string[] = [];
     const shown: string[] = [];
-    const run = (out: string[], extra: Record<string, unknown>) =>
+    // A stand-in for each run: the lines still to come are for its own connection.
+    const run = async (out: string[], extra: Record<string, unknown>) =>
       listeningTest({
-        socket: stub.path,
+        socket: (await talkingStub(`Hey jarvis, ${SENTINEL}`)).path,
         expect: TEST_EXPECT,
         only: ["phrase"],
         lines: noLines(),
@@ -1325,13 +1369,17 @@ describe("bob#356 — the command as a process", () => {
     [["--only", ""], "names no step"],
     [["--socket", "again.sock"], "is given twice"],
     [["--socket"], "needs a value"],
-  ])("refuses %j with exit 2", async (args, words) => {
-    const stub = await startStub(() => {});
-    const result = await drive(stub, args);
-    expect(result.code).toBe(2);
-    expect(result.text).toContain(words);
-    expect(stub.connections()).toBe(0);
-  }, 20_000);
+  ])(
+    "refuses %j with exit 2",
+    async (args, words) => {
+      const stub = await startStub(() => {});
+      const result = await drive(stub, args);
+      expect(result.code).toBe(2);
+      expect(result.text).toContain(words);
+      expect(stub.connections()).toBe(0);
+    },
+    20_000,
+  );
 
   it("says interrupted on Ctrl-C", async () => {
     const stub = await startStub((cmd, s) => {
@@ -1450,17 +1498,14 @@ describe("bob#356 — what the steps already decide", () => {
       },
     });
     expect(result.rows[2]).toMatchObject({ step: "cable", result: "failed" });
-    expect(result.rows[2].reason).toBe(
-      "no listening line within 80 ms after the cable went back",
-    );
+    expect(result.rows[2].reason).toBe("no listening line within 80 ms after the cable went back");
     expect(result.exit).toBe(1);
   });
 });
 
 describe("bob#356 — the playback reports", () => {
   it("sends both texts, and takes only its own id", async () => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -1489,8 +1534,7 @@ describe("bob#356 — the playback reports", () => {
     ["failed", "the playback failed before it started"],
     ["cancelled", "the playback cancelled before it started"],
   ])("fails when the playback reports %s first", async (phase, reason) => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -1506,8 +1550,7 @@ describe("bob#356 — the playback reports", () => {
     ["failed", "the playback failed"],
     ["cancelled", "the playback cancelled"],
   ])("fails when the playback reports %s after started", async (phase, reason) => {
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -1526,8 +1569,7 @@ describe("bob#356 — the playback reports", () => {
   ])("uses the calculated limit for ended, %d ms past it", async (after, expected) => {
     const clock = { t: 1_000 };
     let printedLimit = 0;
-    let stub: Stub;
-    stub = await startStub((cmd, s) => {
+    const stub = await startStub((cmd, s) => {
       if (cmd.command === "configure") s.write(healthLine());
       if (cmd.command !== "say") return;
       const id = (cmd.args as Record<string, unknown>).playbackId as string;
@@ -1545,10 +1587,8 @@ describe("bob#356 — the playback reports", () => {
         if (!printed) return;
         const limit = Number(printed[1]);
         printedLimit = limit;
-        const id = (stub.commands.find((cmd) => cmd.command === "say")?.args as Record<
-          string,
-          unknown
-        >).playbackId as string;
+        const say = must(stub.commands.find((cmd) => cmd.command === "say"));
+        const id = (say.args as Record<string, unknown>).playbackId as string;
         clock.t = 1_000 + limit + after;
         stub.write(playback(id, "ended"));
       },
