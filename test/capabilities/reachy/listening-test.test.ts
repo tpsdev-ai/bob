@@ -274,7 +274,7 @@ describe("what each line shows", () => {
     );
     expect(output).toContain("heard: (11 UTF-16 units, shown only on a terminal), no name in it");
     expect(output).toContain(
-      "heard: (10 UTF-16 units, shown only on a terminal), after the name: nothing",
+      "heard: (10 UTF-16 units, shown only on a terminal), after the name: no letter or number",
     );
     expect(output).toContain("another playback: started");
     expect(output).toContain("ears: listening, muted");
@@ -283,6 +283,25 @@ describe("what each line shows", () => {
       .split("\n")
       .filter((line) => /^\d+\.\d+s ears: listening$/.test(line));
     expect(listeningLines).toHaveLength(1);
+  }, 20_000);
+
+  it("prints no ears state bob does not know, never a mute or a stack trace", async () => {
+    for (const state of ["listening, muted", { toString: null }]) {
+      const side = await standIn((command, sock) => {
+        if (command.command === "configure") {
+          send(sock, [
+            health(command.args.generation as number, {
+              ears: { state, code: null, sttModelHash: SHA_B },
+            }),
+          ]);
+        }
+      });
+      const run = launch([...baseArgs(side.socket), "--only", "phrase"], "\n");
+      expect(await run.done).toBe(0);
+      expect(run.output()).toContain("ears: unknown state");
+      expect(run.output()).not.toContain("ears: listening, muted");
+      expect(run.output()).not.toContain("toString");
+    }
   }, 20_000);
 
   it("shows a transcript's words only on a terminal", async () => {
@@ -379,7 +398,7 @@ describe("exercises", () => {
     expect(run.output()).toContain(
       "pause: 1 transcripts, 0 with a letter or number after the name, 0 changes of the ears",
     );
-    expect(run.output()).toContain("all exercises were run; compare with the table in the RUNBOOK");
+    expect(run.output()).toContain("the exercises were run; compare with the table in the RUNBOOK");
   }, 20_000);
 
   it("sends one say for playback and one for long-line, with the real handler's fields", async () => {
@@ -396,7 +415,7 @@ describe("exercises", () => {
     await until(() => run.output().includes("playback started"), "playback started");
     run.send("\n");
     await until(
-      () => run.output().includes("long-line: the sidecar speaks"),
+      () => run.output().includes("long-line: the command asks the sidecar to speak"),
       "the long-line prompt",
     );
     run.send("\n");
@@ -467,6 +486,55 @@ describe("the real Python Session", () => {
     expect(run.output().match(/^\d+\.\d+s playback started$/gm)).toHaveLength(2);
     expect(log).not.toContain("say.refused");
   }, 30_000);
+
+  it("reports a capture-off sidecar in the words this test needs", async () => {
+    const base = scratch();
+    const [tts, work, socket] = ["tts", "work", "s.sock"].map((name) => join(base, name)) as [
+      string,
+      string,
+      string,
+    ];
+    const { sha } = installVoiceFakes(tts);
+    mkdirSync(work);
+    chmodSync(work, 0o700);
+    const boot = [
+      "import importlib.util, sys",
+      'spec = importlib.util.spec_from_file_location("reachy_sidecar", sys.argv[1])',
+      "sidecar = importlib.util.module_from_spec(spec)",
+      "spec.loader.exec_module(sidecar)",
+      "raise SystemExit(sidecar.main(sys.argv[2:]))",
+    ].join("\n");
+    const args = [
+      "--socket",
+      socket,
+      "--work-dir",
+      work,
+      "--piper",
+      join(tts, "piper"),
+      "--piper-model",
+      join(tts, "model.onnx"),
+      "--piper-model-sha256",
+      sha,
+      "--device-mute",
+      "absent",
+    ];
+    const proc = spawn("python3", ["-I", "-c", boot, SIDECAR, ...args], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    children.push(proc);
+    let log = "";
+    proc.stderr?.on("data", (d: Buffer) => {
+      log += d.toString("utf8");
+    });
+    await until(() => log.includes("listening"), "the sidecar", 15_000);
+
+    const run = launch([...baseArgs(socket), "--only", "phrase"], "\n");
+    expect(await run.done).toBe(0);
+    expect(run.output()).toContain(
+      "ears: off, not as this test needs it: capture (the sidecar reports it off), " +
+        "mode (off without a code with capture on), ears.sttModelHash (null with capture on)",
+    );
+  }, 30_000);
 });
 
 describe("what ends the run early", () => {
@@ -479,11 +547,11 @@ describe("what ends the run early", () => {
         send(sock, [play(command.args.playbackId as string, "started")]);
     });
     const run = launch([...baseArgs(side.socket), "--only", "playback,long-line"]);
-    await until(() => run.output().includes("playback: the sidecar speaks"), "the playback prompt");
+    await until(() => run.output().includes("playback: the command asks the sidecar to speak"), "the playback prompt");
     send(conn, [{ type: "playback", playbackId: "not-an-id", phase: "started" }]);
     expect(await run.done).toBe(1);
     expect(run.output()).toContain("the decoder refused a line");
-    expect(run.output()).not.toContain("long-line: the sidecar speaks");
+    expect(run.output()).not.toContain("long-line: the command asks the sidecar to speak");
     expect(side.received.filter((c) => c.command === "say")).toHaveLength(1);
   }, 20_000);
 
@@ -525,14 +593,27 @@ describe("what ends the run early", () => {
     expect(run.output()).not.toContain("phrase: 0 transcripts");
   }, 20_000);
 
-  it("ends at the end of stdin", async () => {
+  it("ends at the end of stdin after text without Enter", async () => {
     const side = await standIn((command, sock) => {
       if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
     });
-    const run = launch([...baseArgs(side.socket), "--only", "phrase"], "");
+    const run = launch([...baseArgs(side.socket), "--only", "phrase,playback"], "abc");
     expect(await run.done).toBe(1);
     expect(run.output()).toContain("the end of stdin");
     expect(run.output()).not.toContain("phrase: 0 transcripts");
+    expect(run.output()).not.toContain("playback: the command asks");
+    expect(side.received.filter((c) => c.command === "say")).toHaveLength(0);
+  }, 20_000);
+
+  it("sends no say when stdin was closed before the run", async () => {
+    const side = await standIn((command, sock) => {
+      if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
+    });
+    const run = launch([...baseArgs(side.socket), "--only", "playback"], "");
+    expect(await run.done).toBe(1);
+    expect(run.output()).toContain("the end of stdin");
+    expect(run.output()).not.toContain("playback: the command asks");
+    expect(side.received.filter((c) => c.command === "say")).toHaveLength(0);
   }, 20_000);
 
   it("ends when a say's write fails, with no further prompt or say", async () => {
@@ -577,7 +658,7 @@ describe("what ends the run early", () => {
     expect(code).toBe(1);
     expect(says).toBe(1);
     expect(out).toContain("the say could not be written");
-    expect(out.join("\n")).not.toContain("long-line: the sidecar speaks");
+    expect(out.join("\n")).not.toContain("long-line: the command asks the sidecar to speak");
   }, 20_000);
 });
 
