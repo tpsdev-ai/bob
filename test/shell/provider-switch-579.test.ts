@@ -10,14 +10,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EMPTY_RESPONSE_EXHAUSTED } from "../../src/shell/empty-response-marker.js";
 import { applyModelScaffold } from "../../src/shell/models.js";
-import { type PersistentHandle, startPersistent } from "../../src/shell/persistent.js";
+import {
+  defaultPersistentFactory,
+  type PersistentHandle,
+  startPersistent,
+} from "../../src/shell/persistent.js";
 import {
   markProviderRefusal,
   ProviderRefusedError,
   providerRefusalReply,
 } from "../../src/shell/provider-refusal.js";
 import { loadProviderRegistry, type ProviderRegistry } from "../../src/shell/provider-registry.js";
-import type { RunSession } from "../../src/shell/run.js";
+import type { RunSession, RunSessionConfig } from "../../src/shell/run.js";
 import { auditTrail, formatReport } from "../../src/shell/trail/audit.js";
 import { createBoundAdmission as createTurnAdmission } from "./bound-admission.js";
 
@@ -190,6 +194,7 @@ tools:
 async function start(
   primary: { current: () => Mode },
   second: { current: () => Mode },
+  change?: object,
 ): Promise<{ handle: PersistentHandle; primarySeen: Seen[]; secondSeen: Seen[]; logs: string[] }> {
   const primarySeen: Seen[] = [];
   const secondSeen: Seen[] = [];
@@ -205,6 +210,12 @@ async function start(
     registry,
     log: (m) => logs.push(m),
     providerNow: () => new Date(nowMs),
+    ...(change !== undefined
+      ? {
+          sessionFactory: async (config: RunSessionConfig) =>
+            Object.assign(await defaultPersistentFactory(registry)(config), change),
+        }
+      : {}),
   });
   handles.push(handle);
   return { handle, primarySeen, secondSeen, logs };
@@ -560,24 +571,39 @@ describe("a refused turn runs on the next listed provider (#579 slice 4)", () =>
     }
   }, 30_000);
 
-  it("work that already started stops the switch, and the reply names the tool", async () => {
-    const primary = { current: (): Mode => "toolThenLimit" };
-    const second = { current: (): Mode => "ok" };
-    const { handle, secondSeen, logs } = await start(primary, second);
-    try {
-      const err = await handle
-        .admitTurn(CHANNEL, "do the thing")
-        .catch((reason: unknown) => reason);
-      expect(err).toBeInstanceOf(ProviderRefusedError);
-      const refused = err as ProviderRefusedError;
-      expect(refused.toolsStarted).toEqual(["read"]);
-      expect(providerRefusalReply(refused)).toContain("Before that I had already started: read.");
-      expect(secondSeen).toHaveLength(0);
-      expect(logs.some((m) => m.includes("read already started"))).toBe(true);
-    } finally {
-      await handle.shutdown();
-    }
-  }, 30_000);
+  const PRIVATE = { provenance: { reasons: ["google-read"] } };
+  it.each([
+    ["names the tool", undefined, "read"],
+    ["names the tool of a private session", PRIVATE, "read"],
+    [
+      "does not hold a name that is no tool of a private session",
+      { ...PRIVATE, getActiveToolNames: () => ["bash"] },
+      "(a name that is no tool of this private session)",
+    ],
+  ])(
+    "work that already started stops the switch, and the reply %s",
+    async (_what, change, name) => {
+      const primary = { current: (): Mode => "toolThenLimit" };
+      const second = { current: (): Mode => "ok" };
+      const { handle, secondSeen, logs } = await start(primary, second, change);
+      try {
+        const err = await handle
+          .admitTurn(CHANNEL, "do the thing")
+          .catch((reason: unknown) => reason);
+        expect(err).toBeInstanceOf(ProviderRefusedError);
+        const refused = err as ProviderRefusedError;
+        expect(refused.toolsStarted).toEqual([name]);
+        expect(providerRefusalReply(refused)).toContain(
+          `Before that I had already started: ${name}.`,
+        );
+        expect(secondSeen).toHaveLength(0);
+        expect(logs.some((m) => m.includes(`: ${name} already started`))).toBe(true);
+      } finally {
+        await handle.shutdown();
+      }
+    },
+    30_000,
+  );
 
   it("before the next try the primary is not asked; after it, one probe, and a silent server is outrun by the second provider", async () => {
     const primary = { current: (): Mode => "limit" };
@@ -1149,7 +1175,7 @@ describe("a voice turn (#579 slice 4)", () => {
     expect(voice.unsubscribes).toBe(1);
   }, 20_000);
 
-  it("asks no provider service and reports its answer as provider 0", async () => {
+  it("asks no provider service, and its answer is not reported as a listed provider's", async () => {
     const voice = scriptedVoice({ answer: "done" });
     const calls = { choose: 0, answered: [] as number[], refused: [] as number[], sessions: 0 };
     const fallback = residentStub();
@@ -1180,10 +1206,10 @@ describe("a voice turn (#579 slice 4)", () => {
       admission.close();
       await admission.drain();
     }
-    expect(calls).toEqual({ choose: 0, answered: [0], refused: [], sessions: 0 });
+    expect(calls).toEqual({ choose: 0, answered: [], refused: [], sessions: 0 });
   }, 20_000);
 
-  it("reports a refusal as provider 0, keeps its tool names off the reply, and starts nothing else", async () => {
+  it("does not report a refusal as a listed provider's, keeps its tool names off the reply, and starts nothing else", async () => {
     const voice = scriptedVoice({ toolStarts: 1, refusal: "limit" });
     const calls = { choose: 0, answered: 0, refused: [] as number[], sessions: 0 };
     const fallback = residentStub();
@@ -1221,7 +1247,7 @@ describe("a voice turn (#579 slice 4)", () => {
       admission.close();
       await admission.drain();
     }
-    expect(calls).toEqual({ choose: 0, answered: 0, refused: [0], sessions: 0 });
+    expect(calls).toEqual({ choose: 0, answered: 0, refused: [], sessions: 0 });
     expect(fallback.prompts).toBe(0);
   }, 20_000);
 });

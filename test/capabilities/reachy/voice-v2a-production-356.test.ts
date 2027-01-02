@@ -10,9 +10,9 @@
 // too, so the extension pi loads and the runtime share bob's modules as in
 // production (the speech bridge is registered in one and read in the other).
 //
-// Not production: the model (the provider's fetch is stubbed at its endpoint and
-// answers from a script, so the test reads the exact request body a model would
-// receive); the sidecar (driven-sidecar.py: the test supplies the transcript it
+// Not production: the models (fetch is stubbed at the endpoints of the agent's provider and
+// of `voice.provider`, and answers from a script, so the test reads the exact request body a
+// model would receive); the sidecar (driven-sidecar.py: the test supplies the transcript it
 // sends); Flair (flair-double.ts, which verifies signatures and serves the
 // bootstrap context to the signing agent, refusing a request that names
 // another agent as Flair does); and prMemory, which the persistent runtime
@@ -30,7 +30,7 @@
 //
 // Then the same words come as a voice turn through the runtime's own admission.
 // Its model requests must not carry the markers, must offer `reachy_say` alone and
-// use the custody-held key; no session file may appear for it; and the runtime's
+// go to `voice.provider`, without the agent's key; no session file may appear for it; and the runtime's
 // BOB_PERSISTENT must survive the voice session's build. The reachy capability
 // admitted no utterance for this turn, so it must refuse the say.
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
@@ -50,9 +50,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // The BUILT runtime (see the header): `bun run build` runs before this lane.
 import { initAgent } from "../../../dist/shell/init.js";
+import { applyModelScaffold } from "../../../dist/shell/models.js";
 import { defaultPersistentFactory, startPersistent } from "../../../dist/shell/persistent.js";
 import { loadProviderRegistry } from "../../../dist/shell/provider-registry.js";
 import type { RunSession, RunSessionConfig } from "../../../src/shell/run.js";
+import { addVoiceProvider, voiceTagged } from "../../shell/bound-admission.js";
 import { type FlairDouble, startFlairDouble } from "./flair-double.js";
 import { must, TEST_SIDECAR_VERSION } from "./handshake.js";
 
@@ -63,6 +65,7 @@ const BUILT = join(REPO, "dist", "capabilities", "reachy", "index.js");
 const AGENT = "voiceprod";
 const MODEL = "fixture/model";
 const ENDPOINT = "https://keyed-fixture.example/v1";
+const VOICE_ENDPOINT = "http://127.0.0.1:9/v1";
 const VARIABLE = "BOB_PROVIDER_KEYED_FIXTURE_KEY";
 const SENTINEL = "sk-fixture-VOICE-356-SENTINEL-NOT-A-SECRET";
 const REGISTRY_YAML = `version: 1
@@ -115,8 +118,9 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-// ── the scripted model, at the keyed provider's endpoint ────────────────────
+// ── the scripted model, at the endpoint of each provider ────────────────────
 interface ModelRequest {
+  url: string;
   body: { messages: Array<{ role: string; content?: unknown }>; tools?: unknown[] };
   text: string;
   auth: string | null;
@@ -163,14 +167,16 @@ function answer(request: ModelRequest): string {
   return sseText(RESIDENT_REPLY);
 }
 
-/** Stub the model endpoint; other URLs (the Flair double) go through. */
+/** Stub the two model endpoints; other URLs (the Flair double) go through. */
 function installModel(requests: ModelRequest[]): void {
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-    if (url !== `${ENDPOINT}/chat/completions`) return realFetch(input, init);
+    const models = [ENDPOINT, VOICE_ENDPOINT].map((endpoint) => `${endpoint}/chat/completions`);
+    if (!models.includes(url)) return realFetch(input, init);
     const text =
       typeof init?.body === "string" ? init.body : await new Response(init?.body ?? null).text();
     const request: ModelRequest = {
+      url,
       body: JSON.parse(text),
       text,
       auth: new Headers(init?.headers ?? {}).get("authorization"),
@@ -249,6 +255,11 @@ function agentOnDisk(registry: unknown, flairUrl: string, keyFile: string, socke
       "",
       "voice:",
       "  wakeName: jarvis",
+      "  provider:",
+      "    name: ollama",
+      "    model: voice-model",
+      "    context_window: 65536",
+      `    base_url: ${VOICE_ENDPOINT}`,
       "",
       "reachy:",
       `  socket: ${socket}`,
@@ -258,6 +269,7 @@ function agentOnDisk(registry: unknown, flairUrl: string, keyFile: string, socke
       "",
     ].join("\n"),
   );
+  applyModelScaffold(AGENT, agentsRoot, registry);
   return { agentsRoot, agentDir };
 }
 
@@ -294,11 +306,11 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
     chmodSync(keyFile, 0o600);
     const socket = join(root, "v.sock");
     const room = startSidecar(socket);
+    process.env[VARIABLE] = SENTINEL;
     const { agentsRoot, agentDir } = agentOnDisk(registry, flair.url, keyFile, socket);
 
     const requests: ModelRequest[] = [];
     installModel(requests);
-    process.env[VARIABLE] = SENTINEL;
 
     // The runtime's own factory, observed. Before the WARM session is built it
     // seeds prMemory on the runtime's config, as a launcher's PR recall would,
@@ -399,7 +411,8 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
         expect(request.text).not.toContain(PR_MEMORY);
         expect(request.text).not.toContain(RESIDENT_PROMPT);
         expect(request.text).not.toContain(RESIDENT_REPLY);
-        expect(request.auth).toBe(`Bearer ${SENTINEL}`); // custody, not a re-read
+        expect(request.url).toBe(`${VOICE_ENDPOINT}/chat/completions`);
+        expect(request.auth).not.toContain(SENTINEL);
         const tools = (request.body.tools ?? []) as Array<{ function?: { name?: string } }>;
         expect(tools.map((t) => t.function?.name)).toEqual(["reachy_say"]);
       }
@@ -420,7 +433,10 @@ describe("bob#356 V2a — a voice turn on the production path (startPersistent, 
       expect(process.env.BOB_PERSISTENT).toBe("1");
       // The same channel can still run a turn.
       await handle.admitTurn(channel, "after the voice turn");
-      expect(requests.some((r) => r.text.includes("after the voice turn"))).toBe(true);
+      const after = requests.filter((r) => r.text.includes("after the voice turn"));
+      expect(after.map((r) => [r.url, r.auth])).toEqual([
+        [`${ENDPOINT}/chat/completions`, `Bearer ${SENTINEL}`], // custody, not a re-read
+      ]);
 
       // What the runtime asked its factory for, and what pi loaded for it.
       const warmBuild = must(
@@ -500,6 +516,7 @@ describe("bob#356 V2a — a voice session needs the agent's tool policy and a sp
         "",
       ].join("\n"),
     );
+    addVoiceProvider(join(root, "agents"), name);
     const { registerVoiceSpeech } = await import("../../../dist/shell/turn-admission.js");
     const configs: RunSessionConfig[] = [];
     const handle = await startPersistent({
@@ -513,7 +530,7 @@ describe("bob#356 V2a — a voice session needs the agent's tool policy and a sp
         if (grant && config.persistent === true) config.tools = [...config.tools, "reachy_say"];
         if (bridge && config.turnAdmission)
           registerVoiceSpeech(config.turnAdmission, async () => ({}));
-        return { subscribe: () => () => {}, dispose() {}, async prompt() {} };
+        return voiceTagged({ subscribe: () => () => {}, dispose() {}, async prompt() {} });
       },
     });
     const voiceTurn = () =>

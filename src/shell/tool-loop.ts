@@ -92,6 +92,18 @@ export class ToolLoopError extends Error {
   }
 }
 
+// The name of a called tool for a log line, an error or a notice. bob#356: the model writes
+// that name, so it can repeat what is private. In a private session only the name of one of
+// the session's active tools is shown.
+export function shownToolName(
+  toolName: string,
+  session: { provenance?: { reasons: readonly unknown[] }; getActiveToolNames?(): string[] },
+): string {
+  const isPrivate = (session.provenance?.reasons.length ?? 0) > 0;
+  if (!isPrivate || session.getActiveToolNames?.().includes(toolName)) return toolName;
+  return "(a name that is no tool of this private session)";
+}
+
 function summarizeArgs(args: unknown): string {
   if (args === undefined) return "(no arguments)";
   try {
@@ -104,12 +116,15 @@ function summarizeArgs(args: unknown): string {
 }
 
 // The line the runtime logs when it breaks a repeated call. Names the call and
-// points at a different mechanism.
+// points at a different mechanism. bob#356: the arguments of a private session's
+// call can repeat what is private, so they are left out.
 export function loopBreakMessage(
   name: string,
   toolName: string,
   args: unknown,
   count: number,
+  isPrivate: boolean,
 ): string {
-  return `bob run ${name}: LOOP BREAKER — the same tool call repeated ${count} times in a row: ${toolName} ${summarizeArgs(args)}; failing the turn and asking the session to stop. Use a different mechanism (for example replace_lines for a line-based edit), or stop and report BLOCKED.\n`;
+  const shown = isPrivate ? "(arguments not shown: private session)" : summarizeArgs(args);
+  return `bob run ${name}: LOOP BREAKER — the same tool call repeated ${count} times in a row: ${toolName} ${shown}; failing the turn and asking the session to stop. Use a different mechanism (for example replace_lines for a line-based edit), or stop and report BLOCKED.\n`;
 }

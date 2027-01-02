@@ -26,6 +26,7 @@ import {
   boundedOutputCap,
   boundPayloadCap,
   type ProviderTurnBudget,
+  plainBody,
 } from "./provider-turn-budget.js";
 
 type PayloadHook = (payload: unknown, model: unknown) => unknown;
@@ -40,6 +41,8 @@ export function installBaseUrlTransport(
   budget?: ProviderTurnBudget,
   /** What the endpoint asks for; the row's server asks for nothing. */
   key = BASE_URL_PLACEHOLDER,
+  /** Runs right before every fetch, a retry's too, with the request's model. It throws to refuse. */
+  beforeFetch: (model: unknown) => void = () => {},
 ): void {
   const originalAuth = runtime.getAuth.bind(runtime);
   runtime.getAuth = (async (selected, options) => {
@@ -64,11 +67,12 @@ export function installBaseUrlTransport(
   // INSIDE it, so a request the guard refuses before sending leaves no
   // `noResponse` behind.
   const guardedFetchFor =
-    (fetchImpl: typeof globalThis.fetch): typeof globalThis.fetch =>
+    (fetchImpl: typeof globalThis.fetch, model: unknown): typeof globalThis.fetch =>
     async (url, init) => {
       if ((typeof url !== "string" && !(url instanceof URL)) || String(url) !== endpoint) {
         throw new Error("bob: refusing a provider.base_url request outside the scaffold endpoint");
       }
+      beforeFetch(model);
       const response = await fetchImpl(url, {
         ...init,
         headers: {
@@ -83,7 +87,6 @@ export function installBaseUrlTransport(
       }
       return response;
     };
-  const guardedFetch = guardedFetchFor(baseFetch);
   const send = (
     delegate: typeof openaiStreamSimple,
     model: Parameters<ModelRuntime["streamSimple"]>[0],
@@ -93,6 +96,8 @@ export function installBaseUrlTransport(
     if (model.baseUrl !== baseUrl || model.api !== "openai-completions") {
       throw new Error("bob: run bob models <agent> to apply provider.base_url");
     }
+    // The caller keeps the model object and can change it while the request is prepared.
+    const asked = model.id;
     // pi's API implementations take a TranscriptContext; pi's own runtime
     // verbs build it from the caller's Context with normalizeContext.
     const transcript = normalizeContext(context);
@@ -110,8 +115,10 @@ export function installBaseUrlTransport(
     const sink = (supplied as Record<PropertyKey, unknown>)[PROVIDER_EVIDENCE] as
       | ProviderEvidenceSink
       | undefined;
-    const baseGuardedFetch =
-      sink === undefined ? guardedFetch : guardedFetchFor(evidenceFetch(baseFetch, sink));
+    const baseGuardedFetch = guardedFetchFor(
+      sink === undefined ? baseFetch : evidenceFetch(baseFetch, sink),
+      model,
+    );
     const callerSignal = supplied.signal as AbortSignal | undefined;
     const stream = createAssistantMessageEventStream();
     let finished = false;
@@ -207,14 +214,21 @@ export function installBaseUrlTransport(
       ...(budget !== undefined && maxTokens !== undefined
         ? {
             maxTokens,
-            onPayload: async (payload: unknown, payloadModel: unknown) => {
-              const returned = await callerPayload?.(payload, payloadModel);
-              return boundPayloadCap(returned === undefined ? payload : returned, maxTokens);
-            },
             reasoning: budget.reasoning,
             reasoningEffort: budget.reasoning === "off" ? undefined : budget.reasoning,
           }
         : {}),
+      onPayload: async (payload: unknown, payloadModel: unknown) => {
+        const returned = await callerPayload?.(payload, payloadModel);
+        const body = returned === undefined ? payload : returned;
+        const sent = maxTokens === undefined ? plainBody(body) : boundPayloadCap(body, maxTokens);
+        // bob#356: `samplingParams` in models.json or a payload hook can put another model into
+        // the request.
+        if (sent.model !== asked) {
+          throw new Error("bob: refusing a request for another model than the session's");
+        }
+        return sent;
+      },
       apiKey: BASE_URL_PLACEHOLDER,
       headers: undefined,
       env: {},

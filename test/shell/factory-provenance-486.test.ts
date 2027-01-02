@@ -32,6 +32,7 @@ import {
   PRIVATE_MODEL_UNAVAILABLE,
   ProvenanceTag,
 } from "../../src/shell/provenance-guard.js";
+import type { RunSession } from "../../src/shell/run.js";
 import { resolveRunConfig } from "../../src/shell/run.js";
 import { type BobFactoryInput, createBobRuntimeFactory } from "../../src/shell/session.js";
 import { auditTrail } from "../../src/shell/trail/audit.js";
@@ -128,6 +129,7 @@ async function buildKept(
   return {
     guardVerbs,
     runtime: result.services.modelRuntime,
+    provenance: (result.session as unknown as RunSession).provenance,
     dispose: () => (result.session as unknown as { dispose(): void }).dispose(),
   };
 }
@@ -195,6 +197,17 @@ describe("F1 — the guard-install predicate and a supplied provenance tag", () 
     b.dispose();
     expect(outcome).toContain(PRIVATE_MODEL_UNAVAILABLE);
     expect(calls.n).toBe(0);
+  });
+
+  it("bob#356: the session carries the supplied tag itself, so a later promotion shows on it", async () => {
+    agent("anthropic");
+    const { runtime } = await stubRuntime("anthropic", "claude-sonnet-4-6");
+    const tag = new ProvenanceTag();
+    const b = await buildKept({ provenance: tag, modelRuntime: runtime });
+    expect([b.provenance === tag, b.provenance?.reasons]).toEqual([true, []]);
+    tag.write("private", "voice-transcript");
+    expect(b.provenance?.reasons).toEqual(["voice-transcript"]);
+    b.dispose();
   });
 
   it("F1b: a supplied untagged tag, no set point: after promotion the next request is refused with zero transport", async () => {
