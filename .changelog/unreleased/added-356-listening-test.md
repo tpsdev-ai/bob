@@ -3,9 +3,9 @@
   person through eight steps: the ears listen; the name is heard with the
   question, also after a pause; a minute of talk without the name gives no
   transcript that holds it; a short and a long playback give none at all; the
-  mute button and the cable are reported. It counts what comes after the name;
-  it does not know whether it was the question, or how long the pause was: the
-  person does that. The listening step always runs, also with `--only`. The
+  mute button and the cable are reported. The question steps count the words after the
+  name; the command does not know whether they were the question, or how long
+  the pause was: the person does that. The listening step always runs, also with `--only`. The
   transcripts are shown only on a terminal, and the command makes no file with
   them. Enter alone skips a step, and the exit status is 0 only when every step
   that was asked for is ok. The sidecar as it is shipped today fails `listening`;
