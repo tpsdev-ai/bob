@@ -787,8 +787,8 @@ export function wireReachyCapability(opts: WireOptions): WiredReachy {
             // Mute first, so a queued mute or a queued disconnect with no
             // reconnect is a drop; then the pending TTL; a link that came back
             // ready and unmuted in a NEW epoch is refused as stale, and so is
-            // a turn at whose start the ears are off or in error (they report
-            // `playing` while bob speaks, which is no reason).
+            // a turn at whose start the ears are off or in error. Ears that
+            // report `playing` let it start.
             if (effectiveMuted()) startRefusal = "VOICE_MUTED";
             else startRefusal = reservation.start() ?? undefined;
             if (
