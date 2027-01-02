@@ -62,7 +62,8 @@ function python(): string {
 // $RV_TEST_SYS_PATH, when set, first on sys.path and importing the modules
 // $RV_TEST_PREIMPORT names. With $RV_TEST_SYNTH_TIMEOUT it loads the sidecar as
 // a module, sets its synthesis deadline (seconds) and calls its main. With
-// $RV_TEST_SAY_LOG_FAILS, and capture on, stderr refuses each log line about a say.
+// $RV_TEST_SAY_LOG_FAILS, and capture on, stderr fails at each log line about a say: when
+// it is written ("write"), when it is flushed ("flush"), or as a closed stream does ("closed").
 const GUARD = `
 import importlib.util, os, runpy, sys, tempfile
 def refuse(*args, **kwargs):
@@ -85,11 +86,18 @@ if os.environ.get("RV_TEST_SYNTH_TIMEOUT") or os.environ.get("RV_TEST_CAPTURE"):
         sidecar.Session.capture = True
     if os.environ.get("RV_TEST_SAY_LOG_FAILS"):
         class Refusing:
+            how, held = os.environ["RV_TEST_SAY_LOG_FAILS"], False
             def write(self, text):
-                if text.startswith("reachy-voice: say."):
-                    raise OSError("refused")
-                sys.__stderr__.write(text)
+                if not text.startswith("reachy-voice: say."):
+                    sys.__stderr__.write(text)
+                elif self.how == "flush":
+                    self.held = True
+                else:
+                    raise (ValueError if self.how == "closed" else OSError)("refused")
             def flush(self):
+                if self.held:
+                    self.held = False
+                    raise OSError("refused")
                 sys.__stderr__.flush()
         sys.stderr = Refusing()
     if os.environ.get("RV_TEST_SYNTH_TIMEOUT"):
@@ -785,15 +793,17 @@ describe("bob#356 V2b 1b — a capture-on sidecar reports the playback of a say 
     30_000,
   );
 
-  it.each([
-    ["spoken", "hello", null, ["started", "ended"]],
-    ["failed at the write", "hello", "write-fails", ["started", "failed"]],
-    ["refused", "\ud800", null, ["failed"]],
-  ])(
-    "a say that is %s sends its lines also when its log line cannot be written, and the next one plays",
-    async (_name, text, fails, phases) => {
+  it.each(
+    ["write", "flush", "closed"].flatMap((how) => [
+      { say: "spoken", how, text: "hello", fails: null, phases: ["started", "ended"] },
+      { say: "failed", how, text: "hello", fails: "write-fails", phases: ["started", "failed"] },
+      { say: "refused", how, text: "\ud800", fails: null, phases: ["failed"] },
+    ]),
+  )(
+    "a say that is $say sends its lines also when stderr fails at its log line ($how), and the next one plays",
+    async ({ how, text, fails, phases }) => {
       const inst = install();
-      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: "1", ...CAPTURE_ON });
+      const sc = start(inst, { RV_TEST_SAY_LOG_FAILS: how, ...CAPTURE_ON });
       await waitFor(() => sc.log().includes("listening"), "listening");
       const marker = join(inst.lib, fails ?? "nothing-fails");
       writeFileSync(marker, "");

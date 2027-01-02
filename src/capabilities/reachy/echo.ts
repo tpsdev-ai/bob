@@ -7,10 +7,13 @@
 //   * PLAYBACK INTERLOCK: under the `voice` profile a transcript that arrives
 //     while a recorded line counts as playing is dropped. It counts from just
 //     before the send, for as long as its text is estimated to take
-//     (`estimatedPlaybackMs`, with no upper cap), whether or not it sounds. On a capture-on link the sidecar's reports count as well: the
-//     capability drops those transcripts until the line's terminal (`ended`,
-//     `failed`, `cancelled`), and the line's end is `PLAYBACK_TAIL_MS` after
-//     the later of the terminal and `started` plus the estimate.
+//     (`estimatedPlaybackMs`, with no upper cap), whether or not it sounds. On
+//     a capture-on link the sidecar's reports count as well: the capability
+//     drops those transcripts until the line's terminal (`ended`, `failed`,
+//     `cancelled`). For a terminal that came in time after `started`, the
+//     line's end is `PLAYBACK_TAIL_MS` after the later of the terminal and
+//     `started` plus the estimate; any other closes the link, and the guard
+//     forgets the line.
 //   * SAY-MATCH: a transcript that closely matches a line recorded for an
 //     attempted `say` (recorded BEFORE the send, which can fail) is dropped
 //     for `windowMs` after that end.

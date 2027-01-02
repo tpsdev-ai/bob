@@ -54,6 +54,8 @@ describe("bob#356 V2b — the playback line is strict", () => {
     });
     for (const bad of [
       { ...line, extra: true },
+      { type: "playback", phase: "started" },
+      { type: "playback", playbackId: line.playbackId },
       { ...line, playbackId: "play_1" },
       { ...line, playbackId: id },
       { ...line, playbackId: `play_${id}\n` },
@@ -312,8 +314,8 @@ async function closes(
   ]);
 }
 
-/** Notes every timer of more than a second that starts from here on, and every
- *  refresh() of a timer. */
+/** Notes every timer of more than a second that starts from here on, every timer
+ *  that is cleared, and every refresh() of one. */
 function longTimers() {
   const real = globalThis.setTimeout;
   const started: { ms: number; timer: ReturnType<typeof setTimeout> }[] = [];
@@ -323,6 +325,12 @@ function longTimers() {
     if (ms > 1_000) started.push({ ms, timer });
     return timer;
   }) as typeof setTimeout);
+  const cleared: unknown[] = [];
+  const clear = globalThis.clearTimeout;
+  const clearSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((timer?: Timer) => {
+    cleared.push(timer);
+    clear(timer);
+  }) as typeof clearTimeout);
   const refreshed: unknown[] = [];
   const timers = Object.getPrototypeOf(real(() => {}, 0)) as { refresh: () => unknown };
   const refresh = timers.refresh;
@@ -332,9 +340,10 @@ function longTimers() {
   };
   const restore = () => {
     spy.mockRestore();
+    clearSpy.mockRestore();
     timers.refresh = refresh;
   };
-  return { started, refreshed, restore };
+  return { started, cleared, refreshed, restore };
 }
 
 const droppedByPlayback = "reachy: dropped a transcript (echo guard: playback); not admitted";
@@ -403,7 +412,7 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
     expect(await ask()).toEqual({ kind: "none" });
     expect(w.logs.at(-1)).toBe(droppedByPlayback);
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
-    w.clock.advance(4_000); // the started point plus the estimate is over, the sound is not
+    w.clock.advance(4_000); // the started point plus the estimate is over, and no terminal has come
     expect(await ask()).toEqual({ kind: "none" });
     expect(w.logs.at(-1)).toBe(droppedByPlayback);
     await w.deliver({ type: "playback", playbackId: id, phase: "ended" });
@@ -502,6 +511,7 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
       }
       expect(timers.started).toEqual([]);
       expect(timers.refreshed).toEqual([]);
+      expect(timers.cleared).toEqual([]);
       if (how === "the terminal is late") {
         w.clock.advance(501); // 1,501 after the first started
         await w.deliver({ type: "playback", playbackId, phase: "ended" });
@@ -513,15 +523,25 @@ describe("bob#356 V2b — the playback line moves the guard's end", () => {
   it("lines that are malformed do not extend the wait for started", async () => {
     const both = await setup({ playbackMs: () => 2_000 });
     const { w } = both;
-    const playbackId = await w.say("the meeting is at noon");
-    const started = { type: "playback", playbackId, phase: "started" };
-    w.clock.advance(14_999);
-    for (const wrong of [
-      { ...started, playbackId: "play_44444444-4444-4444-8444-444444444444" },
-      { ...started, phase: "begun" },
-      JSON.stringify(started),
-    ]) {
-      expect(await w.deliver(wrong)).toMatchObject({ kind: "malformed" });
+    const timers = longTimers();
+    let started: object;
+    try {
+      const playbackId = await w.say("the meeting is at noon");
+      started = { type: "playback", playbackId, phase: "started" };
+      w.clock.advance(14_999);
+      for (const wrong of [
+        { ...started, playbackId: "play_44444444-4444-4444-8444-444444444444" },
+        { ...started, phase: "begun" },
+        JSON.stringify(started),
+      ]) {
+        expect(await w.deliver(wrong)).toMatchObject({ kind: "malformed" });
+      }
+      // The one timer of the wait runs on as it was set.
+      expect(timers.started.map(({ ms }) => ms)).toEqual([15_000]);
+      expect(timers.cleared).not.toContain(timers.started[0]?.timer);
+      expect(timers.refreshed).toEqual([]);
+    } finally {
+      timers.restore();
     }
     w.clock.advance(2);
     expect(await w.deliver(started)).toEqual(refusedPlayback);
@@ -789,12 +809,14 @@ describe("bob#356 V2b — one line at a time on a capture-on link", () => {
     await another("ended"); // and after it
     await w.deliver({ type: "playback", playbackId: id, phase: "started" });
     expect(w.logs).toContain("reachy: dropped malformed input: a second started for a pending say");
-    // Lines that fail the schema: an id of another form, a fifth phase, a field too many,
-    // and a JSON string that holds the right line.
+    // Lines that fail the schema: an id of another form, a fifth phase, a field too many or
+    // too few, and a JSON string that holds the right line.
     for (const wrong of [
       { playbackId: "play_1", phase: "ended" },
       { playbackId: id, phase: "begun" },
       { playbackId: id, phase: "ended", extra: true },
+      { playbackId: id },
+      { phase: "ended" },
     ]) {
       expect(await w.deliver({ type: "playback", ...wrong })).toMatchObject({ kind: "malformed" });
     }
