@@ -459,7 +459,7 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
     { row: "with a budget", setup: budget },
     { row: "without a budget", setup: {} },
   ] as Array<{ row: string; setup: Setup }>)(
-    "on a row $row, a body that a payload hook makes serialize with another model is refused, and a body is serialized once",
+    "on a row $row, a body that a payload hook makes serialize with another model is refused, and the copy that was checked is the one that is sent",
     async ({ setup }) => {
       const server = await serve("obey", 3);
       const { session } = await sessionFor(server.url, setup);
@@ -483,7 +483,6 @@ describe("bob#306 — a keyless row's budget bounds the configured model's maxTo
           "refusing a request for another model than the session's",
         );
         expect(server.bodies).toEqual([]);
-        // What is sent is what was checked.
         await ask((n) => (n === 1 ? "m" : "another-model"));
         expect(server.bodies.map((body) => body.model)).toEqual(["m"]);
       } finally {

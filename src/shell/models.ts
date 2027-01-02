@@ -48,7 +48,7 @@ export function applyModelScaffold(
     model: string;
     baseUrl: string;
     contextWindow?: number;
-    // bob#356: keep the address the provider has in models.json; its other models use it.
+    // bob#356: change only the list of models of a provider that models.json has already.
     beside?: true;
   }> = [];
   if (limits.baseUrl !== undefined) {
@@ -168,7 +168,8 @@ export function applyModelScaffold(
     modelsProviders: providers,
   });
   for (const target of targets) {
-    const current = Object.hasOwn(providers, target.provider) ? providers[target.provider] : {};
+    const known = Object.hasOwn(providers, target.provider);
+    const current = known ? providers[target.provider] : {};
     if (!object(current) || (current.models !== undefined && !Array.isArray(current.models))) {
       throw new Error(`bob models: invalid provider ${target.provider} in ${path}`);
     }
@@ -193,9 +194,11 @@ export function applyModelScaffold(
       );
       Object.assign(updated[updated.length - 1] as object, update);
     }
-    providers[target.provider] = target.beside
-      ? { ...update, ...current, models: updated }
-      : { ...current, ...update, models: updated };
+    providers[target.provider] = {
+      ...current,
+      ...(known && target.beside ? {} : update),
+      models: updated,
+    };
   }
   document.providers = providers;
   const content = `${JSON.stringify(document, null, 2)}\n`;

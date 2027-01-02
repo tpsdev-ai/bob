@@ -1,2 +1,2 @@
-- **The log line of a repeated tool call leaves out the arguments in a private session (#356).** They can repeat
-  what is private.
+- **When bob ends a private session's turn for a repeated tool call, the log line leaves out the arguments (#356).** They can
+  repeat what is private.

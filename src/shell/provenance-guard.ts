@@ -15,27 +15,28 @@
 // branch summaries call these verbs too, which is why the guard sits here and
 // not on `before_provider_request` (summaries bypass that hook).
 //
-// Provider operations. The same decision is made on the provider objects the
-// runtime owns. One provider guard is applied where the runtime composes,
-// stores and registers them (composeProvider, recomposeProvider,
-// models.setProvider, its provider maps and registered configs), so a
-// recompose or refresh stores guarded objects; what is already stored when it
-// installs is guarded then. A guarded object's request operations read the tag
-// when they are called; once it is promoted, a request is refused unless its
-// model names the provider it was called on and passes the decision above. The
-// `models` collection's request verbs decide before they resolve a credential.
-// Image generation and classification are refused through a provider object as
-// well.
+// Provider operations. bob's own transport wraps the runtime's request verbs; a
+// request on a provider object that the runtime owns, or on its `models`
+// collection, does not go through it. So a private session's request there is
+// refused, for the configured local model too. One provider guard is applied
+// where the runtime composes, stores and registers provider objects
+// (composeProvider, recomposeProvider, models.setProvider, its provider maps and
+// registered configs), so a recompose or refresh stores guarded objects; what is
+// already stored when it installs is guarded then. A guarded object's request
+// operations read the tag when they are called, and the `models` collection's
+// request verbs read it before they resolve a credential. Image generation and
+// classification are refused through a provider object as well.
 //
-// Scope. Runtime-owned provider operations follow the session's model policy
+// Scope. Runtime-owned provider operations follow the session's tag
 // across lookup, composition and refresh. This is not containment of code
 // running in bob's process, and credential material is outside it:
 // runtime.config provider entries (apiKey, headers, baseUrl),
 // runtime.credentials, getAuth and login, and registered config data.
 //
 // Trust statement. The boundary shares a process and an OS user with hosted
-// sessions, so it is only as strong as that process. It is deterministic code on
-// the runtime's request verbs and provider operations; it governs model
+// sessions, so it is only as strong as that process. It is deterministic code: it
+// decides each request of the runtime's request verbs, and refuses a private
+// session's request on a provider operation. It governs model
 // transport only and sees the endpoint, not a local process's downstream, so an
 // operator must not make a granted agent's local provider row a relay to a
 // hosted endpoint.
@@ -281,7 +282,7 @@ export function privateModelRefusal(
   const env = (binding.env ?? (() => process.env))();
   const proxy = PROXY_VARIABLES.find((name) => env[name] !== undefined);
   if (proxy !== undefined) return `the proxy variable ${proxy} is set in this process`;
-  // The OpenAI client then prints a refusal's text, which can repeat the question.
+  // The OpenAI client can then print a refusal's plain text, which can repeat the question.
   if (env.OPENAI_LOG?.trim() === "debug") return "OPENAI_LOG is debug in this process";
   let url: URL;
   try {
@@ -491,8 +492,8 @@ export function modelRuntimeVerbProblems(runtime: object): string[] {
  * Every member of a provider object (pi-ai 1.7.0 `Provider`) and of a provider
  * config an extension registers (pi 1.7.0 `ProviderConfigInput`), and every
  * function-valued member of the runtime's `models` collection (pi-ai 1.7.0
- * `Models`), classified. `request` members send a model request and follow the
- * session's model policy; `refused` members refuse on a guarded runtime;
+ * `Models`), classified. `request` members send a model request and refuse in a
+ * private session; `refused` members refuse on a guarded runtime;
  * `catalog` members read or refresh model lists; `data` members are values
  * (`auth` and `oauth` hold credential operations, which are outside this guard).
  * On `models`, `delegating` members call the named `request` member, `storage`
@@ -719,7 +720,7 @@ export function providerStoreProblems(runtime: object): string[] {
   return problems;
 }
 
-/** A frozen deep copy of a model: what a request is decided on and sent with. */
+/** A frozen deep copy of a model: what a provider operation is sent with. */
 function frozenCopy(model: unknown): unknown {
   const copy = structuredClone(model);
   const freeze = (value: unknown): void => {
@@ -731,16 +732,19 @@ function frozenCopy(model: unknown): unknown {
   return copy;
 }
 
-/** A refused request in the shape its operation returns: a stream that ends
- *  in the error, or a rejected promise. */
-function refusedRequest(shape: "stream" | "promise", checked: unknown, reason: string): unknown {
-  if (shape === "promise") return Promise.reject(new PrivateModelUnavailableError(reason));
+/** A private session's refused request on a provider operation, in the shape that the
+ *  operation returns: a stream that ends in the error, or a rejected promise. */
+function refusedRequest(shape: "stream" | "promise", model: unknown): unknown {
+  const refuse = async (): Promise<never> => {
+    throw new PrivateModelUnavailableError(
+      "a private session sends its requests only through the runtime",
+    );
+  };
+  if (shape === "promise") return refuse();
   // pi builds the error message from the model object, so a malformed one is
   // replaced by an empty object rather than failing the refusal.
-  const shown = checked !== null && typeof checked === "object" ? checked : {};
-  return lazyStream(shown as never, async () => {
-    throw new PrivateModelUnavailableError(reason);
-  });
+  const shown = model !== null && typeof model === "object" ? model : {};
+  return lazyStream(shown as never, refuse);
 }
 
 const guardVerbs = new WeakSet<object>();
@@ -770,27 +774,24 @@ export function isOperationOrItsGuard(candidate: unknown, operation: unknown): b
 }
 
 /**
- * Apply the session's model policy to the runtime's provider operations: one
+ * Refuse a private session's requests on the runtime's provider operations: one
  * provider guard (`guardProvider`) is applied to the providers stored when it
  * installs, to what composeProvider and recomposeProvider return, to what
  * models.setProvider stores and to what is set in models.providers and the
  * runtime's provider maps;
- * registered configs get the same decision through `guardConfig`. A guarded
- * provider is a frozen copy whose request operations decide each call on a
- * frozen copy of its model, read the tag when called, and pass that copy on;
+ * registered configs get the same through `guardConfig`. A guarded
+ * provider is a frozen copy whose request operations read the tag when called:
+ * they refuse when it is private, and else pass a frozen copy of the model on;
  * its refused operations throw. When its `auth` is an object, the copy holds a
  * new frozen null-prototype `auth` whose own data members are the data members
  * `membersOf` returns (for each name, the nearest descriptor on `auth` or a
  * prototype below Object.prototype; an inherited `constructor` is skipped); an
  * accessor or symbol-keyed member among them is refused naming the provider id
- * and member. The `models` collection's request verbs are
- * decided the same way before they resolve a credential. Every provider,
+ * and member. The `models` collection's request verbs do
+ * the same before they resolve a credential. Every provider,
  * config and store is checked against the inventory before anything changes.
  */
-function installProviderGuard(
-  modelRuntime: ModelRuntime,
-  input: { tag: ProvenanceTag; binding: ProvenanceBinding },
-): void {
+function installProviderGuard(modelRuntime: ModelRuntime, tag: ProvenanceTag): void {
   const runtime = modelRuntime as unknown as Record<string, unknown>;
   const storeProblems = providerStoreProblems(modelRuntime);
   if (storeProblems.length > 0) {
@@ -798,30 +799,14 @@ function installProviderGuard(
       `bob: refusing to guard a model runtime outside the pi 1.7.0 provider-operation inventory (${storeProblems.join("; ")}); a provider operation would not follow the session's model policy`,
     );
   }
-  const { tag, binding } = input;
-  // Decided when an operation is called: the live tag, the provider the
-  // operation belongs to (undefined for the `models` collection, which
-  // dispatches by the model's provider id) and the bound rows.
-  const refusalFor = (providerId: string | undefined, checked: unknown): string | undefined => {
-    if (!tag.isPrivate) return undefined;
-    const named = (checked ?? {}) as { provider?: unknown };
-    if (providerId !== undefined && named.provider !== providerId) {
-      return `the request's provider id is not the provider "${providerId}" it was sent through`;
-    }
-    return privateModelRefusal(binding, checked);
-  };
   const ownGuards = new WeakSet<object>();
   const requestOperation = (
-    providerId: string | undefined,
     shape: "stream" | "promise",
-    send: (checked: unknown, rest: unknown[], thisArg: unknown) => unknown,
+    send: (copy: unknown, rest: unknown[], thisArg: unknown) => unknown,
   ): Operation => {
     const operation = function (this: unknown, model: unknown, ...rest: unknown[]): unknown {
-      const checked = frozenCopy(model);
-      const reason = refusalFor(providerId, checked);
-      return reason === undefined
-        ? send(checked, rest, this)
-        : refusedRequest(shape, checked, reason);
+      const copy = frozenCopy(model);
+      return tag.isPrivate ? refusedRequest(shape, copy) : send(copy, rest, this);
     };
     operationGuards.add(operation);
     ownGuards.add(operation);
@@ -898,10 +883,8 @@ function installProviderGuard(
       } else if (typeof value !== "function") {
         member = value;
       } else if ((inventory.request as readonly string[]).includes(name)) {
-        member = requestOperation(
-          source.id,
-          name === "cancelDeferred" ? "promise" : "stream",
-          (checked, rest) => forward(source, name)(checked, ...rest),
+        member = requestOperation(name === "cancelDeferred" ? "promise" : "stream", (copy, rest) =>
+          forward(source, name)(copy, ...rest),
         );
       } else if ((inventory.refused as readonly string[]).includes(name)) {
         member = refusedOperation(name);
@@ -927,7 +910,7 @@ function installProviderGuard(
   };
 
   const guardedConfigs = new WeakSet<object>();
-  // A registered config: its streamSimple decided like a provider's, its
+  // A registered config: its streamSimple guarded like a provider's, its
   // image and classifier implementations refused.
   const guardConfig = (providerId: unknown, config: unknown): unknown => {
     if (config !== null && typeof config === "object" && guardedConfigs.has(config)) return config;
@@ -950,11 +933,8 @@ function installProviderGuard(
         } else {
           // Called with its own call-time `this`, as pi calls it: a method of
           // the stored config, including one merged from a re-registration.
-          const operation = requestOperation(
-            String(providerId),
-            "stream",
-            (checked, rest, thisArg) =>
-              Reflect.apply(value as Operation, thisArg, [checked, ...rest]),
+          const operation = requestOperation("stream", (copy, rest, thisArg) =>
+            Reflect.apply(value as Operation, thisArg, [copy, ...rest]),
           );
           guardedOperations.set(operation, value);
           member = operation;
@@ -1046,7 +1026,7 @@ function installProviderGuard(
     pin(
       models,
       name,
-      requestOperation(undefined, shape, (checked, rest) => original(checked, ...rest)),
+      requestOperation(shape, (copy, rest) => original(copy, ...rest)),
     );
   }
   for (const name of collection.refused) pin(models, name, refusedOperation(name));
@@ -1125,8 +1105,8 @@ export function installProvenanceGuard(
       `bob: refusing to guard a model runtime outside the pi 1.7.0 verb inventory (${problems.join("; ")}); a private session would have an unguarded request path`,
     );
   }
-  installProviderGuard(modelRuntime, input);
   const { tag, binding } = input;
+  installProviderGuard(modelRuntime, tag);
   const refusalFor = (model: unknown): string | undefined =>
     tag.isPrivate ? privateModelRefusal(binding, model) : undefined;
   const snapshot = (model: unknown): unknown => {

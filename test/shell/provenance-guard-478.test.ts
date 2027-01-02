@@ -1357,8 +1357,8 @@ describe("provider operations follow the session's model policy", () => {
     expect(await unexpectedOutcomes(table, () => refused)).toEqual([]);
   });
 
-  it("the same routes send an allowed local request once each; runtime.streamSimple and stream reach the provider once, with one credential resolution", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+  it("the same routes send an untagged session's local request once each, with the credential resolved at most once", async () => {
+    const { runtime, modelOf } = await providerRuntime();
     const table = await routes(runtime, modelOf, "local");
     // models.* and the runtime's verbs resolve the credential themselves.
     const resolving = new Set([
@@ -1373,7 +1373,7 @@ describe("provider operations follow the session's model policy", () => {
       "models.completeSimple",
     ]);
     const sent = (route: string) => ({
-      result: "sent",
+      result: "sent" as const,
       provider: 1,
       getAuth: resolving.has(route) ? 1 : 0,
     });
@@ -1385,6 +1385,28 @@ describe("provider operations follow the session's model policy", () => {
         provider: 1,
         getAuth: 1,
       });
+    }
+  });
+
+  it("the same routes refuse a private session's request for its own local model, and say why", async () => {
+    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const table = await routes(runtime, modelOf, "local");
+    // The runtime's own verbs take the model and resolve the credential; without bob's
+    // transport they end at a provider object.
+    const resolving = new Set(["runtime fetchDeferred", "runtime cancelDeferred"]);
+    const refused = (route: string) => ({
+      result: "refused" as const,
+      provider: 0,
+      getAuth: resolving.has(route) ? 1 : 0,
+    });
+    expect(await unexpectedOutcomes(table, refused)).toEqual([]);
+    const local = modelOf("local-a");
+    for (const target of [runtime.getProvider("local-a"), runtime.models]) {
+      const stream = (target as unknown as Provider).streamSimple(local, CONTEXT);
+      const ending = await (stream as { result(): Promise<Ending> }).result();
+      expect(ending?.errorMessage).toBe(
+        "bob: PRIVATE_MODEL_UNAVAILABLE: a private session sends its requests only through the runtime",
+      );
     }
   });
 
@@ -1426,20 +1448,6 @@ describe("provider operations follow the session's model policy", () => {
     }
   });
 
-  it("once the tag is promoted, a provider object refuses a model that names another provider, even a bound local one", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
-    const hosted = runtime.getProvider("hosted-n") as unknown as Provider;
-    const local = modelOf("local-a");
-    const found = await outcomeOf(() => hosted.streamSimple(local, CONTEXT));
-    expect(found).toEqual({ result: "refused", provider: 0, getAuth: 0 });
-    const message = await (
-      hosted.streamSimple(local, CONTEXT) as { result(): Promise<{ errorMessage?: string }> }
-    ).result();
-    expect(message.errorMessage).toContain(
-      `the request's provider id is not the provider "hosted-n" it was sent through`,
-    );
-  });
-
   it("a guarded provider and a guarded config are frozen", async () => {
     const { runtime } = await providerRuntime();
     const config = runtime.getRegisteredProviderConfig("local-x") as unknown as {
@@ -1460,7 +1468,7 @@ describe("provider operations follow the session's model policy", () => {
   });
 
   it("a request is sent on one frozen copy of its model: a baseUrl that changes after its first read reaches the provider as the first value", async () => {
-    const { runtime, modelOf } = await providerRuntime({ tagged: true });
+    const { runtime, modelOf } = await providerRuntime();
     // LOOPBACK on the first read, HOSTED on every later one.
     const shifting = (provider: string) => {
       const model: Record<string, unknown> = { ...(modelOf(provider) as object) };

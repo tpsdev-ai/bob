@@ -528,7 +528,7 @@ describe("what a voice turn's request holds (#356)", () => {
     60_000,
   );
 
-  it("is not sent once OPENAI_LOG is debug, with which a refused request's text is printed", async () => {
+  it("is not sent once OPENAI_LOG is debug, with which pi's client can print a refusal's plain text", async () => {
     ownProvider();
     const voice = await voiceServer(200, () => {
       process.env.OPENAI_LOG = "debug";
@@ -884,6 +884,30 @@ describe("bob models writes the voice provider's model (#356)", () => {
     ]);
   });
 
+  it("changes only the list of models of a provider that models.json has, so the agent's own model keeps its address and the agent starts", async () => {
+    writeAgent(entry("ollama", LOCAL), OLLAMA);
+    // Without an address of its own, the second model takes the first one's.
+    const models = [
+      { id: "first:local", baseUrl: "http://localhost:11434/v1" },
+      { id: "own-model:local" },
+    ];
+    const before = { api: "openai-completions", models };
+    writeFileSync(
+      join(root, AGENT, ".pi-agent", "models.json"),
+      JSON.stringify({ providers: { ollama: before } }),
+    );
+    const { ollama } = scaffold();
+    const added = expect.objectContaining({ id: "voice-model:local", baseUrl: LOCAL });
+    expect(ollama).toEqual({ ...before, models: [...models, added] });
+    expect(await addresses("first:local", "own-model:local", "voice-model:local")).toEqual([
+      "http://localhost:11434/v1",
+      "http://localhost:11434/v1",
+      LOCAL,
+    ]);
+    const { handle } = await start();
+    await handle.shutdown();
+  }, 30_000);
+
   it.each([
     ["the agent's own", "own-model:local", OLLAMA],
     ["one of provider.models", "other:local", [...OLLAMA, ...OTHER]],
@@ -952,5 +976,11 @@ describe("bob models writes the voice provider's model (#356)", () => {
     expect(scaffold().ollama.models).toHaveLength(2);
     writeAgent(entry("ollama", LOCAL), fallback);
     expect(scaffold().ollama.models).toHaveLength(3);
+  });
+
+  it("takes a fallback's model at the address of its row", () => {
+    const room = FALLBACK.map((line) => line.replace("ollama", "room"));
+    writeAgent(entry("room", LOCAL, "spare:local"), [...OWN_PROVIDER, ...room]);
+    expect(scaffold()["room-runtime"].models).toHaveLength(1);
   });
 });

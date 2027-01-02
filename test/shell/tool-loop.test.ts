@@ -5,6 +5,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   DEFAULT_TOOL_LOOP_LIMIT,
+  loopBreakMessage,
   ToolLoopDetector,
   toolCallKey,
 } from "../../src/shell/tool-loop.js";
@@ -104,6 +105,15 @@ describe("toolCallKey", () => {
     expect(toolCallKey("edit", { o: { a: { b: 1 } } })).not.toBe(
       toolCallKey("edit", { o: { a: { b: 2 } } }),
     );
+  });
+});
+
+describe("loopBreakMessage", () => {
+  it("the log line has long arguments in a shortened form", () => {
+    const line = loopBreakMessage("a", "edit", { text: "x".repeat(300) }, 4, false);
+    expect(line).toContain('edit {"text":"xxx');
+    expect(line).toContain("xxx…;");
+    expect(line).not.toContain("x".repeat(200));
   });
 });
 
