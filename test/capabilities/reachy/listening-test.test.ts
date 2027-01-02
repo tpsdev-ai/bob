@@ -574,6 +574,26 @@ describe("exercises", () => {
     expect(run.output()).toContain("the exercises were run; compare with the table in the RUNBOOK");
   }, 30_000);
 
+  it.each(["playback", "long-line"])(
+    "sends no say before the first Enter when %s is first",
+    async (name) => {
+      const side = await standIn((command, sock) => {
+        if (command.command === "configure")
+          send(sock, [health(command.args.generation as number)]);
+      });
+      const run = launch([...baseArgs(side.socket), "--only", name]);
+      await until(() => run.output().includes(FIRST_ENTER), "the first prompt");
+      await wait(150);
+      expect(side.received.map((c) => c.command)).toEqual(["configure"]);
+      run.send("\n");
+      await until(() => side.received.length === 2, "the say");
+      run.send("\n");
+      expect(await run.done).toBe(0);
+      expect(side.received.map((c) => c.command)).toEqual(["configure", "say"]);
+    },
+    20_000,
+  );
+
   it("waits for Enter before a first exercise that speaks, then sends one say for each, with the real handler's fields", async () => {
     const side = await standIn((command, sock) => {
       if (command.command === "configure") send(sock, [health(command.args.generation as number)]);
